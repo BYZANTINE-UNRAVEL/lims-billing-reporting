@@ -3,6 +3,7 @@ import { Component, ElementRef, OnDestroy, OnInit, ViewChild, computed, signal }
 import { FormsModule } from '@angular/forms';
 import { MatCardModule } from '@angular/material/card';
 import { dateRangeFilterError, dateRangePresets, matchesDateRange, openNativeDatePicker, DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
+import { loadPageListState, savePageListState } from '../../shared/page-list-memory';
 
 @Component({
   selector: 'app-commissions-page',
@@ -177,17 +178,49 @@ import { dateRangeFilterError, dateRangePresets, matchesDateRange, openNativeDat
   `]
 })
 export class CommissionsPageComponent implements OnInit, OnDestroy {
+  private static readonly PAGE_STATE_KEY = 'commissions';
   @ViewChild('groupDialog') groupDialog?: ElementRef<HTMLDialogElement>;
   @ViewChild('settlementDialog') settlementDialog?: ElementRef<HTMLDialogElement>;
   @ViewChild('popupDialog') popupDialog?: ElementRef<HTMLDialogElement>;
   consultants = signal<any[]>([]); rows = signal<any[]>([]); totals = signal<any>({}); settlements = signal<any[]>([]);
   groups=signal<any[]>([]); tests=signal<any[]>([]); profiles=signal<any[]>([]); groupModal=signal(false); popup=signal<any>(null); popupOpen=signal(false); popupValue=''; private popupResolver:((value:any)=>void)|null=null; private popupSequence=0; itemSearch=''; itemTypeFilter:'ALL'|'TEST'|'PROFILE'='ALL'; itemSearchOpen=false; formulaState=''; formulaMessage=''; groupForm:any={};
   loading=signal(false); saving=signal(false); page=signal(1); pageSize=25; listTotal=0; settlementModal=signal(false); selectedIds=signal<Set<number>>(new Set());
+  private loadSeq = 0;
   filters:any={from:'',to:'',consultant_id:0,status:'ALL',search:''}; settlement:any={payment_mode:'Cash',reference_no:'',notes:''};
   totalPages=computed(()=>Math.max(1,Math.ceil(this.listTotal/Math.max(1,this.pageSize))));
   pagedRows=computed(()=>this.rows());
   pageStart=computed(()=>this.listTotal?(this.page()-1)*this.pageSize+1:0); pageEnd=computed(()=>Math.min(this.page()*this.pageSize,this.listTotal));
-  async ngOnInit(){ this.resetPopupState(); this.currentMonth(false); await this.loadMastersLight(); this.groups.set(await window.limsApi.listCommissionGroups?.() || []); await this.load(); }
+  async ngOnInit(){
+    this.resetPopupState();
+    this.restorePageState();
+    if (!this.filters.from || !this.filters.to) this.currentMonth(false);
+    await this.loadMastersLight();
+    this.groups.set(await window.limsApi.listCommissionGroups?.() || []);
+    await this.load();
+  }
+
+  private persistPageState() {
+    savePageListState(CommissionsPageComponent.PAGE_STATE_KEY, {
+      page: this.page(),
+      pageSize: this.pageSize,
+      filters: { ...this.filters }
+    });
+  }
+  private restorePageState() {
+    const saved = loadPageListState<{ page?: number; pageSize?: number; filters?: any }>(CommissionsPageComponent.PAGE_STATE_KEY);
+    if (!saved) return;
+    if ([10, 25, 50, 100].includes(Number(saved.pageSize))) this.pageSize = Number(saved.pageSize);
+    if (saved.filters && typeof saved.filters === 'object') {
+      this.filters = {
+        from: String(saved.filters.from || ''),
+        to: String(saved.filters.to || ''),
+        consultant_id: Number(saved.filters.consultant_id || 0),
+        status: String(saved.filters.status || 'ALL'),
+        search: String(saved.filters.search || '')
+      };
+    }
+    this.page.set(Math.max(1, Math.floor(Number(saved.page) || 1)));
+  }
 
   private async loadMastersLight() {
     const api: any = window.limsApi;
@@ -233,6 +266,7 @@ export class CommissionsPageComponent implements OnInit, OnDestroy {
       this.loading.set(false);
       return;
     }
+    const seq = ++this.loadSeq;
     this.loading.set(true);
     try{
       const api=window.limsApi;
@@ -242,6 +276,7 @@ export class CommissionsPageComponent implements OnInit, OnDestroy {
         page: this.page(),
         pageSize: this.pageSize
       });
+      if (seq !== this.loadSeq) return;
       this.rows.set(data?.rows||[]);
       this.totals.set(data?.totals||{});
       this.listTotal=Math.max(0, +(data as any)?.total || +(data?.totals as any)?.records || (data?.rows||[]).length);
@@ -249,23 +284,27 @@ export class CommissionsPageComponent implements OnInit, OnDestroy {
       if(this.page()>maxPage){
         this.page.set(maxPage);
         this.settlements.set(await api.listCommissionSettlements?.({from:this.filters.from,to:this.filters.to})||[]);
+        if (seq !== this.loadSeq) return;
         this.selectedIds.set(new Set());
         await this.load();
         return;
       }
       this.settlements.set(await api.listCommissionSettlements?.({from:this.filters.from,to:this.filters.to})||[]);
+      if (seq !== this.loadSeq) return;
       this.selectedIds.set(new Set());
+      this.persistPageState();
     } catch (e: any) {
+      if (seq !== this.loadSeq) return;
       this.dateError = e?.message || String(e) || 'Failed to load commissions.';
       this.rows.set([]);
       this.totals.set({});
       this.listTotal = 0;
       this.settlements.set([]);
-    }finally{this.loading.set(false);}
+    }finally{ if (seq === this.loadSeq) this.loading.set(false); }
   }
   setStatus(s:string){this.filters.status=s;this.page.set(1);this.load();}
-  setPage(p:number){const next=Math.max(1,Math.min(this.totalPages(),Math.floor(+p||1)));if(next===this.page())return;this.page.set(next);void this.load();}
-  setPageSize(size:number){this.pageSize=[10,25,50,100].includes(Number(size))?Number(size):25;this.page.set(1);void this.load();}
+  setPage(p:number){const next=Math.max(1,Math.min(this.totalPages(),Math.floor(+p||1)));if(next===this.page())return;this.page.set(next);this.persistPageState();void this.load();}
+  setPageSize(size:number){this.pageSize=[10,25,50,100].includes(Number(size))?Number(size):25;this.page.set(1);this.persistPageState();void this.load();}
   money(v:any){return new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(Number(v||0));}
   localDate(v:any){if(!v)return '-';const d=new Date(String(v).replace(' ','T'));return Number.isNaN(d.getTime())?String(v):d.toLocaleDateString('en-GB');}
   localDateTime(v:any){if(!v)return '-';const d=new Date(String(v).replace(' ','T'));return Number.isNaN(d.getTime())?String(v):d.toLocaleString('en-IN');}
@@ -376,5 +415,5 @@ export class CommissionsPageComponent implements OnInit, OnDestroy {
     this.popupResolver=null;
     resolver?.(false);
   }
-  ngOnDestroy(){this.resetPopupState();const g=this.groupDialog?.nativeElement;if(g?.open)g.close();const s=this.settlementDialog?.nativeElement;if(s?.open)s.close();}
+  ngOnDestroy(){this.persistPageState();this.resetPopupState();const g=this.groupDialog?.nativeElement;if(g?.open)g.close();const s=this.settlementDialog?.nativeElement;if(s?.open)s.close();}
 }

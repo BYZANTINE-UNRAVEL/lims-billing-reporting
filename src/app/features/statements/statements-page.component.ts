@@ -1,9 +1,11 @@
 import { CommonModule, DatePipe } from '@angular/common';
-import { ChangeDetectorRef, Component, EventEmitter, OnInit, Output, ViewChild, signal } from '@angular/core';
+import { ChangeDetectorRef, Component, EventEmitter, OnDestroy, OnInit, Output, ViewChild, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { dateRangeFilterError, dateRangePresets, matchesDateRange, openNativeDatePicker, DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
+import { clampPage, loadPageListState, savePageListState } from '../../shared/page-list-memory';
 import { WhatsAppContactPromptComponent } from '../../shared/whatsapp-contact-prompt.component';
+import { UiDialogService } from '../../shared/ui-dialog.service';
 
 type StatementAction = 'print' | 'download';
 type StatementKind = 'detailed' | 'consolidated';
@@ -118,7 +120,7 @@ type StatementKind = 'detailed' | 'consolidated';
               <svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"></path><path d="M8 8l8 8"></path><path d="M16 8l-8 8"></path></svg>
               Excel
             </button>
-            <select class="page-select" [(ngModel)]="pageSize" (ngModelChange)="page.set(1); selectedBillId.set(null)">
+            <select class="page-select" [(ngModel)]="pageSize" (ngModelChange)="page.set(1); selectedBillId.set(null); persistPageState()">
               <option [ngValue]="10">10 / page</option>
               <option [ngValue]="25">25 / page</option>
               <option [ngValue]="50">50 / page</option>
@@ -217,7 +219,7 @@ type StatementKind = 'detailed' | 'consolidated';
                         <button type="button" class="action-chip whatsapp" (click)="openPatientWhatsApp(b)">
                           <span>☏</span><b>Open WhatsApp</b>
                         </button>
-                        <button type="button" class="action-chip" [disabled]="b.status==='CANCELLED'" (click)="editBill.emit(b.id)">
+                        <button type="button" class="action-chip" [disabled]="b.status==='CANCELLED'" (click)="openBillForEdit(b)">
                           <span>✎</span><b>Edit</b>
                         </button>
                         <button type="button" class="action-chip warn" [disabled]="b.status==='CANCELLED'" (click)="openCancel(b)">
@@ -239,9 +241,9 @@ type StatementKind = 'detailed' | 'consolidated';
         </div>
 
         <footer class="pagination-bar">
-          <button class="page-btn" type="button" [disabled]="page() <= 1" (click)="page.set(page()-1); selectedBillId.set(null)">‹</button>
+          <button class="page-btn" type="button" [disabled]="page() <= 1" (click)="page.set(page()-1); selectedBillId.set(null); persistPageState()">‹</button>
           <span>Page <b>{{page()}}</b> / {{totalPages()}}</span>
-          <button class="page-btn" type="button" [disabled]="page() >= totalPages()" (click)="page.set(page()+1); selectedBillId.set(null)">›</button>
+          <button class="page-btn" type="button" [disabled]="page() >= totalPages()" (click)="page.set(page()+1); selectedBillId.set(null); persistPageState()">›</button>
         </footer>
       </section>
     </section>
@@ -486,16 +488,19 @@ type StatementKind = 'detailed' | 'consolidated';
     ${DATE_RANGE_FILTER_STYLES}
   `]
 })
-export class StatementsPageComponent implements OnInit {
+export class StatementsPageComponent implements OnInit, OnDestroy {
+  private readonly uiDialog = inject(UiDialogService);
   @Output() editBill = new EventEmitter<number>();
   @Output() newBill = new EventEmitter<void>();
   @ViewChild(WhatsAppContactPromptComponent) private whatsAppPrompt?: WhatsAppContactPromptComponent;
+  private static readonly PAGE_STATE_KEY = 'statements';
 
   today = new Date().toISOString().slice(0, 10);
   filters: any = { from: this.today, to: this.today, q: '', consultant_ids: [], status_list: [], payment_statuses: [], payment_modes: [] };
   searchField: 'NAME' | 'BILL_NO' | 'MOBILE' | 'PATIENT_ID' = 'NAME';
   searchSuggestionsOpen = false;
   private searchSuggestionsCloseTimer: any = null;
+  private loadSeq = 0;
   readonly searchFieldOptions: { value: 'NAME' | 'BILL_NO' | 'MOBILE' | 'PATIENT_ID'; label: string }[] = [
     { value: 'NAME', label: 'Name' },
     { value: 'BILL_NO', label: 'Bill No' },
@@ -530,8 +535,57 @@ export class StatementsPageComponent implements OnInit {
   constructor(private cdr: ChangeDetectorRef) {}
 
   async ngOnInit() {
+    this.restorePageState();
     this.consultants = await this.loadConsultantOptions();
-    await this.loadStatement();
+    await this.loadStatement({ keepPage: true });
+  }
+
+  ngOnDestroy() {
+    this.persistPageState();
+    clearTimeout(this.searchSuggestionsCloseTimer);
+  }
+
+  persistPageState() {
+    savePageListState(StatementsPageComponent.PAGE_STATE_KEY, {
+      page: this.page(),
+      pageSize: this.pageSize,
+      searchField: this.searchField,
+      filters: {
+        from: this.filters.from,
+        to: this.filters.to,
+        q: this.filters.q,
+        consultant_ids: [...this.list(this.filters.consultant_ids)],
+        status_list: [...this.list(this.filters.status_list)],
+        payment_statuses: [...this.list(this.filters.payment_statuses)],
+        payment_modes: [...this.list(this.filters.payment_modes)],
+      }
+    });
+  }
+
+  private restorePageState() {
+    const saved = loadPageListState<{
+      page?: number;
+      pageSize?: number;
+      searchField?: 'NAME' | 'BILL_NO' | 'MOBILE' | 'PATIENT_ID';
+      filters?: any;
+    }>(StatementsPageComponent.PAGE_STATE_KEY);
+    if (!saved) return;
+    if ([10, 25, 50].includes(Number(saved.pageSize))) this.pageSize = Number(saved.pageSize);
+    if (saved.searchField && ['NAME', 'BILL_NO', 'MOBILE', 'PATIENT_ID'].includes(saved.searchField)) {
+      this.searchField = saved.searchField;
+    }
+    if (saved.filters && typeof saved.filters === 'object') {
+      this.filters = {
+        from: String(saved.filters.from || this.today).slice(0, 10),
+        to: String(saved.filters.to || this.today).slice(0, 10),
+        q: String(saved.filters.q || ''),
+        consultant_ids: this.list(saved.filters.consultant_ids),
+        status_list: this.list(saved.filters.status_list),
+        payment_statuses: this.list(saved.filters.payment_statuses),
+        payment_modes: this.list(saved.filters.payment_modes),
+      };
+    }
+    this.page.set(Math.max(1, Math.floor(Number(saved.page) || 1)));
   }
 
   private async loadConsultantOptions() {
@@ -596,10 +650,14 @@ export class StatementsPageComponent implements OnInit {
     // Single click switches selection to this row (always select clicked row).
     this.selectedBillId.set(id);
   }
+  openBillForEdit(b: any) {
+    this.selectedBillId.set(b?.id ? Number(b.id) : null);
+    this.persistPageState();
+    this.editBill.emit(b.id);
+  }
   onBillLinkClick(b: any, event: MouseEvent) {
     event.stopPropagation();
-    this.selectedBillId.set(b?.id ? Number(b.id) : null);
-    this.editBill.emit(b.id);
+    this.openBillForEdit(b);
   }
 
   list(value: any): string[] { return Array.isArray(value) ? value.map(v => String(v)) : (value && value !== 'ALL' ? [String(value)] : []); }
@@ -680,7 +738,28 @@ export class StatementsPageComponent implements OnInit {
   isThirtyDayRange() { return this.matchesPreset('thirtyDays'); }
   isCurrentYearRange() { return this.matchesPreset('currentYear'); }
   isLastYearRange() { return this.matchesPreset('lastYear'); }
-  async loadStatement() { if (!this.validateDates()) return; this.page.set(1); this.selectedBillId.set(null); this.searchSuggestionsOpen = false; const serverFilters = { from: this.filters.from, to: this.filters.to, q: this.filters.q, searchField: this.searchField, status_list: this.filters.status_list, consultant_ids: this.filters.consultant_ids, payment_statuses: this.filters.payment_statuses, payment_modes: this.filters.payment_modes }; this.statement.set(await window.limsApi.statement(serverFilters)); }
+  async loadStatement(opts: { keepPage?: boolean } = {}) {
+    if (!this.validateDates()) return;
+    if (!opts.keepPage) this.page.set(1);
+    this.selectedBillId.set(null);
+    this.searchSuggestionsOpen = false;
+    const seq = ++this.loadSeq;
+    const serverFilters = {
+      from: this.filters.from,
+      to: this.filters.to,
+      q: this.filters.q,
+      searchField: this.searchField,
+      status_list: this.filters.status_list,
+      consultant_ids: this.filters.consultant_ids,
+      payment_statuses: this.filters.payment_statuses,
+      payment_modes: this.filters.payment_modes
+    };
+    const data = await window.limsApi.statement(serverFilters);
+    if (seq !== this.loadSeq) return;
+    this.statement.set(data);
+    if (opts.keepPage) this.page.set(clampPage(this.page(), this.totalPages()));
+    this.persistPageState();
+  }
   clearFilters() { this.filters = { from: this.today, to: this.today, q: '', consultant_ids: [], status_list: [], payment_statuses: [], payment_modes: [] }; this.searchField = 'NAME'; this.loadStatement(); }
   searchPlaceholder(): string {
     switch (this.searchField) {
@@ -747,14 +826,26 @@ export class StatementsPageComponent implements OnInit {
           includeReceipts: true
         });
         if (result?.clipboardCopied && result?.clipboardMode === 'file') {
-          alert('Clipboard: copied. WhatsApp opened — press Ctrl+V in the chat to attach the bill PDF.');
+          await this.uiDialog.alert({
+            title: 'WhatsApp opened',
+            message: 'Clipboard: copied. Press Ctrl+V in the chat to attach the bill PDF.',
+            tone: 'success'
+          });
         } else if (result?.clipboardCopied) {
-          alert('Clipboard: path copied. WhatsApp opened — attach the bill PDF manually if paste fails.');
+          await this.uiDialog.alert({
+            title: 'WhatsApp opened',
+            message: 'Clipboard: path copied. Attach the bill PDF manually if paste fails.',
+            tone: 'info'
+          });
         } else {
-          alert(`WhatsApp opened for ${result?.mobile || prompted.mobile}. Clipboard: not copied — attach the bill PDF manually.`);
+          await this.uiDialog.alert({
+            title: 'WhatsApp opened',
+            message: `Opened for ${result?.mobile || prompted.mobile}. Clipboard not copied — attach the bill PDF manually.`,
+            tone: 'info'
+          });
         }
       } catch (e: any) {
-        alert(e?.message || 'Unable to open WhatsApp.');
+        await this.uiDialog.alert({ title: 'WhatsApp failed', message: e?.message || 'Unable to open WhatsApp.', tone: 'danger' });
       }
       return;
     }
@@ -764,9 +855,32 @@ export class StatementsPageComponent implements OnInit {
       billNo: b?.bill_no
     });
     if (!result || result.cancelled) return;
-    if (!result.ok) { alert(result.error || 'Unable to open WhatsApp.'); return; }
+    if (!result.ok) {
+      await this.uiDialog.alert({ title: 'WhatsApp failed', message: result.error || 'Unable to open WhatsApp.', tone: 'danger' });
+      return;
+    }
   }
-  async confirmCancel() { const bill = this.cancelModal()?.bill; if (!bill) return; try { await window.limsApi.cancelBill?.(bill.id, this.cancelForm); this.cancelModal.set(null); await this.loadStatement(); } catch (e: any) { alert(e?.message || 'Unable to cancel bill.'); } }
+  async confirmCancel() {
+    const bill = this.cancelModal()?.bill;
+    if (!bill) return;
+    try {
+      await window.limsApi.cancelBill?.(bill.id, this.cancelForm);
+      this.cancelModal.set(null);
+      await this.loadStatement();
+    } catch (e: any) {
+      await this.uiDialog.alert({ title: 'Cancel failed', message: e?.message || 'Unable to cancel bill.', tone: 'danger' });
+    }
+  }
   openDelete(b: any) { if ((+b.paid || 0) > 0) { this.openCancel(b); return; } this.deleteModal.set({ bill: b }); }
-  async confirmDelete() { const bill = this.deleteModal()?.bill; if (!bill) return; try { await window.limsApi.deleteBill?.(bill.id); this.deleteModal.set(null); await this.loadStatement(); } catch (e: any) { alert(e?.message || 'Unable to delete bill.'); } }
+  async confirmDelete() {
+    const bill = this.deleteModal()?.bill;
+    if (!bill) return;
+    try {
+      await window.limsApi.deleteBill?.(bill.id);
+      this.deleteModal.set(null);
+      await this.loadStatement();
+    } catch (e: any) {
+      await this.uiDialog.alert({ title: 'Delete failed', message: e?.message || 'Unable to delete bill.', tone: 'danger' });
+    }
+  }
 }

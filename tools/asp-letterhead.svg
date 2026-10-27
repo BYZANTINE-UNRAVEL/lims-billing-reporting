@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="2480" height="3508" viewBox="0 0 2480 3508">
+  <defs>
+    <style>
+      .title { font-family: Arial, Helvetica, sans-serif; font-weight: 700; font-size: 78px; fill: #0b2f66; }
+      .meta { font-family: Arial, Helvetica, sans-serif; font-size: 34px; fill: #123f82; }
+      .meta-bold { font-family: Arial, Helvetica, sans-serif; font-size: 34px; font-weight: 700; fill: #0b2f66; }
+      .badge-text { font-family: Arial, Helvetica, sans-serif; font-weight: 700; font-size: 28px; fill: #ffffff; }
+    </style>
+  </defs>
+
+  <!-- Stethoscope -->
+  <g fill="none" stroke="#0b2f66" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M160 95 C120 95 105 150 130 190"/>
+    <path d="M250 95 C290 95 305 150 280 190"/>
+    <path d="M130 190 L205 245 L280 190"/>
+    <path d="M205 245 C215 290 205 330 205 360"/>
+  </g>
+  <circle cx="160" cy="88" r="13" fill="#4aa3e0"/>
+  <circle cx="250" cy="88" r="13" fill="#4aa3e0"/>
+  <circle cx="205" cy="395" r="34" fill="#0b2f66"/>
+  <circle cx="205" cy="395" r="16" fill="#6eb6e8"/>
+
+  <!-- Vertical separator after stethoscope -->
+  <line x1="290" y1="70" x2="290" y2="430" stroke="#c5ccd6" stroke-width="3"/>
+
+  <!-- Title -->
+  <text x="1240" y="200" text-anchor="middle" class="title">A.S.P. CLINICAL LABORATORY</text>
+
+  <!-- Address + phone row -->
+  <g transform="translate(520 265)">
+    <!-- pin -->
+    <path d="M18 42 C-2 24 -2 4 18 -6 C38 4 38 24 18 42 Z" fill="#123f82"/>
+    <circle cx="18" cy="10" r="7" fill="#ffffff"/>
+    <text x="48" y="22" class="meta">Ariyalur Main Road, Kunnam, Perambalur Dt - 621 708.</text>
+    <line x1="880" y1="2" x2="880" y2="34" stroke="#9aa4b2" stroke-width="3"/>
+    <!-- phone -->
+    <g transform="translate(910 4)" fill="#123f82">
+      <path d="M8 6 C4 0 10 -4 18 -4 L42 -4 C50 0 46 6 42 10 C36 16 38 28 30 32 L22 32 C14 28 16 16 10 10 Z"/>
+    </g>
+    <text x="968" y="22" class="meta-bold">Cell : 99652 33127</text>
+  </g>
+
+  <!-- Badge -->
+  <circle cx="2230" cy="220" r="108" fill="#0b2f66"/>
+  <text x="2230" y="175" text-anchor="middle" class="badge-text">A.S.P.H</text>
+  <rect x="2210" y="195" width="40" height="100" rx="4" fill="#ffffff"/>
+  <rect x="2185" y="220" width="90" height="40" rx="4" fill="#ffffff"/>
+
+  <!-- Header rules -->
+  <line x1="110" y1="470" x2="2370" y2="470" stroke="#0b2f66" stroke-width="8"/>
+  <line x1="110" y1="486" x2="2370" y2="486" stroke="#4aa3e0" stroke-width="4"/>
+</svg>

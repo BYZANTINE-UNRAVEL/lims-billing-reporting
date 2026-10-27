@@ -1,0 +1,1050 @@
+{
+  "tests": [
+    {
+      "id": 48,
+      "code": "AGRATIO",
+      "name": "A/G Ratio",
+      "display_name": "A/G Ratio",
+      "normal_range": "1.0 - 2.2",
+      "unit": "Ratio",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "1.0 - 2.2",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 46,
+      "code": "ALB",
+      "name": "Albumin",
+      "display_name": "Albumin",
+      "normal_range": "3.5 - 5.2",
+      "unit": "g/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 3.5,
+          "upper_limit": 5.2,
+          "reference_text": "3.5 - 5.2",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 43,
+      "code": "ALP",
+      "name": "Alkaline Phosphatase",
+      "display_name": "Alkaline Phosphatase",
+      "normal_range": "40 - 129",
+      "unit": "U/L",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 40.0,
+          "upper_limit": 129.0,
+          "reference_text": "40 - 129",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "code": "DBIL",
+      "name": "Bilirubin Direct",
+      "display_name": "Bilirubin Direct",
+      "normal_range": "0.0 - 0.3",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 0.0,
+          "upper_limit": 0.3,
+          "reference_text": "0.0 - 0.3",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "code": "IBIL",
+      "name": "Bilirubin Indirect",
+      "display_name": "Bilirubin Indirect",
+      "normal_range": "0.2 - 0.9",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 0.1,
+          "upper_limit": 1.0,
+          "reference_text": "0.2 - 0.9",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "code": "TBIL",
+      "name": "Bilirubin Total",
+      "display_name": "Bilirubin Total",
+      "normal_range": "0.2 - 1.2",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 0.2,
+          "upper_limit": 1.2,
+          "reference_text": "0.2 - 1.2",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 99,
+      "code": "GRP",
+      "name": "Blood Grouping",
+      "display_name": "Blood Grouping",
+      "normal_range": "-",
+      "unit": "-",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "-",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "code": "GLU_F",
+      "name": "Blood Sugar Fasting",
+      "display_name": "Blood Sugar Fasting",
+      "normal_range": "70 - 100",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 70.0,
+          "upper_limit": 100.0,
+          "reference_text": "70 - 100",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 81,
+      "code": "CRP_Q",
+      "name": "CRP Qualitative",
+      "display_name": "CRP Qualitative",
+      "normal_range": "Negative",
+      "unit": null,
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "Negative",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 82,
+      "code": "CRP",
+      "name": "CRP Quantitative",
+      "display_name": "CRP Quantitative",
+      "normal_range": "< 6",
+      "unit": "mg/L",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": 6.0,
+          "reference_text": "< 6",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 69,
+      "code": "UR_CAST",
+      "name": "Casts",
+      "display_name": "Casts",
+      "normal_range": "Nil",
+      "unit": null,
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "Nil",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "code": "CL",
+      "name": "Chloride",
+      "display_name": "Chloride",
+      "normal_range": "98 - 107",
+      "unit": "mEq/L",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 98.0,
+          "upper_limit": 107.0,
+          "reference_text": "98 - 107",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "code": "CREA",
+      "name": "Creatinine",
+      "display_name": "Creatinine",
+      "normal_range": "0.6 - 1.3",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 0.6,
+          "upper_limit": 1.3,
+          "reference_text": "0.6 - 1.3",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 97,
+      "code": "URINECREATIN",
+      "name": "Creatinine",
+      "display_name": "Creatinine",
+      "normal_range": "1.5 - 2.0",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 1.5,
+          "upper_limit": 2.0,
+          "reference_text": "1.5 - 2.0",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "code": "ESR",
+      "name": "ESR",
+      "display_name": "Erythrocyte Sedimentation Rate",
+      "normal_range": "Male 0-15 / Female 0-20 mm/hr",
+      "unit": "mm/Hr",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": 20.0,
+          "reference_text": "Male 0-15 / Female 0-20 mm/hr",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 52,
+      "code": "FT3",
+      "name": "Free T3",
+      "display_name": "Free T3",
+      "normal_range": "2.3 - 4.2",
+      "unit": "pg/mL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 2.3,
+          "upper_limit": 4.2,
+          "reference_text": "2.3 - 4.2",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 53,
+      "code": "FT4",
+      "name": "Free T4",
+      "display_name": "Free T4",
+      "normal_range": "0.8 - 1.8",
+      "unit": "ng/mL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 0.8,
+          "upper_limit": 1.8,
+          "reference_text": "0.8 - 1.8",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 47,
+      "code": "GLOB",
+      "name": "Globulin",
+      "display_name": "Globulin",
+      "normal_range": "2.0 - 3.5",
+      "unit": "g/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "2.0 - 3.5",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 77,
+      "code": "HBSAG",
+      "name": "HBsAg",
+      "display_name": "HBsAg",
+      "normal_range": "Negative",
+      "unit": "-",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "Negative",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 78,
+      "code": "HCV",
+      "name": "HCV",
+      "display_name": "HCV",
+      "normal_range": "Negative",
+      "unit": "-",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "Negative",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "code": "HDL",
+      "name": "HDL Cholesterol",
+      "display_name": "HDL Cholesterol",
+      "normal_range": "> 40",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 40.0,
+          "upper_limit": null,
+          "reference_text": "> 40",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 79,
+      "code": "HIV",
+      "name": "HIV",
+      "display_name": "HIV",
+      "normal_range": "Negative",
+      "unit": "-",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "Negative",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 94,
+      "code": "LDLHDLRATIO",
+      "name": "LDL / HDL RATIO",
+      "display_name": "LDL / HDL RATIO",
+      "normal_range": "1.5 - 3.5",
+      "unit": "-",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 1.5,
+          "upper_limit": 3.5,
+          "reference_text": "1.5 - 3.5",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "code": "LDL",
+      "name": "LDL Cholesterol",
+      "display_name": "LDL Cholesterol",
+      "normal_range": "Desirable : < 130 Moderate Risk : 130 - 159 High Risk : > 160",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 130.0,
+          "upper_limit": 160.0,
+          "reference_text": "Desirable          : < 130\nModerate Risk : 130 - 159\nHigh Risk          : > 160",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 103,
+      "code": "MCRE",
+      "name": "MICROALBUMIN / CREATININE RATIO",
+      "display_name": "MICROALBUMIN / CREATININE RATIO",
+      "normal_range": "NORMAL : < 30 Microalbuminuria : 30 - 299 Clinical Albuminuria : >/= 300",
+      "unit": "mg/g",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 0.0,
+          "upper_limit": 29.0,
+          "reference_text": "NORMAL               : < 30\nMicroalbuminuria     : 30 - 299\nClinical Albuminuria : >/= 300",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 96,
+      "code": "UMA",
+      "name": "Micro Albumin",
+      "display_name": "Micro Albumin",
+      "normal_range": "LESSTHAN 20",
+      "unit": "mg/L",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 0.0,
+          "upper_limit": 19.0,
+          "reference_text": "LESSTHAN 20",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "code": "NONHDL",
+      "name": "Non-HDL Cholesterol",
+      "display_name": "Non-HDL Cholesterol",
+      "normal_range": "< 130",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "< 130",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "code": "K",
+      "name": "Potassium",
+      "display_name": "Potassium",
+      "normal_range": "3.5 - 5.1",
+      "unit": "mEq/L",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 3.5,
+          "upper_limit": 5.1,
+          "reference_text": "3.5 - 5.1",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 100,
+      "code": "RTY",
+      "name": "Rh Typing",
+      "display_name": "Rh Typing",
+      "normal_range": "-",
+      "unit": "-",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "-",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "code": "SGOT",
+      "name": "SGOT / AST",
+      "display_name": "SGOT / AST",
+      "normal_range": "Up to 40",
+      "unit": "U/L",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": 40.0,
+          "reference_text": "Up to 40",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "code": "SGPT",
+      "name": "SGPT / ALT",
+      "display_name": "SGPT / ALT",
+      "normal_range": "Up to 40",
+      "unit": "U/L",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": 40.0,
+          "reference_text": "Up to 40",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "code": "NA",
+      "name": "Sodium",
+      "display_name": "Sodium",
+      "normal_range": "135 - 145",
+      "unit": "mEq/L",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 135.0,
+          "upper_limit": 145.0,
+          "reference_text": "135 - 145",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 49,
+      "code": "TSH",
+      "name": "THYROID STIMULATING HORMONE (TSH)",
+      "display_name": "THYROID STIMULATING HORMONE (TSH)",
+      "normal_range": "Adult : 0.3 - 4.5 1st Trimester : 0.3 - 4.5 2nd Trimester : 0.5 - 4.6 3rd Trimester : 0.8 - 5.2 Cord Blood : 2.3 - 13.2 1 - 4 Days : 1.0 - 39.0 2 - 20 Weeks : 1.7 - 9.1 20weeks-18YRS : 0.5 - 5.0 Premature Infant : 0.5 - 29.0",
+      "unit": "uIU/mL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 0.35,
+          "upper_limit": 5.5,
+          "reference_text": "Adult                          :  0.3 - 4.5\n1st Trimester            :  0.3 - 4.5\n2nd Trimester           :  0.5 - 4.6\n3rd Trimester            :  0.8 - 5.2\nCord Blood                :  2.3 - 13.2\n1 - 4 Days                  :  1.0 - 39.0\n2 - 20 Weeks             :  1.7 - 9.1\n20weeks-18YRS        :  0.5 - 5.0\nPremature      \nInfant                        :  0.5 - 29.0",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 51,
+      "code": "T4",
+      "name": "THYROXINE (T4)",
+      "display_name": "THYROXINE (T4)",
+      "normal_range": "Adult : 5.2 - 12.7 Cord Blood : 7.4 - 13.1 1 - 3 Days : 11.8 - 22.6 4Days-5 Yrs : 7.2 16.6",
+      "unit": "ug/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 0.0,
+          "upper_limit": 17.0,
+          "reference_text": "Adult                       :  5.2 - 12.7\nCord Blood             :  7.4 - 13.1\n1 - 3 Days               :  11.8 - 22.6\n4Days-5 Yrs            :  7.2 16.6",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 50,
+      "code": "T3",
+      "name": "TRIIODOTHYRONINE (T3)",
+      "display_name": "TRIIODOTHYRONINE (T3)",
+      "normal_range": "Adult : 69 - 215 1st Trimester : 81 - 190 2&3 Trimester : 100 - 260 Cord Blood : 5 - 141 1 - 3 Days : 100 - 700 4Days-1Month : 160 - 240 1Month-1 Yr : 105 - 245 1 Yr - 5 Yrs : 105 - 269 5 - 15 Yrs : 82 - 241",
+      "unit": "ng/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 5.0,
+          "upper_limit": 242.0,
+          "reference_text": "Adult                       :  69 - 215\n1st Trimester          :  81 - 190\n2&3 Trimester        :  100 - 260\nCord Blood             :  5 - 141\n1 - 3 Days               :  100 - 700\n4Days-1Month       :  160 - 240\n1Month-1 Yr           :  105 - 245\n1 Yr - 5 Yrs              :  105 - 269\n5 - 15 Yrs                :   82 - 241",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "code": "TC",
+      "name": "Total Cholesterol",
+      "display_name": "Total Cholesterol",
+      "normal_range": "Desirable < 200 Border Line 200 - 239 High > 240",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 0.0,
+          "upper_limit": 240.0,
+          "reference_text": "Desirable < 200\nBorder Line 200 - 239\nHigh > 240",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "code": "TC_HDL",
+      "name": "Total Cholesterol / HDL Ratio",
+      "display_name": "Total Cholesterol / HDL Ratio",
+      "normal_range": "3.5 - 5.0",
+      "unit": "Ratio",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 3.5,
+          "upper_limit": 5.0,
+          "reference_text": "3.5 - 5.0",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 45,
+      "code": "TPROT",
+      "name": "Total Protein",
+      "display_name": "Total Protein",
+      "normal_range": "6.4 - 8.3",
+      "unit": "g/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 6.4,
+          "upper_limit": 8.3,
+          "reference_text": "6.4 - 8.3",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "code": "TG",
+      "name": "Triglycerides",
+      "display_name": "Triglycerides",
+      "normal_range": "60 - 165",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 60.0,
+          "upper_limit": 165.0,
+          "reference_text": "60 - 165",
+          "display_order": 1000
+        },
+        {
+          "gender": "MALE",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 60.0,
+          "upper_limit": 165.0,
+          "reference_text": "60 - 165",
+          "display_order": 2000
+        },
+        {
+          "gender": "FEMALE",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 40.0,
+          "upper_limit": 140.0,
+          "reference_text": "40 - 140",
+          "display_order": 3000
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "code": "UREA",
+      "name": "Urea",
+      "display_name": "Urea",
+      "normal_range": "15 - 40",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 15.0,
+          "upper_limit": 40.0,
+          "reference_text": "15 - 40",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 61,
+      "code": "UR_BIL",
+      "name": "Urine Bilirubin",
+      "display_name": "Urine Bilirubin",
+      "normal_range": "Negative",
+      "unit": null,
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "Negative",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 102,
+      "code": "CRT",
+      "name": "Urine Creatinine",
+      "display_name": "Urine Creatinine",
+      "normal_range": "22 - 328",
+      "unit": "g/L",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": 22.0,
+          "upper_limit": 328.0,
+          "reference_text": "22 - 328",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 59,
+      "code": "UR_GLU",
+      "name": "Urine Glucose",
+      "display_name": "Urine Glucose",
+      "normal_range": "NIL",
+      "unit": "-",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "NIL",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 58,
+      "code": "UR_PRO",
+      "name": "Urine Protein",
+      "display_name": "Urine Protein",
+      "normal_range": "NIL",
+      "unit": "-",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "NIL",
+          "display_order": 1000
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "code": "VLDL",
+      "name": "VLDL Cholesterol",
+      "display_name": "VLDL Cholesterol",
+      "normal_range": "5 - 40",
+      "unit": "mg/dL",
+      "refs": [
+        {
+          "gender": "ALL",
+          "age_min": null,
+          "age_max": null,
+          "age_unit": "YEARS",
+          "lower_limit": null,
+          "upper_limit": null,
+          "reference_text": "5 - 40",
+          "display_order": 1000
+        }
+      ]
+    }
+  ],
+  "units": [
+    {
+      "id": 3,
+      "name": "%"
+    },
+    {
+      "id": 24,
+      "name": "-"
+    },
+    {
+      "id": 11,
+      "name": "/HPF"
+    },
+    {
+      "id": 12,
+      "name": "/LPF"
+    },
+    {
+      "id": 7,
+      "name": "10^3/uL"
+    },
+    {
+      "id": 8,
+      "name": "10^6/uL"
+    },
+    {
+      "id": 15,
+      "name": "INR"
+    },
+    {
+      "id": 5,
+      "name": "IU/L"
+    },
+    {
+      "id": 20,
+      "name": "Index"
+    },
+    {
+      "id": 13,
+      "name": "Ratio"
+    },
+    {
+      "id": 9,
+      "name": "U/L"
+    },
+    {
+      "id": 19,
+      "name": "U/mL"
+    },
+    {
+      "id": 25,
+      "name": "Units/mL"
+    },
+    {
+      "id": 4,
+      "name": "cells/cumm"
+    },
+    {
+      "id": 27,
+      "name": "fL"
+    },
+    {
+      "id": 30,
+      "name": "g/L"
+    },
+    {
+      "id": 2,
+      "name": "g/dL"
+    },
+    {
+      "id": 10,
+      "name": "mEq/L"
+    },
+    {
+      "id": 22,
+      "name": "mL/min/1.73m2"
+    },
+    {
+      "id": 21,
+      "name": "mg/L"
+    },
+    {
+      "id": 1,
+      "name": "mg/dL"
+    },
+    {
+      "id": 29,
+      "name": "mg/g"
+    },
+    {
+      "id": 31,
+      "name": "mm/Hr"
+    },
+    {
+      "id": 6,
+      "name": "mmol/L"
+    },
+    {
+      "id": 26,
+      "name": "ng/dL"
+    },
+    {
+      "id": 17,
+      "name": "ng/mL"
+    },
+    {
+      "id": 28,
+      "name": "pg"
+    },
+    {
+      "id": 18,
+      "name": "pg/mL"
+    },
+    {
+      "id": 14,
+      "name": "seconds"
+    },
+    {
+      "id": 16,
+      "name": "uIU/mL"
+    },
+    {
+      "id": 23,
+      "name": "ug/dL"
+    }
+  ]
+}

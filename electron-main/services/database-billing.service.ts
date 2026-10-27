@@ -299,28 +299,40 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
   }
 
   protected replaceBillItems(billId: number, items: any[]) {
-    const previous = this.db.prepare(`SELECT item_type, item_id, quantity, price, net_amount, running_cost, extra_deduction,
+    const previous = this.db.prepare(`SELECT id, item_type, item_id, quantity, price, net_amount, running_cost, extra_deduction,
       commission_amount, profit_amount, commission_profile_name, commission_rule_source, commission_status,
       commission_approved_at, commission_paid_at, commission_hold_reason, commission_settlement_id,
       commission_formula, commission_formula_values, commission_group_id, commission_rule_version
-      FROM bill_items WHERE bill_id=?`).all(billId) as any[];
-    const protectedByKey = new Map<string, any>();
+      FROM bill_items WHERE bill_id=? ORDER BY id`).all(billId) as any[];
+    const previousById = new Map<number, any>();
+    const previousByKey = new Map<string, any[]>();
+    const protectedQueues = new Map<string, any[]>();
     for (const row of previous) {
-      const status = String(row.commission_status || '').toUpperCase();
-      if (!this.isProtectedCommissionStatus(status)) continue;
+      previousById.set(+row.id, row);
       const key = `${String(row.item_type || '').toUpperCase()}:${Number(row.item_id || 0)}`;
-      // Keep first protected match per billed item identity
-      if (!protectedByKey.has(key)) protectedByKey.set(key, row);
+      const list = previousByKey.get(key) || [];
+      list.push(row);
+      previousByKey.set(key, list);
+      if (!this.isProtectedCommissionStatus(row.commission_status)) continue;
+      const protectedList = protectedQueues.get(key) || [];
+      protectedList.push(row);
+      protectedQueues.set(key, protectedList);
     }
-    const paidStillPresent = new Set<string>();
+
+    // One protected prior → one incoming line. Never clone PAID/APPROVED/HELD onto every duplicate key.
     for (const i of items) {
       const key = `${String(i.item_type || '').toUpperCase()}:${Number(i.item_id || 0)}`;
-      const prior = protectedByKey.get(key);
-      if (!prior) continue;
-      if (String(prior.commission_status || '').toUpperCase() === 'PAID' || String(prior.commission_status || '').toUpperCase() === 'REVERSAL_PENDING') {
-        paidStillPresent.add(key);
+      let prior: any = null;
+      const preferredId = +i._prior_bill_item_id || 0;
+      if (preferredId && previousById.has(preferredId) && this.isProtectedCommissionStatus(previousById.get(preferredId).commission_status)) {
+        prior = previousById.get(preferredId);
+        const queue = protectedQueues.get(key) || [];
+        const idx = queue.findIndex((r: any) => +r.id === preferredId);
+        if (idx >= 0) queue.splice(idx, 1);
+      } else {
+        prior = (protectedQueues.get(key) || []).shift() || null;
       }
-      // Preserve locked commission snapshot; refresh line pricing nets already computed upstream
+      if (!prior) continue;
       i.running_cost = +prior.running_cost || 0;
       i.extra_deduction = +prior.extra_deduction || 0;
       i.commission_amount = +prior.commission_amount || 0;
@@ -337,23 +349,66 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
       i.commission_group_id = prior.commission_group_id || null;
       i.commission_rule_version = prior.commission_rule_version || 1;
       i._commission_locked = true;
+      i._prior_bill_item_id = +prior.id;
     }
-    for (const [key, prior] of protectedByKey) {
-      const st = String(prior.commission_status || '').toUpperCase();
-      if ((st === 'PAID' || st === 'REVERSAL_PENDING') && !paidStillPresent.has(key)) {
-        throw new Error(`Cannot remove paid commission item (${String(prior.item_type)} #${prior.item_id}). Paid commission must remain on the bill or be reversed via settlement workflow.`);
+
+    for (const [, queue] of protectedQueues) {
+      for (const prior of queue) {
+        const st = String(prior.commission_status || '').toUpperCase();
+        throw new Error(
+          `Cannot remove ${st.toLowerCase()} commission item (${String(prior.item_type)} #${prior.item_id}). ` +
+          (st === 'PAID' || st === 'REVERSAL_PENDING'
+            ? 'Paid commission must remain on the bill or be reversed via settlement workflow.'
+            : 'Approved/held commission must remain on the bill or be cancelled via commission workflow.')
+        );
       }
     }
-    this.db.prepare('DELETE FROM bill_items WHERE bill_id=?').run(billId);
+
+    // Upsert by identity so commission_settlement_items / quick_report_items keep stable bill_item ids.
+    const keepIds = new Set<number>();
+    const claimedIds = new Set<number>();
+    const update = this.db.prepare(`UPDATE bill_items SET
+      name=?, department_name=?, quantity=?, price=?, total=?, priority=?, side_header=?,
+      discount_type=?, discount_value=?, discount_amount=?, net_amount=?,
+      running_cost=?, extra_deduction=?, commission_amount=?, profit_amount=?,
+      commission_profile_name=?, commission_rule_source=?, commission_status=?,
+      commission_approved_at=?, commission_paid_at=?, commission_hold_reason=?, commission_settlement_id=?,
+      commission_formula=?, commission_formula_values=?, commission_group_id=?, commission_rule_version=?
+      WHERE id=? AND bill_id=?`);
     const insert = this.db.prepare('INSERT INTO bill_items(bill_id,item_type,item_id,name,department_name,quantity,price,total,priority,side_header,discount_type,discount_value,discount_amount,net_amount,running_cost,extra_deduction,commission_amount,profit_amount,commission_profile_name,commission_rule_source,commission_status,commission_approved_at,commission_paid_at,commission_hold_reason,commission_settlement_id,commission_formula,commission_formula_values,commission_group_id,commission_rule_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
-    items.forEach((i:any) => insert.run(
-      billId, i.item_type, i.item_id, i.name, i.department_name || '', i.quantity, i.price, i.net_amount, +i.priority || 0, i.side_header || '',
-      i.discount_type, i.discount_value, i.discount_amount, i.net_amount,
-      +i.running_cost || 0, +i.extra_deduction || 0, +i.commission_amount || 0, +i.profit_amount || 0,
-      i.commission_profile_name || '', i.commission_rule_source || '', i.commission_status || 'GENERATED',
-      i.commission_approved_at || null, i.commission_paid_at || null, i.commission_hold_reason || null, i.commission_settlement_id || null,
-      i.commission_formula || '', i.commission_formula_values || '', i.commission_group_id || null, i.commission_rule_version || 1
-    ));
+    for (const i of items) {
+      const key = `${String(i.item_type || '').toUpperCase()}:${Number(i.item_id || 0)}`;
+      const pool = previousByKey.get(key) || [];
+      let prior: any = null;
+      const preferredId = +i._prior_bill_item_id || 0;
+      if (preferredId && !claimedIds.has(preferredId)) {
+        const idx = pool.findIndex((r: any) => +r.id === preferredId);
+        if (idx >= 0) prior = pool.splice(idx, 1)[0];
+      }
+      if (!prior) {
+        while (pool.length && claimedIds.has(+pool[0].id)) pool.shift();
+        prior = pool.shift() || null;
+      }
+      const vals = [
+        i.name, i.department_name || '', i.quantity, i.price, i.net_amount, +i.priority || 0, i.side_header || '',
+        i.discount_type, i.discount_value, i.discount_amount, i.net_amount,
+        +i.running_cost || 0, +i.extra_deduction || 0, +i.commission_amount || 0, +i.profit_amount || 0,
+        i.commission_profile_name || '', i.commission_rule_source || '', i.commission_status || 'GENERATED',
+        i.commission_approved_at || null, i.commission_paid_at || null, i.commission_hold_reason || null, i.commission_settlement_id || null,
+        i.commission_formula || '', i.commission_formula_values || '', i.commission_group_id || null, i.commission_rule_version || 1
+      ];
+      if (prior?.id) {
+        update.run(...vals, prior.id, billId);
+        keepIds.add(+prior.id);
+        claimedIds.add(+prior.id);
+      } else {
+        insert.run(billId, i.item_type, i.item_id, ...vals);
+      }
+    }
+    for (const row of previous) {
+      if (keepIds.has(+row.id)) continue;
+      this.db.prepare('DELETE FROM bill_items WHERE id=? AND bill_id=?').run(row.id, billId);
+    }
     const lockedCount = items.filter((i:any) => i._commission_locked).length;
     if (lockedCount) this.audit('commission.recalc.skipped', JSON.stringify({ billId, lockedCount }));
   }
@@ -410,22 +465,89 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
     return !!ref && Number(ref.flag_enabled ?? 1) !== 0;
   }
 
+  /** Parse plain N / <N / >N. Invalid or ambiguous forms → null mode (no Auto flag). */
+  protected parseResultNumeric(value: any): { mode: 'EQ' | 'LT' | 'GT' | null; n: number | null; raw: string } {
+    const raw = String(value ?? '').replace(/,/g, '').trim();
+    if (!raw) return { mode: null, n: null, raw };
+    const ineq = raw.match(/^([<>])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))$/);
+    if (ineq) {
+      const n = Number(ineq[2]);
+      if (!Number.isFinite(n)) return { mode: null, n: null, raw };
+      return { mode: ineq[1] === '<' ? 'LT' : 'GT', n, raw };
+    }
+    const eq = raw.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))$/);
+    if (eq) {
+      const n = Number(eq[1]);
+      if (!Number.isFinite(n)) return { mode: null, n: null, raw };
+      return { mode: 'EQ', n, raw };
+    }
+    return { mode: null, n: null, raw };
+  }
+
+  protected emptyResultFlags(source: 'AUTO' | 'MANUAL' = 'AUTO', display: 'ARROW' | 'COLOR' = 'ARROW') {
+    return { flag_status: '', is_critical: 0, critical_message: '', flag_source: source, flag_display: display };
+  }
+
+  /**
+   * Auto: proven-out inequality rules for N / <N / >N.
+   * Manual: sticky flag_status / is_critical / flag_display from the client until Auto is chosen again.
+   */
   protected applyResultFlagsToItem(item: any, patient: any) {
-    if (!item?.test_id) return { flag_status:'', is_critical:0, critical_message:'' };
-    if (!this.globalReportFlagsEnabled()) return { flag_status:'', is_critical:0, critical_message:'' };
+    const source = String(item?.flag_source || 'AUTO').trim().toUpperCase() === 'MANUAL' ? 'MANUAL' : 'AUTO';
+    const display = String(item?.flag_display || 'ARROW').trim().toUpperCase() === 'COLOR' ? 'COLOR' : 'ARROW';
+
+    if (source === 'MANUAL') {
+      const status = String(item?.flag_status || '').trim().toUpperCase();
+      const flag_status = status === 'LOW' || status === 'HIGH' ? status : '';
+      const is_critical = flag_status && Number(item?.is_critical) ? 1 : 0;
+      const critical_message = !flag_status
+        ? ''
+        : (String(item?.critical_message || '').trim()
+          || (is_critical ? (flag_status === 'LOW' ? 'Critical low (manual)' : 'Critical high (manual)') : ''));
+      return {
+        flag_status,
+        is_critical,
+        critical_message,
+        flag_source: 'MANUAL',
+        flag_display: flag_status ? display : 'ARROW'
+      };
+    }
+
+    if (!item?.test_id) return this.emptyResultFlags();
+    if (!this.globalReportFlagsEnabled()) return this.emptyResultFlags();
     const ref = this.pickReferenceRange(+item.test_id, patient);
-    const value = Number(String(item.result_value ?? '').replace(/,/g, '').trim());
-    if (!ref || Number(ref.flag_enabled ?? 1) === 0 || !Number.isFinite(value)) return { flag_status:'', is_critical:0, critical_message:'' };
+    if (!ref || Number(ref.flag_enabled ?? 1) === 0) return this.emptyResultFlags();
+
+    const parsed = this.parseResultNumeric(item.result_value);
+    if (!parsed.mode || parsed.n === null) return this.emptyResultFlags();
+    const value = parsed.n;
+    const mode = parsed.mode;
+
     const low = ref.lower_limit === null || ref.lower_limit === undefined || ref.lower_limit === '' ? null : Number(ref.lower_limit);
     const high = ref.upper_limit === null || ref.upper_limit === undefined || ref.upper_limit === '' ? null : Number(ref.upper_limit);
     const cLow = ref.critical_low === null || ref.critical_low === undefined || ref.critical_low === '' ? null : Number(ref.critical_low);
     const cHigh = ref.critical_high === null || ref.critical_high === undefined || ref.critical_high === '' ? null : Number(ref.critical_high);
+    const lowOk = low !== null && Number.isFinite(low);
+    const highOk = high !== null && Number.isFinite(high);
+    if (lowOk && highOk && (low as number) > (high as number)) return this.emptyResultFlags();
+
+    if (cLow !== null && Number.isFinite(cLow) && (mode === 'EQ' || mode === 'LT') && value <= cLow) {
+      return { flag_status: 'LOW', is_critical: 1, critical_message: `Critical low: ${mode === 'LT' ? '<' : ''}${value} <= ${cLow}`, flag_source: 'AUTO', flag_display: 'ARROW' };
+    }
+    if (cHigh !== null && Number.isFinite(cHigh) && (mode === 'EQ' || mode === 'GT') && value >= cHigh) {
+      return { flag_status: 'HIGH', is_critical: 1, critical_message: `Critical high: ${mode === 'GT' ? '>' : ''}${value} >= ${cHigh}`, flag_source: 'AUTO', flag_display: 'ARROW' };
+    }
+
     let flag = '';
-    if (cLow !== null && Number.isFinite(cLow) && value <= cLow) return { flag_status: 'LOW', is_critical: 1, critical_message: `Critical low: ${value} <= ${cLow}` };
-    if (cHigh !== null && Number.isFinite(cHigh) && value >= cHigh) return { flag_status: 'HIGH', is_critical: 1, critical_message: `Critical high: ${value} >= ${cHigh}` };
-    if (low !== null && Number.isFinite(low) && value < low) flag = 'LOW';
-    if (high !== null && Number.isFinite(high) && value > high) flag = 'HIGH';
-    return { flag_status: flag, is_critical: 0, critical_message: '' };
+    if (lowOk) {
+      if (mode === 'EQ' && value < (low as number)) flag = 'LOW';
+      else if (mode === 'LT' && value <= (low as number)) flag = 'LOW';
+    }
+    if (highOk) {
+      if (mode === 'EQ' && value > (high as number)) flag = 'HIGH';
+      else if (mode === 'GT' && value >= (high as number)) flag = 'HIGH';
+    }
+    return { flag_status: flag, is_critical: 0, critical_message: '', flag_source: 'AUTO', flag_display: 'ARROW' };
   }
 
   protected formulaDependencyStatus(testId: number, reportItems: any[]) {
@@ -547,7 +669,8 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
         const profile = this.db.prepare('SELECT * FROM profiles WHERE id=? AND COALESCE(active_for_reporting,1)=1').get(+item.item_id) as any;
         if (!profile?.id) continue;
         const title = profileDisplayName(profile, item.name || 'Profile / group');
-        expandProfile(+item.item_id, new Set<number>(), +item.item_id, title, item.priority);
+        // Top-level → Masters report_order; nested children receive layout slot via fallbackOrder.
+        expandProfile(+item.item_id, new Set<number>(), +item.item_id, title, +(profile.report_order || profile.priority || 0) || 0);
       }
     }
 
@@ -644,7 +767,7 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
         insert.run(reportId, t.id, t.display_name || t.name, t.department_name, '', t.unit_name || '', refText, t.method || '', nextOrder(orderBase), t.highlight_parameter ? 1 : 0, '', sourceProfileId || null, sourceProfileName || '');
       }
     };
-    const expandProfile = (profileId:number, showHeading:boolean, seen:Set<number>, fallbackPriority:any=0, sourceProfileId:any=null, sourceProfileName:any='', forceSource=false) => {
+    const expandProfile = (profileId:number, showHeading:boolean, seen:Set<number>, fallbackPriority:any=0, sourceProfileId:any=null, sourceProfileName:any='', forceSource=false, nestedInParent=false) => {
       if (!profileId || seen.has(profileId) || !profileHasUninsertedTest(profileId, seen)) return;
       const nextSeen = new Set(seen); nextSeen.add(profileId);
       const profile = this.db.prepare('SELECT * FROM profiles WHERE id=?').get(profileId) as any;
@@ -654,11 +777,15 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
       const ownSourceName = ownName || sourceProfileName || '';
       const cardSourceId = forceSource || showHeading ? ownSourceId : (sourceProfileId || ownSourceId);
       const cardSourceName = forceSource || showHeading ? ownSourceName : (sourceProfileName || ownSourceName);
-      const slotBase = +fallbackPriority || 0;
-      if (showHeading) insertHeading(ownSourceName, slotBase || profile.report_order || profile.priority || 0, 'PROFILE', ownSourceId, ownSourceName);
+      const profileOrder = +(profile.report_order || profile.priority || 0) || 0;
+      // Top-level → Masters report_order. Nested → parent layout slot.
+      const slotBase = nestedInParent
+        ? (+fallbackPriority || profileOrder)
+        : profileOrder;
+      if (showHeading) insertHeading(ownSourceName, slotBase, 'PROFILE', ownSourceId, ownSourceName);
       // Profile interpretation is rendered as rich PDF content by ReportService when Report Settings allow it.
       const profileItems = this.db.prepare('SELECT * FROM profile_items WHERE profile_id=? ORDER BY priority,id').all(profileId) as any[];
-      // Remap local priorities into the parent/bill slot so nested profiles keep parent order.
+      // Remap local priorities into the card/layout slot for within-card test order.
       const localMin = profileItems.length ? Math.min(...profileItems.map((r:any) => +r.priority || 0)) : 0;
       const slotPri = (local:any) => slotBase + (((+local || 0) - localMin) / 1000);
       if (profileItems.length) {
@@ -675,7 +802,7 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
               masterShow = Number(child?.show_profile_name ?? 1) !== 0;
             } catch { masterShow = true; }
             // Title hide (masterShow) ≠ lose own card/department (layoutShow).
-            expandProfile(childId, layoutShow && masterShow, nextSeen, pri, cardSourceId, cardSourceName, layoutShow);
+            expandProfile(childId, layoutShow && masterShow, nextSeen, pri, cardSourceId, cardSourceName, layoutShow, true);
           } else insertTest(+pi.test_id, pri, cardSourceId, cardSourceName);
         }
       } else {
@@ -690,7 +817,7 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
     for (const item of items) {
       const type = String(item.item_type || 'TEST').toUpperCase();
       if (type === 'TEST') insertTest(+item.item_id, item.priority);
-      else if (type === 'PROFILE') expandProfile(+item.item_id, true, new Set<number>(), item.priority, item.item_id, item.name, true);
+      else if (type === 'PROFILE') expandProfile(+item.item_id, true, new Set<number>(), 0, item.item_id, item.name, true, false);
     }
     // Final cleanup: no heading/card without actual child rows.
     this.db.prepare(`DELETE FROM report_items
@@ -1143,20 +1270,22 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
       const activeReportItems = (this.db.prepare(`SELECT COUNT(*) c FROM reports r JOIN report_items ri ON ri.report_id=r.id
         WHERE r.bill_id=? AND ri.test_id IS NOT NULL AND COALESCE(ri.collection_status,'PENDING') <> 'CANCELLED'`).get(billId) as any)?.c || 0;
 
-      this.db.prepare("UPDATE bills SET status='CANCELLED', cancelled_at=?, cancel_reason=?, refund_amount=?, refund_mode=?, due=0 WHERE id=?").run(cancelledAt, reason, refundAmount, refundMode, billId);
+      const nextPaid = Math.max(0, paid - refundAmount);
+      this.db.prepare("UPDATE bills SET status='CANCELLED', cancelled_at=?, cancel_reason=?, refund_amount=?, refund_mode=?, paid=?, due=0 WHERE id=?")
+        .run(cancelledAt, reason, refundAmount, refundMode, nextPaid, billId);
 
       // Unpaid commission → CANCELLED; paid commission → REVERSAL_PENDING (no silent wipe)
       const unpaid = this.db.prepare(`UPDATE bill_items SET commission_status='CANCELLED'
         WHERE bill_id=? AND COALESCE(commission_amount,0)>0
           AND UPPER(COALESCE(commission_status,'GENERATED')) IN ('GENERATED','APPROVED','HELD')`).run(billId);
-      const paid = this.db.prepare(`UPDATE bill_items SET commission_status='REVERSAL_PENDING'
+      const paidLines = this.db.prepare(`UPDATE bill_items SET commission_status='REVERSAL_PENDING'
         WHERE bill_id=? AND COALESCE(commission_amount,0)>0
           AND UPPER(COALESCE(commission_status,''))='PAID'`).run(billId);
       this.audit('commission.bill.cancel', JSON.stringify({
         billId,
         billNo: bill.bill_no,
         unpaidCancelled: unpaid.changes || 0,
-        paidReversalPending: paid.changes || 0
+        paidReversalPending: paidLines.changes || 0
       }));
 
       this.db.prepare(`UPDATE reports SET status=CASE WHEN COALESCE(status,'')='APPROVED' THEN 'APPROVED_CANCELLED' ELSE 'CANCELLED' END, remarks=TRIM(COALESCE(remarks,'') || CASE WHEN COALESCE(remarks,'')<>'' THEN ' | ' ELSE '' END || ?), updated_at=? WHERE bill_id=?`)
@@ -1166,6 +1295,23 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
         WHERE report_id IN (SELECT id FROM reports WHERE bill_id=?) AND test_id IS NOT NULL`)
         .run('Bill cancelled: ' + reason, billId);
 
+      // Quick Reporting: mark finished/pending quick reports cancelled so they leave the Finished queue.
+      try {
+        this.ensureQuickReportingSchema();
+        const quickIds = (this.db.prepare(`SELECT id FROM quick_reports WHERE bill_id=? AND UPPER(COALESCE(status,'')) NOT IN ('CANCELLED')`).all(billId) as any[])
+          .map((x: any) => +x.id).filter(Boolean);
+        this.db.prepare(`UPDATE quick_reports SET status='CANCELLED', updated_at=?, remarks=TRIM(COALESCE(remarks,'') || CASE WHEN COALESCE(remarks,'')<>'' THEN ' | ' ELSE '' END || ?)
+          WHERE bill_id=? AND UPPER(COALESCE(status,'')) NOT IN ('CANCELLED')`)
+          .run(cancelledAt, 'Cancelled due to bill cancellation: ' + reason, billId);
+        for (const qid of quickIds) {
+          try {
+            if (typeof (this as any).releaseQuickBarcodeForCancelledReport === 'function') {
+              (this as any).releaseQuickBarcodeForCancelledReport(qid, billId, cancelledAt);
+            }
+          } catch { /* optional on billing base class */ }
+        }
+      } catch { /* quick schema optional */ }
+
       this.db.prepare(`UPDATE specimen_collections SET status='CANCELLED', remarks=TRIM(COALESCE(remarks,'') || CASE WHEN COALESCE(remarks,'')<>'' THEN ' | ' ELSE '' END || ?), updated_at=?
         WHERE bill_id=? AND COALESCE(status,'') <> 'CANCELLED'`)
         .run('Cancelled due to bill cancellation: ' + reason, cancelledAt, billId);
@@ -1174,7 +1320,7 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
         WHERE bill_id=? AND COALESCE(status,'') NOT IN ('RECEIVED','CANCELLED')`)
         .run('Cancelled due to bill cancellation: ' + reason, billId);
 
-      this.audit('bill.cancel', `${bill.bill_no} refund ${refundAmount}; collections cancelled ${activeCollections}; report items cancelled ${activeReportItems}; reason: ${reason}`);
+      this.audit('bill.cancel', `${bill.bill_no} refund ${refundAmount}; paid ${paid}->${nextPaid}; collections cancelled ${activeCollections}; report items cancelled ${activeReportItems}; reason: ${reason}`);
       this.audit('collection.bill.cancel', `${bill.bill_no}: active collections ${activeCollections}, active tests ${activeReportItems}`);
       const cancelledReports = this.db.prepare('SELECT id,status FROM reports WHERE bill_id=?').all(billId) as any[];
       cancelledReports.forEach((rr:any) => this.audit('report.bill.cancel', `${rr.id}:${String(rr.status||'CANCELLED')}:${reason}`));
@@ -1196,6 +1342,9 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
         const quickIds = (this.db.prepare('SELECT id FROM quick_reports WHERE bill_id=?').all(billId) as any[]).map((x:any)=>+x.id).filter(Boolean);
         for (const id of quickIds) this.db.prepare('DELETE FROM quick_report_items WHERE quick_report_id=?').run(id);
         this.db.prepare('DELETE FROM quick_reports WHERE bill_id=?').run(billId);
+        try {
+          this.db.prepare('DELETE FROM quick_reporting_barcode_items WHERE bill_id=?').run(billId);
+        } catch { /* optional table */ }
         // Cleanup stale normal workflow rows for this bill only if older quick-mode builds created them.
         const staleReportIds = (this.db.prepare("SELECT id FROM reports WHERE bill_id=? AND COALESCE(report_scope,'COLLECTION') IN ('STAGING','COLLECTION')").all(billId) as any[]).map((x:any)=>+x.id).filter(Boolean);
         for (const id of staleReportIds) this.db.prepare('DELETE FROM report_items WHERE report_id=?').run(id);
@@ -1206,6 +1355,13 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
         for (const id of reportIds) this.db.prepare('DELETE FROM report_items WHERE report_id=?').run(id);
         this.db.prepare('DELETE FROM reports WHERE bill_id=?').run(billId);
       }
+      try {
+        const collectionIds = (this.db.prepare('SELECT id FROM specimen_collections WHERE bill_id=?').all(billId) as any[]).map((x:any)=>+x.id).filter(Boolean);
+        for (const cid of collectionIds) this.db.prepare('DELETE FROM specimen_collection_tests WHERE collection_id=?').run(cid);
+        this.db.prepare('DELETE FROM specimen_collections WHERE bill_id=?').run(billId);
+      } catch { /* collection schema optional */ }
+      try { this.db.prepare('DELETE FROM outsource_cases WHERE bill_id=?').run(billId); } catch { /* optional */ }
+      try { this.db.prepare('DELETE FROM refunds WHERE bill_id=?').run(billId); } catch { /* optional */ }
       this.db.prepare('DELETE FROM bill_items WHERE bill_id=?').run(billId);
       this.db.prepare('DELETE FROM receipts WHERE bill_id=?').run(billId);
       this.db.prepare('DELETE FROM bills WHERE id=?').run(billId);

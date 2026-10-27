@@ -1,6 +1,8 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, OnDestroy, OnInit, Output, signal } from '@angular/core';
+import { Component, EventEmitter, OnDestroy, OnInit, Output, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { clampPage, loadPageListState, savePageListState } from '../../shared/page-list-memory';
+import { UiDialogService } from '../../shared/ui-dialog.service';
 
 @Component({
   selector: 'app-consultants-page',
@@ -14,7 +16,7 @@ import { FormsModule } from '@angular/forms';
             <div class="panel-icon">◎</div>
             <div>
               <h2>Consultant Master</h2>
-              <p>Name, phone and clinic. Commission rates are configured in Commission Config.</p>
+              <p>Name, phone, email and clinic. Commission rates are configured in Commission Config.</p>
             </div>
           </div>
           <span class="info-pill">{{ listTotal }} consultants</span>
@@ -23,6 +25,7 @@ import { FormsModule } from '@angular/forms';
         <div class="entry-card consultant-entry" *ngIf="formOpen">
           <label class="master-field"><span>Name</span><input [(ngModel)]="consultant.name" placeholder="Consultant name"></label>
           <label class="master-field"><span>Phone</span><input [(ngModel)]="consultant.phone" placeholder="Phone"></label>
+          <label class="master-field"><span>Email</span><input type="email" [(ngModel)]="consultant.email" placeholder="Email for report mailing"></label>
           <label class="master-field"><span>Clinic</span><input [(ngModel)]="consultant.clinic" placeholder="Clinic / hospital"></label>
           <label class="switch-field">
             <span>Active</span>
@@ -41,7 +44,7 @@ import { FormsModule } from '@angular/forms';
         <div class="test-list-toolbar">
           <div class="test-list-search">
             <span>Search</span>
-            <input [(ngModel)]="listSearch" (ngModelChange)="onSearchChange()" placeholder="Search by name, phone, clinic">
+            <input [(ngModel)]="listSearch" (ngModelChange)="onSearchChange()" placeholder="Search by name, phone, email, clinic">
           </div>
           <label class="test-list-filter">
             <span>Status</span>
@@ -67,12 +70,13 @@ import { FormsModule } from '@angular/forms';
         <div class="table-card" [class.is-loading]="loading">
           <table class="masters-table">
             <thead>
-              <tr><th>Name</th><th>Phone</th><th>Clinic</th><th>Status</th><th>Actions</th></tr>
+              <tr><th>Name</th><th>Phone</th><th>Email</th><th>Clinic</th><th>Status</th><th>Actions</th></tr>
             </thead>
             <tbody>
               <tr *ngFor="let c of consultants(); trackBy: trackById">
                 <td><strong class="entity-name">{{ c.name || '(unnamed)' }}</strong></td>
                 <td>{{ c.phone || '—' }}</td>
+                <td>{{ c.email || '—' }}</td>
                 <td>{{ c.clinic || '—' }}</td>
                 <td><span class="status-badge" [class.inactive]="!isActive(c)"><i></i>{{ isActive(c) ? 'Active' : 'Archived' }}</span></td>
                 <td class="row-actions">
@@ -83,7 +87,7 @@ import { FormsModule } from '@angular/forms';
                 </td>
               </tr>
               <tr *ngIf="!loading && !consultants().length">
-                <td colspan="5" class="empty-cell">No consultants found</td>
+                <td colspan="6" class="empty-cell">No consultants found</td>
               </tr>
             </tbody>
           </table>
@@ -172,7 +176,9 @@ import { FormsModule } from '@angular/forms';
   `]
 })
 export class ConsultantsPageComponent implements OnInit, OnDestroy {
+  private readonly uiDialog = inject(UiDialogService);
   @Output() changed = new EventEmitter<void>();
+  private static readonly PAGE_STATE_KEY = 'consultants';
   consultants = signal<any[]>([]);
   actionMessage = '';
   consultant: any = this.emptyConsultant();
@@ -186,10 +192,35 @@ export class ConsultantsPageComponent implements OnInit, OnDestroy {
   private loadSeq = 0;
   private searchTimer: any = null;
 
-  async ngOnInit() { await this.reload(); }
-  ngOnDestroy() { if (this.searchTimer) clearTimeout(this.searchTimer); }
+  async ngOnInit() {
+    this.restorePageState();
+    await this.reload();
+  }
+  ngOnDestroy() {
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.persistPageState();
+  }
 
-  emptyConsultant() { return { active: true, name: '', phone: '', clinic: '' }; }
+  private persistPageState() {
+    savePageListState(ConsultantsPageComponent.PAGE_STATE_KEY, {
+      page: this.page,
+      pageSize: this.pageSize,
+      listSearch: this.listSearch,
+      listStatus: this.listStatus
+    });
+  }
+  private restorePageState() {
+    const saved = loadPageListState(ConsultantsPageComponent.PAGE_STATE_KEY);
+    if (!saved) return;
+    if ([25, 50, 100].includes(Number(saved.pageSize))) this.pageSize = Number(saved.pageSize);
+    this.listSearch = String(saved.listSearch || '');
+    if (['ALL', 'ACTIVE', 'ARCHIVED'].includes(String(saved.listStatus || ''))) {
+      this.listStatus = saved.listStatus as any;
+    }
+    this.page = Math.max(1, Math.floor(Number(saved.page) || 1));
+  }
+
+  emptyConsultant() { return { active: true, name: '', phone: '', email: '', clinic: '' }; }
   trackById = (_: number, c: any) => c?.id;
   isActive(c: any) { return c?.active !== false && c?.active !== 0; }
   totalPages() { return Math.max(1, Math.ceil(this.listTotal / Math.max(1, this.pageSize))); }
@@ -206,11 +237,13 @@ export class ConsultantsPageComponent implements OnInit, OnDestroy {
     const next = Math.max(1, Math.min(this.totalPages(), Math.floor(+p || 1)));
     if (next === this.page) return;
     this.page = next;
+    this.persistPageState();
     void this.reload();
   }
   setPageSize(size: number) {
     this.pageSize = Math.min(100, Math.max(1, Number(size) || 50));
     this.page = 1;
+    this.persistPageState();
     void this.reload();
   }
 
@@ -228,11 +261,13 @@ export class ConsultantsPageComponent implements OnInit, OnDestroy {
           rows = rows.filter((c: any) =>
             String(c.name || '').toLowerCase().includes(q)
             || String(c.phone || '').toLowerCase().includes(q)
+            || String(c.email || '').toLowerCase().includes(q)
             || String(c.clinic || '').toLowerCase().includes(q));
         }
         if (this.listStatus === 'ACTIVE') rows = rows.filter((c: any) => this.isActive(c));
         if (this.listStatus === 'ARCHIVED') rows = rows.filter((c: any) => !this.isActive(c));
         this.listTotal = rows.length;
+        this.page = clampPage(this.page, this.totalPages());
         const start = (this.page - 1) * this.pageSize;
         this.consultants.set(rows.slice(start, start + this.pageSize));
         return;
@@ -273,6 +308,7 @@ export class ConsultantsPageComponent implements OnInit, OnDestroy {
       id: c.id,
       name: c.name,
       phone: c.phone || '',
+      email: c.email || '',
       clinic: c.clinic || '',
       active: this.isActive(c)
     };
@@ -280,11 +316,15 @@ export class ConsultantsPageComponent implements OnInit, OnDestroy {
     this.actionMessage = '';
   }
   async saveConsultant() {
-    if (!String(this.consultant.name || '').trim()) return;
+    if (!String(this.consultant.name || '').trim()) {
+      this.actionMessage = 'Consultant name is required.';
+      return;
+    }
     const payload = {
       id: this.consultant.id,
       name: this.consultant.name,
       phone: this.consultant.phone || '',
+      email: this.consultant.email || '',
       clinic: this.consultant.clinic || '',
       active: this.consultant.active !== false
     };
@@ -295,7 +335,13 @@ export class ConsultantsPageComponent implements OnInit, OnDestroy {
   }
   async deleteConsultant(c: any) {
     const name = String(c?.name || 'this consultant');
-    const ok = window.confirm(`Delete ${name}? If the consultant is already used in bills, it will be archived to preserve old records.`);
+    const ok = await this.uiDialog.confirm({
+      title: 'Delete consultant?',
+      message: `Delete ${name}? If the consultant is already used in bills, it will be archived to preserve old records.`,
+      tone: 'danger',
+      confirmText: 'Delete',
+      cancelText: 'Cancel'
+    });
     if (!ok) return;
     const result = await window.limsApi.deleteConsultant?.(Number(c.id));
     if (!result) return;

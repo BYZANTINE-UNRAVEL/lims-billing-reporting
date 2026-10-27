@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, HostListener, OnInit, Output, ViewChild, signal } from '@angular/core';
+import { Component, EventEmitter, HostListener, OnDestroy, OnInit, Output, ViewChild, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatCardModule } from '@angular/material/card';
 import { MatAutocompleteModule } from '@angular/material/autocomplete';
@@ -30,7 +30,7 @@ import { WhatsAppContactPromptComponent } from '../../shared/whatsapp-contact-pr
     './billing-payment.component.scss'
   ]
 })
-export class BillingStepperComponent implements OnInit {
+export class BillingStepperComponent implements OnInit, OnDestroy {
   @ViewChild(WhatsAppContactPromptComponent) private whatsAppPrompt?: WhatsAppContactPromptComponent;
   tests: any[] = [];
   profiles: any[] = [];
@@ -292,16 +292,24 @@ export class BillingStepperComponent implements OnInit {
     );
   }
 
-  allowOnlyNumberKey(event: KeyboardEvent): void {
+  allowOnlyNumberKey(event: KeyboardEvent, allowDecimal = false): void {
     const allowed = ['Backspace', 'Delete', 'Tab', 'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'Home', 'End'];
     if (allowed.includes(event.key) || event.ctrlKey || event.metaKey) return;
+    if (allowDecimal && (event.key === '.' || event.key === ',')) {
+      const target = event.target as HTMLInputElement | null;
+      const cur = String(target?.value || '');
+      if (cur.includes('.') || cur.includes(',')) event.preventDefault();
+      return;
+    }
     if (!/^\d$/.test(event.key)) event.preventDefault();
   }
 
   onSelectedItemRateChange(item: any, value: string | number): void {
     if (!this.canEditBillItemRate(item)) return;
-    const numeric = String(value ?? '').replace(/\D/g, '');
-    item.price = numeric ? Number(numeric) : 0;
+    const cleaned = String(value ?? '').replace(/,/g, '.').replace(/[^\d.]/g, '');
+    const parts = cleaned.split('.');
+    const normalized = parts.length <= 1 ? cleaned : (parts[0] + '.' + parts.slice(1).join(''));
+    item.price = normalized === '' || normalized === '.' ? 0 : Math.max(0, Number(normalized) || 0);
     item.base_rate = item.price;
     item.mrp = item.price;
     // Do not call refreshCommissionPreview() while typing. It replaces bill.items
@@ -310,8 +318,10 @@ export class BillingStepperComponent implements OnInit {
 
   onSelectedItemDiscountChange(item: any, value: string | number): void {
     if (!this.canEditBillItemRate(item)) return;
-    const numeric = String(value ?? '').replace(/\D/g, '');
-    item.discount_value = numeric ? Number(numeric) : 0;
+    const cleaned = String(value ?? '').replace(/,/g, '.').replace(/[^\d.]/g, '');
+    const parts = cleaned.split('.');
+    const normalized = parts.length <= 1 ? cleaned : (parts[0] + '.' + parts.slice(1).join(''));
+    item.discount_value = normalized === '' || normalized === '.' ? 0 : Math.max(0, Number(normalized) || 0);
     // Keep focus stable; totals recalculate from the local item immediately.
   }
 
@@ -669,6 +679,15 @@ export class BillingStepperComponent implements OnInit {
 
   async ngOnInit() { await this.loadBillingMasters(); }
 
+  ngOnDestroy() {
+    if (this.commissionPreviewTimer) clearTimeout(this.commissionPreviewTimer);
+    if (this.consultantSearchTimer) clearTimeout(this.consultantSearchTimer);
+    if (this.billItemSearchTimer) clearTimeout(this.billItemSearchTimer);
+    this.commissionPreviewTimer = null;
+    this.consultantSearchTimer = null;
+    this.billItemSearchTimer = null;
+  }
+
   async loadBillingMasters() {
     const api = window.limsApi;
     this.settings = await api.getSettings();
@@ -695,19 +714,30 @@ export class BillingStepperComponent implements OnInit {
   }
 
   applyPatientFieldsCapsUi() {
-    if (!this.patientFieldsCapsEnabled() || !this.bill?.patient) return;
+    if (!this.bill?.patient) return;
+    const p = this.bill.patient;
+    // Select-bound fields must keep option casing (Mrs. / Male / Daughter of).
+    // Uppercasing them blanks the <select> because option values no longer match.
+    p.title = this.matchSelectOption(p.title, this.honorificOptions);
+    p.gender = this.matchSelectOption(p.gender, ['Male', 'Female', 'Other', 'Transgender', 'Non-binary', 'Not disclosed']);
+    p.relation_type = this.matchSelectOption(p.relation_type, this.relationOptions);
+    if (!this.patientFieldsCapsEnabled()) return;
     const up = (v: any) => {
       const s = String(v ?? '').trim();
       return s ? s.toUpperCase() : String(v ?? '');
     };
-    const p = this.bill.patient;
-    p.title = up(p.title);
     p.name = up(p.name);
-    p.relation_type = up(p.relation_type);
     p.guardian_name = up(p.guardian_name);
     p.address = up(p.address);
     p.history = up(p.history);
-    p.gender = up(p.gender);
+  }
+
+  /** Keep dropdown value aligned with an option (case-insensitive). */
+  matchSelectOption(value: any, options: string[]) {
+    const raw = String(value ?? '').trim();
+    if (!raw) return '';
+    const hit = (options || []).find((o) => String(o).trim().toLowerCase() === raw.toLowerCase());
+    return hit || raw;
   }
 
   consultantSearchScore(c: any, q: string) {
@@ -957,7 +987,7 @@ export class BillingStepperComponent implements OnInit {
     const p = this.bill.patient || {};
     const missing: string[] = [];
     const checks: Record<string, [string, any]> = {
-      title: ['Honorific', p.title], name: ['Patient name', p.name], dob: ['Date of birth', p.dob], age: ['Age', p.age_value || p.age],
+      title: ['Honorific', p.title], name: ['Patient name', p.name], dob: ['Date of birth', p.dob], age: ['Age', this.hasAgeEntered(p) ? 'ok' : ''],
       gender: ['Gender', p.gender], mobile: ['Mobile', p.mobile], email: ['Email', p.email], relation: ['Relation / guardian', p.relation_type],
       guardian: ['Parent / guardian name', p.guardian_name], address: ['Address', p.address], history: ['Clinical notes', p.history]
     };
@@ -969,6 +999,15 @@ export class BillingStepperComponent implements OnInit {
       if (this.isBillingFieldRequired('notes') && !String(this.bill.notes || '').trim()) missing.push('Bill notes');
     }
     return missing.length ? `Required: ${missing.join(', ')}` : '';
+  }
+
+  /** Age 0 years (infants) is valid; do not treat falsy 0 as missing. */
+  private hasAgeEntered(p: any): boolean {
+    if (String(p?.age || '').trim()) return true;
+    if (p?.age_value !== null && p?.age_value !== undefined && String(p.age_value).trim() !== '') return true;
+    if (p?.age_years !== null && p?.age_years !== undefined && String(p.age_years).trim() !== '') return true;
+    if (p?.age_split && (Number(p.age_months || 0) > 0 || Number(p.age_days || 0) > 0)) return true;
+    return false;
   }
 
   emptyBill() {
@@ -1466,7 +1505,12 @@ export class BillingStepperComponent implements OnInit {
   }
 
   itemGross(i: any) { return (+i.price || 0) * (+i.quantity || 1); }
-  itemDiscount(i: any) { const gross = this.itemGross(i); const v = Math.max(0, +i.discount_value || 0); return Math.min(gross, i.discount_type === 'PERCENT' ? gross * v / 100 : v); }
+  itemDiscount(i: any) {
+    const gross = this.itemGross(i);
+    const v = Math.max(0, +i.discount_value || 0);
+    const raw = Math.min(gross, i.discount_type === 'PERCENT' ? gross * v / 100 : v);
+    return +raw.toFixed(2);
+  }
   lineTotal(i: any) { return +(Math.max(0, this.itemGross(i) - this.itemDiscount(i))).toFixed(2); }
   itemRunningCost(i:any) { return +(+i.running_cost || +i.runningCost || 0).toFixed(2); }
   itemExtraDeduction(i:any) { return +(+i.extra_deduction || 0).toFixed(2); }
@@ -1771,20 +1815,28 @@ export class BillingStepperComponent implements OnInit {
     this.syncAgeText();
   }
   inferGenderFromHonorific(title: string) {
-    const h = String(title || '').toLowerCase().replace(/\./g, '').trim();
-    const male = ['mr', 'master', 'baby boy', 'boy', 'son', 'sir'];
-    const female = ['mrs', 'ms', 'miss', 'kumari', 'baby girl', 'girl', 'daughter', 'madam'];
-    if (male.some(x => h === x || h.includes(x))) return 'Male';
-    if (female.some(x => h === x || h.includes(x))) return 'Female';
-    if (h === 'mx') return 'Other';
+    const h = String(title || '').toLowerCase().replace(/\./g, '').replace(/\s+/g, ' ').trim();
+    if (!h) return '';
+    // Exact tokens only — never use short includes like "mr" inside "mrs".
+    const exact: Record<string, string> = {
+      mr: 'Male', master: 'Male', sir: 'Male', 'baby boy': 'Male', boy: 'Male', son: 'Male',
+      mrs: 'Female', ms: 'Female', miss: 'Female', kumari: 'Female', 'baby girl': 'Female',
+      girl: 'Female', daughter: 'Female', madam: 'Female',
+      mx: 'Other'
+    };
+    if (exact[h]) return exact[h];
+    if (/\bbaby\s*girl\b|\bgirl\b|\bdaughter\b|\bwoman\b|\bfemale\b/.test(h)) return 'Female';
+    if (/\bbaby\s*boy\b|\bboy\b|\bson\b|\bmale\b|\bman\b/.test(h)) return 'Male';
     return '';
   }
   genderAutoHint() { return !!this.inferGenderFromHonorific(this.bill.patient?.title); }
   onHonorificChanged() {
-    const h = String(this.bill.patient?.title || '').toLowerCase();
-    const gender = this.inferGenderFromHonorific(h);
+    // Keep selected option casing so the control does not go blank under fields-caps.
+    this.bill.patient.title = this.matchSelectOption(this.bill.patient?.title, this.honorificOptions);
+    const h = String(this.bill.patient?.title || '').toLowerCase().replace(/\./g, '').trim();
+    const gender = this.inferGenderFromHonorific(this.bill.patient?.title);
     if (gender) this.bill.patient.gender = gender;
-    if (h.includes('baby') || h.includes('child') || ['master', 'kumari'].includes(h)) {
+    if (h.includes('baby') || h.includes('child') || h === 'master' || h === 'kumari') {
       if (!this.bill.patient.relation_type) this.bill.patient.relation_type = h.includes('girl') ? 'Daughter of' : h.includes('boy') ? 'Son of' : 'Baby of';
       this.bill.patient.age_split = true;
       this.bill.patient.age_unit = 'YEARS';
@@ -1937,7 +1989,7 @@ export class BillingStepperComponent implements OnInit {
         name: existing.name || existing.patient_name || '',
         dob: existing.dob || '',
         age: existing.age || '',
-        age_value: existing.age_value || this.parseAgeValue(existing.age),
+        age_value: existing.age_value ?? this.parseAgeValue(existing.age),
         age_unit: existing.age_unit || this.parseAgeUnit(existing.age),
         age_split: existing.age_split === undefined ? false : !!existing.age_split,
         age_years: existing.age_years,

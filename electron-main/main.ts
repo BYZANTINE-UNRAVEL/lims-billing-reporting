@@ -9,8 +9,10 @@ import { ReportService } from './services/report.service';
 import { BackupService } from './services/backup.service';
 import { AnalyzerApiService } from './services/analyzer-api.service';
 import { AnalyticsPdfService } from './services/analytics-pdf.service';
+import { composeReportEmail, isGmailConfigured, sendGmail, stripAppPassword } from './services/email.service';
 
 const execFileAsync = promisify(execFile);
+const APP_NAME = 'LIMS Professional';
 
 /** Put a real file on the OS clipboard (FileDropList on Windows) so WhatsApp Desktop can Ctrl+V attach it. */
 async function copyFileToClipboard(filePath: string): Promise<{ ok: boolean; mode: 'file' | 'path' | 'none'; error?: string }> {
@@ -386,7 +388,17 @@ function registerIpc() {
         filters: [{ name: 'Images', extensions: ['png','jpg','jpeg','webp'] }]
       });
       if (result.canceled || !result.filePaths?.length) return null;
-      return { path: result.filePaths[0] };
+      const source = String(result.filePaths[0] || '').trim();
+      if (!source || !fs.existsSync(source)) return null;
+      // Copy into the app data folder so signature/background paths survive
+      // machine moves, username changes, and shared/restored databases.
+      const assetsDir = path.join(db.dataDir, 'report-assets');
+      fs.mkdirSync(assetsDir, { recursive: true });
+      const ext = path.extname(source).toLowerCase() || '.png';
+      const base = path.basename(source, path.extname(source)).replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'image';
+      const dest = path.join(assetsDir, `${base}-${Date.now()}${ext}`);
+      fs.copyFileSync(source, dest);
+      return { path: dest };
     } finally {
       restoreMainWindowFocus();
     }
@@ -461,6 +473,12 @@ function registerIpc() {
   safeIpcHandle('masters:equipment:save', (_e, x) => db.saveEquipmentMaster(x));
   safeIpcHandle('masters:equipment:delete', (_e, id) => db.deleteEquipmentMaster(Number(id)));
   safeIpcHandle('masters:profile:delete', (_e, id) => db.deleteProfile(id));
+  safeIpcHandle('masters:history-chart-groups', (_e, activeOnly=false) => db.listHistoryChartGroups(!!activeOnly));
+  safeIpcHandle('masters:history-chart-group:get', (_e, id) => db.getHistoryChartGroup(Number(id)));
+  safeIpcHandle('masters:history-chart-group:for-test', (_e, testId) => db.findHistoryChartGroupForTest(Number(testId)));
+  safeIpcHandle('masters:history-chart-group:save', (_e, x) => db.saveHistoryChartGroup(x || {}));
+  safeIpcHandle('masters:history-chart-group:delete', (_e, id) => db.deleteHistoryChartGroup(Number(id)));
+  safeIpcHandle('masters:history-chart-group:set-active', (_e, id, active) => db.setHistoryChartGroupActive(Number(id), !!active));
   safeIpcHandle('consultants:list', () => db.listConsultants());
   safeIpcHandle('consultants:search', (_e, filters={}) => db.searchConsultants(filters || {}));
   safeIpcHandle('consultants:get', (_e, id) => db.getConsultant(Number(id)));
@@ -663,23 +681,58 @@ function registerIpc() {
     reportProgress({stage:'done',stageLabel:'Completed',title:'Report ready',message:'Opening the PDF...',current:1,total:1,progress:100,statusText:'Completed'});
     return file;
   });
+  safeIpcHandle('email:compose-defaults', (_e, id) => {
+    const report: any = db.getReport(Number(id));
+    if (!report?.id) throw new Error('Report not found');
+    return composeReportEmail(report, db.getSettings());
+  });
+  safeIpcHandle('email:test', async (_e, payload: any = {}) => {
+    const settings = db.getSettings();
+    const fromAddress = String(payload?.fromAddress ?? settings['email.fromAddress'] ?? '').trim();
+    const fromName = String(payload?.fromName ?? settings['email.fromName'] ?? settings['org.name'] ?? '').trim();
+    const appPassword = stripAppPassword(payload?.appPassword ?? settings['email.appPassword'] ?? '');
+    const to = String(payload?.to || fromAddress).trim();
+    if (!isGmailConfigured(settings, { fromAddress, appPassword })) {
+      throw new Error('Gmail is not configured. Enter the Gmail address and App Password, then Save.');
+    }
+    await sendGmail({
+      fromAddress,
+      fromName,
+      appPassword,
+      to,
+      subject: String(payload?.subject || `${APP_NAME} Gmail test`).trim() || `${APP_NAME} Gmail test`,
+      body: String(payload?.body || `This is a test email from ${settings['org.name'] || APP_NAME}. Gmail sending is working.`)
+    });
+    return { ok: true, to };
+  });
   safeIpcHandle('reports:approved-email', async (_e, id, options={}) => {
     const report:any = db.getReport(Number(id));
     if (!report?.id) throw new Error('Report not found');
     if (String(report.status || '').toUpperCase() !== 'APPROVED') throw new Error('Email is available only for approved reports.');
-    const file = await reports.createReportPdf(Number(id), options?.withBackground !== false, {...options, pdfOutputMode:'preview'});
-    const to = String(report.patient_email || '').trim();
-    const subject = encodeURIComponent(`Lab report ${report.bill_no || ''}`.trim());
-    const body = encodeURIComponent(`Dear ${report.patient_name || 'Patient'},
-
-Your approved lab report is ready. Please find the exported PDF from the lab system.
-
-Bill: ${report.bill_no || ''}
-
-Regards`);
-    await shell.openExternal(`mailto:${encodeURIComponent(to)}?subject=${subject}&body=${body}`);
-    db.markReportDelivery(Number(id), 'EMAIL', to || 'email handoff');
-    return { file, to };
+    const settings = db.getSettings();
+    const drafted = composeReportEmail(report, settings);
+    const to = String(options?.to ?? drafted.to ?? '').trim();
+    const subject = String(options?.subject ?? drafted.subject ?? '').trim();
+    const body = String(options?.body ?? drafted.body ?? '');
+    if (!isGmailConfigured(settings)) {
+      throw new Error('Gmail is not configured. Open Settings & Backup, enter the Gmail address and App Password, then Save.');
+    }
+    if (!to) throw new Error('Enter a recipient email address.');
+    const reportProgress = (payload:any) => { try { _e.sender.send('report-progress', payload); } catch {} };
+    const file = await reports.createReportPdf(Number(id), options?.withBackground !== false, {...options, pdfOutputMode:'export', reportProgress});
+    const billNo = String(report.bill_no || report.id || 'report').replace(/[\\/:*?"<>|]+/g, '-');
+    await sendGmail({
+      fromAddress: drafted.fromAddress,
+      fromName: drafted.fromName,
+      appPassword: settings['email.appPassword'] || '',
+      to,
+      subject,
+      body,
+      attachments: [{ filename: `Lab-report-${billNo}.pdf`, path: file }]
+    });
+    db.markReportDelivery(Number(id), 'EMAIL', to);
+    reportProgress({stage:'done',stageLabel:'Completed',title:'Email sent',message:`Report emailed to ${to}.`,current:1,total:1,progress:100,statusText:'Completed'});
+    return { file, to, openFile: false };
   });
   safeIpcHandle('reports:approved-whatsapp', async (_e, id, options={}) => {
     const report:any = db.getReport(Number(id));
@@ -841,7 +894,11 @@ Regards`);
     db.markReportDelivery(Number(id), 'SMS', mobile || 'sms handoff');
     return { mobile };
   });
-  safeIpcHandle('reports:item-history', (_e, patientId, testId, currentReportId) => db.reportItemHistory(Number(patientId), Number(testId), Number(currentReportId || 0)));
+  safeIpcHandle('reports:item-history', (_e, patientId, testId, currentReportId, limit, reportSource) => db.reportItemHistory(Number(patientId), Number(testId), Number(currentReportId || 0), Number(limit || 25), String(reportSource || '')));
+  safeIpcHandle('reports:items-last-previous', (_e, patientId, testIds, currentReportId, reportSource) => db.reportItemsLastPrevious(Number(patientId), Array.isArray(testIds) ? testIds : [], Number(currentReportId || 0), String(reportSource || '')));
+  safeIpcHandle('reports:set-item-history-on-report', (_e, payload) => db.setReportItemHistoryOnReport(payload || {}));
+  safeIpcHandle('reports:set-history-pages-on-report', (_e, payload) => db.setReportHistoryPagesOnReport(payload || {}));
+  safeIpcHandle('reports:set-history-chart-links', (_e, payload) => db.setReportHistoryChartLinks(payload || {}));
   safeIpcHandle('billing:pdf', async (_e, billId, includeReceipts) => reports.createBillPdf(Number(billId), !!includeReceipts));
   safeIpcHandle('receipts:pdf', async (_e, billId, receiptId) => reports.createReceiptPdf(Number(billId), receiptId ? Number(receiptId) : undefined));
   safeIpcHandle('statement', (_e, filters={}) => db.statement(filters));

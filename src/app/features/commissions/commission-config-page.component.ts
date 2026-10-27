@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
-import { ChangeDetectorRef, Component, EventEmitter, OnInit, Output, computed, signal } from '@angular/core';
+import { ChangeDetectorRef, Component, EventEmitter, OnInit, Output, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { UiDialogService } from '../../shared/ui-dialog.service';
 
 type Technique =
   | 'PERCENT_NET' | 'PERCENT_NET_NO_BILL' | 'PERCENT_GROSS' | 'PERCENT_PROFIT'
@@ -427,7 +428,7 @@ type LocalProfile = {
     .table-scroll thead th{position:sticky;top:0;z-index:2;background:var(--row);box-shadow:0 1px 0 var(--border)}
     .masters-table{width:100%;border-collapse:collapse;table-layout:fixed}
     .masters-table th{height:34px;text-align:left;padding:0 12px;color:var(--muted);font-size:12.5px;font-weight:900;background:var(--row);border-bottom:1px solid var(--border);vertical-align:middle;line-height:1;white-space:nowrap}
-    .masters-table td{height:36px;padding:0 12px;border-bottom:1px solid var(--border);font-size:12.5px;color:#0f172a;vertical-align:middle;line-height:1}
+    .masters-table td{height:36px;padding:0 12px;border-bottom:1px solid var(--border);font-size:12.5px;color:var(--text);vertical-align:middle;line-height:1}
     .masters-table tbody tr{height:36px}
     .masters-table tbody tr:hover{background:color-mix(in srgb,var(--accent) 7%,transparent)}
     .config-list-table th:nth-child(1),.config-list-table td:nth-child(1){width:34%}
@@ -436,9 +437,9 @@ type LocalProfile = {
     .config-list-table th:nth-child(5),.config-list-table td:nth-child(5){width:14%}
     .config-list-table th.actions-col,.config-list-table td.row-actions{width:14%;text-align:right}
     .name-cell{display:grid;gap:2px;min-width:0}
-    .entity-name{font-size:12.8px;letter-spacing:.01em;display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2;color:#0f172a!important}
+    .entity-name{font-size:12.8px;letter-spacing:.01em;display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2;color:var(--text)!important}
     .muted-code{display:block;color:var(--muted);font-size:11px;font-weight:750;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .clinic-cell{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#0f172a}
+    .clinic-cell{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
     .status-badge{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:24px;min-height:24px;border-radius:9px;padding:0 9px;background:rgba(16,185,129,.14);color:#059669;font-size:12px;font-weight:850;line-height:1;vertical-align:middle;white-space:nowrap}
     .status-badge i{width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 10px currentColor;flex:0 0 auto}
     .status-badge.inactive{background:rgba(100,116,139,.12);color:var(--muted)}
@@ -587,6 +588,7 @@ type LocalProfile = {
   `]
 })
 export class CommissionConfigPageComponent implements OnInit {
+  private readonly uiDialog = inject(UiDialogService);
   @Output() changed = new EventEmitter<void>();
 
   constructor(private cdr: ChangeDetectorRef) {}
@@ -1304,9 +1306,16 @@ export class CommissionConfigPageComponent implements OnInit {
     this.refreshFilteredItems();
   }
 
-  clearAllAssignments() {
+  async clearAllAssignments() {
     if (!this.localRules.length) return;
-    if (!window.confirm(`Clear all ${this.localRules.length} item assignment(s) from this draft?`)) return;
+    const ok = await this.uiDialog.confirm({
+      title: 'Clear assignments?',
+      message: `Clear all ${this.localRules.length} item assignment(s) from this draft?`,
+      tone: 'warning',
+      confirmText: 'Clear all',
+      cancelText: 'Cancel'
+    });
+    if (!ok) return;
     this.localRules = [];
     this.clearSelection();
     this.refreshFilteredItems();

@@ -1,9 +1,10 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, HostListener, OnInit, Output, signal } from '@angular/core';
+import { Component, EventEmitter, HostListener, OnInit, Output, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatCardModule } from '@angular/material/card';
 import { DateTimeSettingsService } from '../../shared/date-time-settings.service';
 import { dateRangeFilterError, dateRangePresets, matchesDateRange, openNativeDatePicker, DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
+import { UiDialogService } from '../../shared/ui-dialog.service';
 
 @Component({
   selector: 'app-settings-backup-page',
@@ -25,6 +26,31 @@ import { dateRangeFilterError, dateRangePresets, matchesDateRange, openNativeDat
         </div>
         <button class="btn primary" (click)="saveSettings()">Save Settings</button>
       </mat-card>
+
+      <mat-card>
+        <div class="panel-title"><h3>Gmail</h3><span class="status-pill">Report email</span></div>
+        <p class="settings-subtitle">Reports are sent from this Gmail account with the PDF attached. Google 2-Step Verification must be on. Create an App Password at Google Account → Security → App passwords — do not use the normal Gmail password.</p>
+        <div class="form-grid">
+          <label class="settings-field"><span>From name</span><input [(ngModel)]="settingsForm['email.fromName']" placeholder="Lab name shown as sender"></label>
+          <label class="settings-field"><span>Gmail address</span><input type="email" [(ngModel)]="settingsForm['email.fromAddress']" placeholder="yourlab@gmail.com" autocomplete="off"></label>
+          <label class="settings-field" style="grid-column:1/-1"><span>App password</span><input type="password" [(ngModel)]="settingsForm['email.appPassword']" placeholder="16-character Google app password" autocomplete="new-password"></label>
+          <label class="settings-field" style="grid-column:1/-1"><span>Default subject</span><input [(ngModel)]="settingsForm['email.subjectTemplate']" [placeholder]="emailSubjectPlaceholder"></label>
+          <label class="settings-field" style="grid-column:1/-1"><span>Default message</span><textarea rows="7" [(ngModel)]="settingsForm['email.bodyTemplate']" placeholder="Dear patient, report attached…"></textarea></label>
+          <label class="settings-field" style="grid-column:1/-1"><span>Default PDF recipient</span>
+            <select [(ngModel)]="settingsForm['email.recipientDefault']">
+              <option value="patient">Patient email</option>
+              <option value="consultant_institution">Consultant / institution email</option>
+            </select>
+          </label>
+        </div>
+        <p class="settings-subtitle">Placeholders: {{emailPlaceholderHelp}}. The To address can still be edited before each send. If Consultant / institution is selected and both have an email, you will be asked which one to use.</p>
+        <div class="form-grid">
+          <label class="settings-field"><span>Send test to</span><input type="email" [(ngModel)]="emailTestTo" placeholder="Defaults to the Gmail address"></label>
+        </div>
+        <div class="backup-message" [class.danger]="emailTestError" *ngIf="emailTestMessage">{{emailTestMessage}}</div>
+        <div class="actions"><button class="btn primary" type="button" (click)="saveSettings()">Save Gmail settings</button><button class="btn secondary" type="button" (click)="sendTestEmail()" [disabled]="emailTestBusy">{{emailTestBusy ? 'Sending…' : 'Send test email'}}</button></div>
+      </mat-card>
+
       <mat-card>
         <div class="panel-title"><h3>Date & Time Display</h3><span class="status-pill">India time</span></div>
         <p class="settings-subtitle">This overrides date/time display across Billing, Collection, Reporting, logs and printable views.</p>
@@ -434,11 +460,18 @@ import { dateRangeFilterError, dateRangePresets, matchesDateRange, openNativeDat
     </section>
   `,
   styles: [`
+    .settings-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+    .settings-field>span{color:var(--muted);font-size:11px;font-weight:850}
+    .settings-field input,.settings-field textarea,.settings-field select{width:100%;box-sizing:border-box}
+    .settings-field textarea{min-height:120px;resize:vertical}
+    .settings-field select{min-height:40px}
+    .backup-message.danger{border-color:rgba(239,68,68,.42);background:rgba(239,68,68,.12);color:#f87171}
     .path-row{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center}.path-row input{min-width:0}.settings-wide{grid-column:1/-1;min-height:720px;display:block}.report-settings-host mat-card{box-shadow:0 20px 55px rgba(0,0,0,.16)!important}.time-preview{border:1px solid var(--border);border-radius:14px;padding:10px 12px;background:rgba(15,23,42,.18);display:flex;flex-direction:column;gap:4px}.time-preview span{color:var(--muted);font-weight:800}.settings-subtitle,.muted{color:var(--muted);font-size:12px;font-weight:700}.config-block{border:1px solid var(--border);border-radius:18px;padding:14px;margin:14px 0;background:rgba(15,23,42,.25)}.config-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.tag-editor{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}.config-chip{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:999px;padding:6px 10px;font-size:12px;font-weight:800;background:rgba(59,130,246,.08)}.config-chip button{border:0;background:transparent;color:inherit;font-size:16px;cursor:pointer}.check-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}.check-grid label{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:14px;padding:10px 12px;font-size:13px;font-weight:800;background:rgba(15,23,42,.18)}.wide-input{width:100%}.tiny{padding:7px 10px;font-size:12px}.status-pill.danger{background:rgba(220,38,38,.14);color:#ef4444}.danger-tool{display:flex;align-items:center;justify-content:space-between;gap:14px;border:1px solid rgba(220,38,38,.28);border-radius:18px;padding:14px;background:rgba(220,38,38,.08);margin-top:14px}.danger-tool b,.danger-tool span{display:block}.danger-tool span{color:var(--muted);font-size:12px;margin-top:4px}.danger-tool-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}.backup-schedule-card{grid-column:1/-1}.backup-interval-block{margin-top:4px}.backup-preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-bottom:10px}.backup-preset{min-height:40px;border:1px solid var(--border);border-radius:12px;background:var(--row);color:var(--text);font-size:11px;font-weight:850;cursor:pointer;padding:8px 10px}.backup-preset:hover{border-color:color-mix(in srgb,var(--accent) 40%,var(--border))}.backup-preset.active{border-color:color-mix(in srgb,var(--accent) 62%,var(--border));background:var(--accent-soft);color:var(--accent)}.backup-custom-minutes{display:grid;gap:6px;max-width:220px}.backup-custom-minutes span{color:var(--muted);font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:.05em}.backup-custom-minutes input{min-height:40px}.print-flow{display:flex;flex-direction:column;gap:0;margin-top:12px;border:1px solid var(--border);border-radius:18px;background:color-mix(in srgb,var(--panel) 96%,var(--row));overflow:hidden}.print-flow-block{padding:16px 18px;border-bottom:1px solid var(--border)}.print-flow-block:last-child{border-bottom:0}.setting-title{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px}.setting-title b,.setting-title small{display:block}.setting-title b{font-size:12px}.setting-title small{margin-top:2px;color:var(--muted);font-size:10px;font-weight:750;line-height:1.4}.selected-count-pill{padding:6px 9px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:10px;font-weight:900;white-space:nowrap}.choice-card-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.choice-card-grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}.choice-card-grid label{display:flex;align-items:center;gap:10px;min-height:44px;border:1px solid var(--border);border-radius:12px;background:var(--row);padding:9px 12px;cursor:pointer;transition:border-color .15s ease,background .15s ease}.choice-card-grid label:hover{border-color:color-mix(in srgb,var(--accent) 40%,var(--border))}.choice-card-grid label.active{border-color:color-mix(in srgb,var(--accent) 62%,var(--border));background:var(--accent-soft)}.choice-card-grid input{width:17px;height:17px;margin:0;flex:0 0 auto}.choice-card-grid b{font-size:11px;line-height:1.2}.print-sign-empty{border:1px dashed var(--border);border-radius:14px;padding:16px;color:var(--muted);font-weight:750;text-align:center}.signature-rich-list{display:grid;gap:9px}.signature-rich-card{border:1px solid var(--border);border-radius:14px;background:var(--row);padding:10px;display:grid;gap:8px}.signature-rich-card.active{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));background:color-mix(in srgb,var(--accent-soft) 58%,var(--row))}.signature-rich-card.off{opacity:.72}.signature-rich-include{display:flex;align-items:center;gap:10px;cursor:pointer}.signature-rich-include input{width:18px;height:18px;margin:0;flex:0 0 auto}.signature-rich-include .signature-row-copy{min-width:0;flex:1}.signature-rich-include .signature-row-copy b,.signature-rich-include .signature-row-copy small{display:block}.signature-rich-include .signature-row-copy b{font-size:11px;line-height:1.25}.signature-rich-include .signature-row-copy small{color:var(--muted);font-size:10px;margin-top:2px}.signature-rich-include em{margin-left:auto;color:var(--muted);font-size:9px;font-style:normal;font-weight:800;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}.signature-content-grid{margin-top:2px}.print-defaults-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-top:14px}@media(max-width:700px){.choice-card-grid,.choice-card-grid.three{grid-template-columns:1fr}}.settings-modal-backdrop{position:fixed;inset:0;z-index:999999;background:rgba(2,6,23,.72);display:grid;place-items:center;backdrop-filter:blur(8px)}.settings-modal-card{width:min(620px,calc(100vw - 40px));border:1px solid var(--border);border-radius:24px;background:var(--panel);box-shadow:0 28px 90px rgba(0,0,0,.45);padding:20px}.settings-modal-card.danger{border-color:rgba(220,38,38,.36)}.api-help-box{display:grid;gap:6px;border:1px solid var(--border);border-radius:16px;background:rgba(15,23,42,.18);padding:10px 12px;margin-top:10px}.api-help-box b{font-size:11px;text-transform:uppercase;color:var(--muted)}.api-help-box code{display:block;white-space:normal;word-break:break-all;border:1px solid var(--border);border-radius:10px;background:var(--input);padding:7px 9px;font-size:12px}.api-help-box span{color:var(--muted);font-size:12px;font-weight:700}.backup-actions{display:flex;gap:6px;flex-wrap:wrap}.backup-message{border:1px solid var(--border);border-radius:12px;padding:9px 11px;background:rgba(59,130,246,.08);font-weight:750}.restore-summary{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:14px 0}.restore-summary span{border:1px solid var(--border);border-radius:12px;padding:9px;text-align:center;color:var(--muted);font-size:11px}.restore-summary b{display:block;color:var(--text);font-size:16px;margin-top:3px}.backup-storage-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0}.backup-path-card{min-width:0;border:1px solid var(--border);border-radius:14px;background:var(--row);padding:11px 12px}.backup-path-card span,.backup-path-card b{display:block}.backup-path-card span{color:var(--muted);font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:.05em}.backup-path-card b{margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}.backup-log-summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:13px;border:1px solid var(--border);border-radius:17px;background:color-mix(in srgb,var(--panel) 94%,var(--accent));padding:13px;margin-top:14px}.backup-summary-icon,.backup-modal-icon{display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);font-weight:950}.backup-summary-icon{width:40px;height:40px;border-radius:13px;font-size:20px}.backup-summary-copy{min-width:0}.backup-summary-copy span,.backup-summary-copy b,.backup-summary-copy small{display:block}.backup-summary-copy span{color:var(--muted);font-size:10px;text-transform:uppercase;font-weight:900;letter-spacing:.05em}.backup-summary-copy b{margin-top:3px;font-size:13px}.backup-summary-copy small{margin-top:3px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.backup-summary-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}.backup-log-layer{z-index:8000;padding:88px 24px 24px;box-sizing:border-box}.backup-restore-layer{z-index:8100}.backup-log-modal{width:min(1180px,calc(100vw - 48px));height:min(760px,calc(100vh - 112px));max-height:calc(100vh - 112px);padding:0;overflow:hidden;display:flex;flex-direction:column}.backup-modal-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 20px;border-bottom:1px solid var(--border);background:color-mix(in srgb,var(--panel) 97%,var(--row))}.backup-modal-heading{display:flex;align-items:center;gap:12px;min-width:0}.backup-modal-heading h3{margin:0;font-size:19px}.backup-modal-heading p{margin:4px 0 0;color:var(--muted);font-size:12px}.backup-modal-icon{width:42px;height:42px;border-radius:14px;font-size:19px}.backup-modal-close{width:40px;height:40px;border:1px solid var(--border);border-radius:13px;background:var(--row);color:var(--text);font-size:24px;line-height:1;cursor:pointer}.backup-modal-close:hover{border-color:rgba(239,68,68,.48);background:rgba(239,68,68,.12);color:#f87171}.backup-filter-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:14px 20px;border-bottom:1px solid var(--border);background:color-mix(in srgb,var(--panel) 96%,var(--row))}.backup-filter-bar .date-range-filters{flex:1 1 auto}.backup-filter-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}.backup-refresh{white-space:nowrap}.backup-log-body{flex:1;min-height:0;overflow:auto;padding:0 20px}.backup-log-head,.backup-log-row{display:grid;grid-template-columns:minmax(220px,1.35fr) minmax(135px,.68fr) 82px minmax(150px,.72fr) minmax(170px,.72fr);gap:14px;align-items:center}.backup-log-head{position:sticky;top:0;z-index:2;padding:12px 14px;background:var(--panel);border-bottom:1px solid var(--border);color:var(--muted);font-size:10px;font-weight:950;text-transform:uppercase;letter-spacing:.05em}.backup-log-row{padding:14px;border-bottom:1px solid var(--border)}.backup-file-cell,.backup-date-cell{min-width:0}.backup-file-cell b,.backup-file-cell small,.backup-date-cell b,.backup-date-cell small{display:block}.backup-file-cell b{font-size:13px}.backup-file-cell small{margin-top:4px;color:var(--muted);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.backup-date-cell b{font-size:12px}.backup-date-cell small{margin-top:3px;color:var(--muted);font-size:10px}.backup-size-cell{font-weight:850}.backup-validation-cell{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:5px}.backup-validation-cell small{max-width:100%;color:var(--muted);font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.backup-validation-badge{display:inline-flex;align-items:center;min-height:25px;padding:4px 9px;border:1px solid var(--border);border-radius:999px;font-size:10px;font-weight:900;white-space:nowrap}.backup-validation-badge.unchecked{color:var(--muted);background:var(--row)}.backup-validation-badge.checking{color:#60a5fa;border-color:rgba(59,130,246,.38);background:rgba(59,130,246,.12)}.backup-validation-badge.valid{color:#4ade80;border-color:rgba(34,197,94,.4);background:rgba(34,197,94,.12)}.backup-validation-badge.invalid{color:#f87171;border-color:rgba(239,68,68,.42);background:rgba(239,68,68,.12)}.backup-actions{justify-content:flex-end}.backup-empty{display:grid;place-items:center;min-height:220px;color:var(--muted);font-weight:800}.backup-modal-footer{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 20px;border-top:1px solid var(--border);background:color-mix(in srgb,var(--panel) 97%,var(--row))}.backup-page-summary{color:var(--muted);font-size:11px;font-weight:800}.backup-pagination{display:flex;align-items:center;gap:10px}.backup-pagination span{min-width:92px;text-align:center;font-size:11px;font-weight:900}@media(max-width:800px){.backup-storage-grid{grid-template-columns:1fr}.backup-log-summary{grid-template-columns:auto 1fr}.backup-summary-actions{grid-column:1/-1;justify-content:stretch}.backup-summary-actions .btn{flex:1}.backup-filter-actions{justify-content:flex-end;width:100%}.backup-refresh{position:static}.backup-log-head{display:none}.backup-log-body{padding:12px}.backup-log-row{grid-template-columns:1fr auto;gap:10px;border:1px solid var(--border);border-radius:15px;margin-bottom:10px}.backup-date-cell{grid-column:1}.backup-size-cell{grid-column:2;grid-row:1}.backup-validation-cell{grid-column:1/-1}.backup-actions{grid-column:1/-1;justify-content:flex-start}.backup-modal-footer{align-items:stretch;flex-direction:column}.backup-pagination{justify-content:space-between}}
     ${DATE_RANGE_FILTER_STYLES}
   `]
 })
 export class SettingsBackupPageComponent implements OnInit {
+  private readonly uiDialog = inject(UiDialogService);
   @Output() changed = new EventEmitter<Record<string, string>>();
   settingsForm: Record<string, any> = {};
   printDefaults: { withBackground: boolean; mergeMode: 'MERGE' | 'SEPARATE'; singleTestPlacement: 'TOP' | 'DEPARTMENT'; signatures: Record<string, { selected: boolean; contentMode: 'IMAGE_TEXT' | 'IMAGE_ONLY' | 'TEXT_ONLY' }> } = {
@@ -449,6 +482,12 @@ export class SettingsBackupPageComponent implements OnInit {
   };
   printSignatureRows: Array<{ id: string; label: string; hasImage: boolean; selected: boolean; contentMode: 'IMAGE_TEXT' | 'IMAGE_ONLY' | 'TEXT_ONLY' }> = [];
   backups = signal<any[]>([]); backupValidation = signal<Record<string, { state: 'unchecked' | 'checking' | 'valid' | 'invalid'; message: string }>>({}); dataDir = signal(''); reportsDir = signal(''); resetConfirmOpen = signal(false); dropUnusedPatientsConfirmOpen = signal(false); unusedPatientPreview = signal<{ count: number; totalPatients: number; sample: any[] } | null>(null); patientDropBusy = signal(false); restoreCandidate = signal<any | null>(null); backupBusy = signal(false); backupLogsOpen = signal(false); backupPage = signal(1); consultants = signal<any[]>([]); dbMoveMessage = ''; backupMessage = ''; backupFrom = ''; backupTo = ''; readonly backupPageSize = 10;
+  emailTestTo = '';
+  emailTestBusy = false;
+  emailTestMessage = '';
+  emailTestError = false;
+  readonly emailPlaceholderHelp = '{{patient_name}}, {{institution_name}}, {{consultant_name}}, {{bill_no}}, {{report_title}}, {{lab_name}}, {{patient_no}}, {{specimen_no}}';
+  readonly emailSubjectPlaceholder = 'Lab report {{bill_no}}';
   readonly backupIntervalPresets = [
     { minutes: 15, label: '15 min' },
     { minutes: 30, label: '30 min' },
@@ -562,11 +601,17 @@ export class SettingsBackupPageComponent implements OnInit {
     try {
       const parsed = JSON.parse(String(this.settingsForm['report.simple.signatureRowsJson'] || '[]'));
       const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.signatures) ? parsed.signatures : [];
-      return rows.filter((x: any) => x && x.enabled !== false).map((x: any, index: number) => ({
-        id: String(x.id ?? index),
-        label: String(x.label || x.name || (Array.isArray(x.lines) ? x.lines.map((line: any) => String(line?.text || '').trim()).filter(Boolean)[0] : '') || `Signature ${index + 1}`),
-        hasImage: !!String(x.imagePath || x.signatureImagePath || '').trim()
-      }));
+      return rows
+        .map((x: any, index: number) => ({ row: x, index }))
+        .filter((entry: any) => entry.row && entry.row.enabled !== false)
+        .map((entry: any) => {
+          const x = entry.row;
+          return {
+            id: String(x.uid || x.id || entry.index),
+            label: String(x.label || x.name || (Array.isArray(x.lines) ? x.lines.map((line: any) => String(line?.text || '').trim()).filter(Boolean)[0] : '') || `Signature ${entry.index + 1}`),
+            hasImage: !!String(x.imagePath || x.signatureImagePath || '').trim()
+          };
+        });
     } catch {
       return [];
     }
@@ -614,6 +659,7 @@ export class SettingsBackupPageComponent implements OnInit {
     const api=window.limsApi;
     this.settingsForm=this.applyReportDefaults(DateTimeSettingsService.applyDefaults({...(await api.getSettings())}));
     this.applyBackupDefaults();
+    this.applyEmailDefaults();
     this.syncPrintDefaultsFromForm();
     DateTimeSettingsService.sync(this.settingsForm);
     this.backups.set(await api.listBackups());
@@ -636,6 +682,40 @@ export class SettingsBackupPageComponent implements OnInit {
     if (this.settingsForm['backup.onStart'] == null || this.settingsForm['backup.onStart'] === '') this.settingsForm['backup.onStart'] = 'false';
     this.normalizeBackupInterval();
     this.applyBillingEditPermissionDefaults();
+  }
+  private applyEmailDefaults(){
+    const empty = (key: string) => this.settingsForm[key] == null || this.settingsForm[key] === '';
+    if (empty('email.fromName')) this.settingsForm['email.fromName'] = '';
+    if (empty('email.fromAddress')) this.settingsForm['email.fromAddress'] = '';
+    if (empty('email.appPassword')) this.settingsForm['email.appPassword'] = '';
+    if (empty('email.subjectTemplate')) this.settingsForm['email.subjectTemplate'] = 'Lab report {{bill_no}}';
+    if (empty('email.bodyTemplate')) {
+      this.settingsForm['email.bodyTemplate'] = 'Dear {{patient_name}},\n\nYour lab report is ready. Please find the PDF attached.\n\nBill: {{bill_no}}\nInstitution: {{institution_name}}\n\nRegards\n{{lab_name}}';
+    }
+    if (empty('email.recipientDefault')) this.settingsForm['email.recipientDefault'] = 'patient';
+    this.settingsForm['email.appPassword'] = String(this.settingsForm['email.appPassword'] || '').replace(/\s+/g, '');
+  }
+  async sendTestEmail(){
+    if (this.emailTestBusy) return;
+    this.applyEmailDefaults();
+    this.emailTestBusy = true;
+    this.emailTestMessage = '';
+    this.emailTestError = false;
+    try {
+      const to = String(this.emailTestTo || this.settingsForm['email.fromAddress'] || '').trim();
+      const result = await window.limsApi.emailTest?.({
+        to,
+        fromAddress: this.settingsForm['email.fromAddress'],
+        fromName: this.settingsForm['email.fromName'],
+        appPassword: this.settingsForm['email.appPassword']
+      });
+      this.emailTestMessage = `Test email sent to ${result?.to || to}.`;
+    } catch (error: any) {
+      this.emailTestError = true;
+      this.emailTestMessage = String(error?.message || error || 'Unable to send test email.').replace(/^Error invoking remote method '[^']+':\s*/i, '');
+    } finally {
+      this.emailTestBusy = false;
+    }
   }
   private applyBillingEditPermissionDefaults(){
     if (this.settingsForm['billing.edit.allowItemsAfterWorkflow'] == null || this.settingsForm['billing.edit.allowItemsAfterWorkflow'] === '') {
@@ -674,7 +754,17 @@ export class SettingsBackupPageComponent implements OnInit {
   dateTimePreview(){ DateTimeSettingsService.sync(this.settingsForm); return DateTimeSettingsService.dateTime(new Date()); }
   listItems(key: string) { return String(this.settingsForm[key] || '').split(',').map(x => x.trim()).filter(Boolean); }
   setListItems(key: string, items: string[]) { this.settingsForm[key] = Array.from(new Set(items.map(x => x.trim()).filter(Boolean))).join(','); }
-  addListItem(key: string, title: string) { const value = window.prompt(title); if (!value?.trim()) return; this.setListItems(key, [...this.listItems(key), value.trim()]); }
+  async addListItem(key: string, title: string) {
+    const value = await this.uiDialog.prompt({
+      title: title || 'Add item',
+      message: 'Enter a value to add to this list.',
+      promptLabel: 'Value',
+      confirmText: 'Add',
+      cancelText: 'Cancel'
+    });
+    if (!value?.trim()) return;
+    this.setListItems(key, [...this.listItems(key), value.trim()]);
+  }
   removeListItem(key: string, item: string) { this.setListItems(key, this.listItems(key).filter(x => x !== item)); }
   requiredItems(key: string) { return String(this.settingsForm[key] || '').split(',').map(x => x.trim()).filter(Boolean); }
   isRequired(key: string, field: string) { return this.requiredItems(key).includes(field); }
@@ -694,9 +784,11 @@ export class SettingsBackupPageComponent implements OnInit {
   async saveSettings(){
     this.writePrintDefaultsToForm();
     this.applyBackupDefaults();
+    this.applyEmailDefaults();
     const saved = await window.limsApi.saveSettings(this.settingsForm);
     this.settingsForm=this.applyReportDefaults(DateTimeSettingsService.applyDefaults({...saved}));
     this.applyBackupDefaults();
+    this.applyEmailDefaults();
     this.syncPrintDefaultsFromForm();
     DateTimeSettingsService.sync(this.settingsForm);
     this.changed.emit(this.settingsForm);

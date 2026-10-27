@@ -23,5 +23,8 @@
         "serve": { "builder": "@angular-devkit/build-angular:dev-server", "options": { "buildTarget": "lims-billing-reporting:build" } }
       }
     }
+  },
+  "cli": {
+    "analytics": false
   }
 }

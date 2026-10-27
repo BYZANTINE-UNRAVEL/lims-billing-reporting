@@ -1,12 +1,13 @@
 import { CommonModule } from '@angular/common';
 import { AfterViewInit, Component, ElementRef, EventEmitter, Input, OnChanges, Output, SimpleChanges, ViewChild } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 
 export type ConfirmDialogTone = 'warning' | 'danger' | 'info' | 'success';
 
 @Component({
   selector: 'app-confirm-dialog',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, FormsModule],
   template: `
     <dialog
       #dialog
@@ -24,10 +25,14 @@ export type ConfirmDialogTone = 'warning' | 'danger' | 'info' | 'success';
           <h3>{{ title }}</h3>
           <p>{{ message }}</p>
           <small *ngIf="details">{{ details }}</small>
+          <label class="confirm-prompt" *ngIf="promptLabel">
+            <span>{{ promptLabel }}</span>
+            <input #promptInput type="text" [(ngModel)]="promptModel" [placeholder]="promptPlaceholder || ''" (keydown.enter)="onPromptEnter($event)">
+          </label>
         </div>
         <div class="confirm-actions">
           <button *ngIf="showCancel" class="btn secondary" type="button" (click)="cancel.emit()">{{ cancelText }}</button>
-          <button class="btn primary" [class.danger-btn]="tone === 'danger'" type="button" (click)="confirm.emit()">{{ confirmText }}</button>
+          <button class="btn primary" [class.danger-btn]="tone === 'danger'" type="button" (click)="emitConfirm()">{{ confirmText }}</button>
         </div>
       </section>
     </dialog>
@@ -90,8 +95,14 @@ export type ConfirmDialogTone = 'warning' | 'danger' | 'info' | 'success';
     .confirm-icon.info { background: var(--accent-soft); color: var(--accent); border-color: var(--border); }
     .confirm-icon.success { background: rgba(16, 185, 129, 0.15); color: var(--success); border-color: rgba(16, 185, 129, 0.28); }
     .confirm-content h3 { margin: 0 0 8px; font-size: 20px; }
-    .confirm-content p { margin: 0; line-height: 1.5; color: var(--muted); }
-    .confirm-content small { display: block; margin-top: 10px; color: var(--muted); }
+    .confirm-content p { margin: 0; line-height: 1.5; color: var(--muted); white-space: pre-line; }
+    .confirm-content small { display: block; margin-top: 10px; color: var(--muted); white-space: pre-line; }
+    .confirm-prompt { display: grid; gap: 6px; margin-top: 14px; }
+    .confirm-prompt span { font-size: 12px; font-weight: 800; color: var(--muted); }
+    .confirm-prompt input {
+      height: 40px; border-radius: 12px; border: 1px solid var(--border);
+      background: var(--input); color: var(--text); padding: 0 12px; font: inherit;
+    }
     .confirm-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 10px; padding-top: 8px; }
     .danger-btn { background: linear-gradient(135deg, #ef4444, #f97316) !important; }
     @keyframes popIn { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
@@ -104,6 +115,7 @@ export type ConfirmDialogTone = 'warning' | 'danger' | 'info' | 'success';
 })
 export class ConfirmDialogComponent implements AfterViewInit, OnChanges {
   @ViewChild('dialog') dialog?: ElementRef<HTMLDialogElement>;
+  @ViewChild('promptInput') promptInput?: ElementRef<HTMLInputElement>;
 
   @Input() open = false;
   @Input() title = 'Please confirm';
@@ -113,8 +125,13 @@ export class ConfirmDialogComponent implements AfterViewInit, OnChanges {
   @Input() confirmText = 'Continue';
   @Input() cancelText = 'Cancel';
   @Input() showCancel = true;
-  @Output() confirm = new EventEmitter<void>();
+  @Input() promptLabel = '';
+  @Input() promptPlaceholder = '';
+  @Input() set promptValue(v: string) { this.promptModel = v || ''; }
+  @Output() confirm = new EventEmitter<string | void>();
   @Output() cancel = new EventEmitter<void>();
+
+  promptModel = '';
 
   ngAfterViewInit(): void {
     this.syncDialogState();
@@ -133,11 +150,24 @@ export class ConfirmDialogComponent implements AfterViewInit, OnChanges {
     if (event.target === event.currentTarget && this.showCancel) this.cancel.emit();
   }
 
+  onPromptEnter(event: Event): void {
+    event.preventDefault();
+    this.emitConfirm();
+  }
+
+  emitConfirm(): void {
+    if (this.promptLabel) this.confirm.emit(this.promptModel);
+    else this.confirm.emit();
+  }
+
   private syncDialogState(): void {
     const dialog = this.dialog?.nativeElement;
     if (!dialog) return;
     if (this.open && !dialog.open) {
       dialog.showModal();
+      if (this.promptLabel) {
+        queueMicrotask(() => this.promptInput?.nativeElement?.focus());
+      }
       return;
     }
     if (!this.open && dialog.open) dialog.close();

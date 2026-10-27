@@ -375,6 +375,28 @@ export class ReportCoreService {
         mergedContext.drawImage(reportCanvas, 0, 0, widthPx, heightPx);
         mergedContext.restore();
 
+        // Multiply washes out mid-tone signature stamps (they show fine without BG).
+        // Paint non-white report ink back on top so stamps/text stay visible on letterhead.
+        try {
+          const inkCanvas: any = createCanvas(widthPx, heightPx);
+          const inkCtx: any = inkCanvas.getContext('2d');
+          inkCtx.drawImage(reportCanvas, 0, 0, widthPx, heightPx);
+          const imageData = inkCtx.getImageData(0, 0, widthPx, heightPx);
+          const pixels = imageData.data;
+          for (let i = 0; i < pixels.length; i += 4) {
+            if (pixels[i + 3] < 8) continue;
+            const lum = 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+            if (lum >= 250) pixels[i + 3] = 0;
+          }
+          inkCtx.putImageData(imageData, 0, 0);
+          mergedContext.save();
+          mergedContext.globalCompositeOperation = 'source-over';
+          mergedContext.drawImage(inkCanvas, 0, 0, widthPx, heightPx);
+          mergedContext.restore();
+        } catch (inkErr) {
+          console.warn('[report] Signature ink restore after Multiply failed; keeping Multiply-only page.', inkErr);
+        }
+
         // JPEG at 96% keeps print quality high while avoiding extremely large
         // multi-page PNG-based PDFs. The page itself is already flattened.
         const mergedJpeg = await mergedCanvas.encode('jpeg', 96);
@@ -422,6 +444,7 @@ export class ReportCoreService {
         'report.simple.backgroundImageArea': 'full_page',
         'report.simple.backgroundImageBlendPreset': 'normal',
         'report.simple.backgroundImageFit': 'cover',
+        'report.simple.backgroundImageMultiplyFlatten': 'false',
         'report.simple.backgroundImageOpacity': '1',
         'report.simple.backgroundImageWatermarkWidthPct': '62',
         'report.simple.backgroundImageOffsetXMm': '0',
@@ -475,6 +498,13 @@ export class ReportCoreService {
         'report.simple.patientColumnGapWidthPct': '14',
         'report.simple.patientSecondLabelWidthPct': '18',
         'report.simple.patientSecondValueWidthPct': '24',
+        'report.simple.patientLeftColumnPercent': '44',
+        'report.simple.patientRightColumnPercent': '42',
+        'report.simple.patientColumnGapPercent': '14',
+        'report.simple.patientColumnGapMm': '4',
+        'report.simple.patientLeftLabelValueGapMm': '28',
+        'report.simple.patientRightLabelValueGapMm': '28',
+        'report.simple.patientRightColumnAlignment': 'right',
         'report.simple.patientTableInnerPaddingTopMm': '0',
         'report.simple.patientTableInnerPaddingRightMm': '0',
         'report.simple.patientTableInnerPaddingBottomMm': '0',
@@ -854,33 +884,188 @@ export class ReportCoreService {
     if (!raw) return '';
     if (/^data:image\//i.test(raw)) return raw;
 
-    let filePath = raw.replace(/^file:\/\//i, '');
-    try { filePath = decodeURI(filePath); } catch { /* keep raw path */ }
+    const resolvedFile = this.findReportImageFile(raw);
+    if (!resolvedFile) return '';
+    try {
+      const ext = path.extname(resolvedFile).toLowerCase();
+      const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
+        : ext === '.png' ? 'image/png'
+        : ext === '.webp' ? 'image/webp'
+        : ext === '.gif' ? 'image/gif'
+        : '';
+      if (!mime) return '';
+      return `data:${mime};base64,${fs.readFileSync(resolvedFile).toString('base64')}`;
+    } catch {
+      return '';
+    }
+  }
 
-    const candidates = [
+  /** Resolve a stored image path to a real file on this machine (portable across PCs). */
+  protected findReportImageFile(value: any): string {
+    const raw = String(value || '').trim();
+    if (!raw || /^data:image\//i.test(raw)) return '';
+
+    let filePath = raw.replace(/^file:\/\//i, '');
+    try { filePath = decodeURIComponent(filePath); } catch {
+      try { filePath = decodeURI(filePath); } catch { /* keep */ }
+    }
+    if (/^\/[a-zA-Z][:|]\//.test(filePath)) {
+      filePath = filePath.replace(/^\/([a-zA-Z])\|/, '$1:').replace(/^\/([a-zA-Z]:)/, '$1');
+    }
+    if (process.platform === 'win32') filePath = filePath.replace(/\//g, path.sep);
+
+    const baseName = path.basename(filePath);
+    const baseLower = baseName.toLowerCase();
+    const stem = baseName.replace(/-\d{10,}(\.[^.]+)?$/i, '').replace(/\.[^.]+$/i, '');
+    const assetsDir = path.join(this.db.dataDir, 'report-assets');
+    const candidates: string[] = [
       filePath,
       path.isAbsolute(filePath) ? filePath : path.join(process.cwd(), filePath),
-      path.join(__dirname, '..', 'assets', 'images', path.basename(filePath)),
-      path.join(__dirname, '..', '..', 'electron-main', 'assets', 'images', path.basename(filePath))
+      baseName ? path.join(assetsDir, baseName) : '',
+      path.join(app.getPath('userData'), 'report-assets', baseName),
+      path.join(this.db.dataDir, baseName),
+      path.join(this.db.reportsDir, baseName),
+      path.join(__dirname, '..', 'assets', 'images', baseName),
+      path.join(__dirname, '..', '..', 'electron-main', 'assets', 'images', baseName)
     ];
+
+    const pushMatchesFromDir = (dir: string, depth: number) => {
+      if (!dir || depth < 0) return;
+      try {
+        if (!fs.existsSync(dir)) return;
+        for (const name of fs.readdirSync(dir)) {
+          const full = path.join(dir, name);
+          let stat: fs.Stats;
+          try { stat = fs.statSync(full); } catch { continue; }
+          if (stat.isDirectory()) {
+            if (depth > 0 && !/node_modules|\.git/i.test(name)) pushMatchesFromDir(full, depth - 1);
+            continue;
+          }
+          const lower = name.toLowerCase();
+          if (lower === baseLower) candidates.push(full);
+          else if (stem && (lower.startsWith(`${stem.toLowerCase()}-`) || lower.startsWith(`${stem.toLowerCase()}.`))) candidates.push(full);
+        }
+      } catch { /* ignore */ }
+    };
+
+    pushMatchesFromDir(assetsDir, 1);
+    pushMatchesFromDir(path.join(app.getPath('userData'), 'report-assets'), 1);
+    pushMatchesFromDir(this.db.dataDir, 2);
+    try {
+      pushMatchesFromDir(app.getPath('desktop'), 1);
+      pushMatchesFromDir(app.getPath('documents'), 1);
+      pushMatchesFromDir(app.getPath('downloads'), 1);
+      pushMatchesFromDir(app.getPath('pictures'), 1);
+    } catch { /* some path APIs may fail */ }
+
+    // Same folder as the stored path (file moved next to old location)
+    try {
+      const parent = path.dirname(filePath);
+      if (parent && parent !== '.' && parent !== filePath) pushMatchesFromDir(parent, 0);
+    } catch { /* ignore */ }
 
     const seen = new Set<string>();
     for (const candidate of candidates) {
-      if (!candidate || seen.has(candidate)) continue;
-      seen.add(candidate);
+      if (!candidate) continue;
+      const key = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+      if (seen.has(key)) continue;
+      seen.add(key);
       try {
-        if (!fs.existsSync(candidate)) continue;
+        if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) continue;
         const ext = path.extname(candidate).toLowerCase();
-        const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
-          : ext === '.png' ? 'image/png'
-          : ext === '.webp' ? 'image/webp'
-          : ext === '.gif' ? 'image/gif'
-          : '';
-        if (!mime) return '';
-        return `data:${mime};base64,${fs.readFileSync(candidate).toString('base64')}`;
-      } catch { /* ignore unreadable image and continue */ }
+        if (!['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) continue;
+        return candidate;
+      } catch { /* continue */ }
     }
     return '';
+  }
+
+  /** Persist repaired absolute paths into settings when a file was found under a new location. */
+  protected repairStoredReportImagePath(settingKey: string, currentValue: string): string {
+    const current = String(currentValue || '').trim();
+    if (!current || /^data:image\//i.test(current)) return current;
+    const found = this.findReportImageFile(current);
+    if (!found) return current;
+    if (path.resolve(found) === path.resolve(current)) return current;
+    try {
+      const assetsDir = path.join(this.db.dataDir, 'report-assets');
+      fs.mkdirSync(assetsDir, { recursive: true });
+      const dest = path.join(assetsDir, path.basename(found));
+      if (path.resolve(dest) !== path.resolve(found)) {
+        try { fs.copyFileSync(found, dest); } catch { /* keep found path */ }
+      }
+      const portable = fs.existsSync(dest) ? dest : found;
+      this.db.setSetting(settingKey, portable);
+      return portable;
+    } catch {
+      return found;
+    }
+  }
+
+  protected repairSignatureImageSettings(): void {
+    try {
+      const assetsDir = path.join(this.db.dataDir, 'report-assets');
+      fs.mkdirSync(assetsDir, { recursive: true });
+
+      const pathExists = (value: string): boolean => {
+        const raw = String(value || '').trim();
+        if (!raw || /^data:image\//i.test(raw)) return !!raw;
+        try { return fs.existsSync(raw) && fs.statSync(raw).isFile(); } catch { return false; }
+      };
+
+      const copyToAssets = (found: string): string => {
+        if (!found) return '';
+        try {
+          const dest = path.join(assetsDir, path.basename(found));
+          if (path.resolve(dest) !== path.resolve(found)) fs.copyFileSync(found, dest);
+          return fs.existsSync(dest) ? dest : found;
+        } catch {
+          return found;
+        }
+      };
+
+      // Only touch settings when the stored file is missing on this machine.
+      const labPath = String(this.db.getSetting('report.simple.labSignImagePath', '') || '').trim();
+      if (labPath && !pathExists(labPath)) {
+        const repaired = this.repairStoredReportImagePath('report.simple.labSignImagePath', labPath);
+        if (repaired && pathExists(repaired)) this.db.setSetting('report.simple.labSignImageEnabled', 'true');
+      } else if (labPath && pathExists(labPath)) {
+        this.db.setSetting('report.simple.labSignImageEnabled', 'true');
+      }
+
+      const otherPath = String(this.db.getSetting('report.simple.otherSignImagePath', '') || '').trim();
+      if (otherPath && !pathExists(otherPath)) {
+        const repaired = this.repairStoredReportImagePath('report.simple.otherSignImagePath', otherPath);
+        if (repaired && pathExists(repaired)) this.db.setSetting('report.simple.otherSignImageEnabled', 'true');
+      }
+
+      const rawJson = String(this.db.getSetting('report.simple.signatureRowsJson', '[]') || '[]');
+      let rows: any[] = [];
+      try {
+        const parsed = JSON.parse(rawJson);
+        rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.signatures) ? parsed.signatures : [];
+      } catch { rows = []; }
+      if (!rows.length) return;
+
+      let changed = false;
+      rows = rows.map((row: any) => {
+        if (!row || typeof row !== 'object') return row;
+        const current = String(row.imagePath || row.signatureImagePath || '').trim();
+        if (!current || pathExists(current)) return row;
+        const found = this.findReportImageFile(current);
+        if (!found) return row;
+        const portable = copyToAssets(found);
+        if (portable && portable !== current) {
+          changed = true;
+          return { ...row, imagePath: portable, imageEnabled: row.imageEnabled !== false };
+        }
+        return row;
+      });
+
+      if (changed) {
+        this.db.setSetting('report.simple.signatureRowsJson', JSON.stringify(rows));
+      }
+    } catch { /* never block PDF for repair failures */ }
   }
 
   protected reportColor(key: string, fallback: string): string {

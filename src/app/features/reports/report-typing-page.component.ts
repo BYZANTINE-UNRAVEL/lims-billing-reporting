@@ -1,6 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { ConnectedPosition, Overlay, OverlayModule, ScrollStrategy } from '@angular/cdk/overlay';
-import { Component, ElementRef, EventEmitter, HostListener, OnDestroy, OnInit, Output, ViewChild, signal } from '@angular/core';
+import { Component, ElementRef, EventEmitter, HostListener, OnDestroy, OnInit, Output, ViewChild, inject, signal } from '@angular/core';
 import { FormControl, FormGroup, FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { DateTimeSettingsService } from '../../shared/date-time-settings.service';
@@ -12,9 +12,21 @@ import { SearchSelectInputEngine } from './result-input/search-select-input.engi
 import { ResultOption } from './result-input/result-option';
 import { useResultChips as shouldUseResultChips, useResultOverlay as shouldUseResultOverlay } from './result-input/result-picker-mode';
 import { dateRangeFilterError, dateRangePresets, matchesDateRange, openNativeDatePicker, DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
+import { loadPageListState, savePageListState } from '../../shared/page-list-memory';
+import { UiDialogService } from '../../shared/ui-dialog.service';
+import { QuickBarcodeModalComponent } from './quick-barcode-modal.component';
+import { ReportTypingQueueComponent } from './report-typing-queue.component';
+import { ReportTypingEntryComponent } from './report-typing-entry.component';
+import { ReportTypingApproveComponent } from './report-typing-approve.component';
+import {
+  normalizeHistoryChartLinksJson as normalizeHistoryChartLinksJsonUtil,
+  parseHistoryChartLinkIds as parseHistoryChartLinkIdsUtil,
+  parseHistoryChartLinkSelections as parseHistoryChartLinkSelectionsUtil,
+  parseHistoryOnReportConfig as parseHistoryOnReportConfigUtil
+} from './report-history-on-pdf.util';
 
 type ReportQueueStatus = 'DRAFT' | 'TYPED' | 'RECHECK' | 'APPROVED' | 'CANCELLED' | 'LOG';
-type QueueSearchField = 'NAME' | 'BILL_NO' | 'MOBILE' | 'PATIENT_ID';
+type QueueSearchField = 'NAME' | 'BILL_NO' | 'MOBILE' | 'PATIENT_ID' | 'CONSULTANT';
 type WorkspaceMode = 'ENTRY' | 'APPROVE' | 'APPROVED';
 type PdfPreviewState = { title: string; url: SafeResourceUrl } | null;
 type ReopenState = { report: ReportVm; reason: string; error: string } | null;
@@ -37,314 +49,69 @@ type WhatsAppHandoffState = {
 type ApprovedAction = 'VIEW' | 'PDF' | 'PRINT' | 'EMAIL' | 'WHATSAPP' | 'SMS';
 type SingleTestPlacement = 'TOP' | 'DEPARTMENT' | 'CUSTOM';
 type ApprovedActionState = { action: ApprovedAction; sourceReportId: number; reports: any[]; pending: any[]; showProfileName: boolean; showSubHeader: boolean; withBackground: boolean; signatures: any[]; mergeMode: 'MERGE' | 'SEPARATE'; printGrouping: 'BILL' | 'REPORT'; singleTestPlacement: SingleTestPlacement; singleTestPlacementCustomAvailable: boolean; error: string } | null;
+type EmailRecipientChoice = { key: 'consultant' | 'institution'; label: string; email: string };
+type EmailComposeState = {
+  reportId: number;
+  billNo: string;
+  patientName: string;
+  fromAddress: string;
+  configured: boolean;
+  to: string;
+  subject: string;
+  body: string;
+  opts: any;
+  error: string;
+  askWho: boolean;
+  recipients: EmailRecipientChoice[];
+  chosenRecipient: '' | 'consultant' | 'institution';
+  recipientDefault: 'patient' | 'consultant_institution';
+  consultantName: string;
+  consultantEmail: string;
+  institutionName: string;
+  institutionEmail: string;
+} | null;
 type RejectState = { report: ReportVm; mode: 'ENTRY' | 'RECOLLECTION' | 'RECHECK'; reason: string; error: string } | null;
 type RecheckRequestState = { report: ReportVm; items: any[]; mode: 'INHOUSE' | 'OUTSOURCE' | 'BOTH'; vendor_id: number; reason: string; error: string } | null;
 type ReportSection = { key: string; name: string; items: any[]; entered: number; itemCount: number; order: number; kind: 'PROFILE' | 'SINGLE' | 'GROUP' | 'DEPARTMENT'; department?: string };
 type ReportDepartmentBlock = { key: string; name: string; order: number; sections: ReportSection[] };
 type ReportVm = any & { safeItems: any[]; safeSections: ReportSection[]; safeDepartmentBlocks: ReportDepartmentBlock[]; selectedCount: number; completionPercent: number; criticalList: any[]; abnormalList: any[] };
 
-type HistoryState = { item: any; rows: any[]; loading: boolean; error: string } | null;
-type QuickBarcodeModalState = { mode:'GENERATE'|'RESET'; row:any; state:any; selectedSpecimenKey:string; selectedCollectionKey:string; collectionDate:string; collectionTime:string; collectionType:string; manualCollectionType:string; selectedItemKeys:string[]; selectedItemSpecimenKeys:Record<string,string>; itemCollectionEvents?:Record<string,{collection_date:string; collection_time:string}>; error:string; loading?:boolean; step?:1|2|3; itemGroups?:any[]; collectionEventItems?:any[]; selectedCount?:number; pendingCount?:number; validationMessage?:string } | null;
+type HistoryOnReportDraft = {
+  enabled: boolean;
+  displayMode: 'CHART' | 'TABLE';
+  mode: 'COUNT' | 'MONTHS' | 'CURRENT';
+  count: number;
+  months: number;
+  selectedReportIds: number[];
+  saving?: boolean;
+  saveError?: string;
+};
+type HistoryState = {
+  item: any;
+  report?: ReportVm;
+  previous?: any | null;
+  rows: any[];
+  loading: boolean;
+  error: string;
+  showAll?: boolean;
+  mode?: 'HISTORY' | 'COMPARE';
+  page?: number;
+  pageSize?: number;
+  /** True after at least one history IPC fetch for this modal. */
+  historyLoaded?: boolean;
+  onReport?: HistoryOnReportDraft;
+  /** Masters Chart Links group for this test (read-only hint). */
+  linkedChartGroup?: { id: number; name: string; isPrimary: boolean; memberNames: string[] } | null;
+} | null;
 
 @Component({
   selector: 'app-report-typing-page',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, MatMenuModule, MatSnackBarModule, OverlayModule],
+  imports: [CommonModule, FormsModule, ReactiveFormsModule, MatMenuModule, MatSnackBarModule, OverlayModule, QuickBarcodeModalComponent, ReportTypingQueueComponent, ReportTypingEntryComponent, ReportTypingApproveComponent],
   template: `
     <section class="reporting-page">
       <ng-container *ngIf="!selectedReport(); else reportWorkspace">
-        <div class="report-fixed-head">
-          <div class="report-tabs">
-            <button type="button" [class.active]="reportStatus==='DRAFT'" (click)="setReportStatus('DRAFT')"><span>Pending Results</span><b>{{reportCountByStatus('DRAFT')}}</b></button>
-            <button type="button" *ngIf="!quickReporting" [class.active]="reportStatus==='TYPED'" (click)="setReportStatus('TYPED')"><span>Waiting Approval</span><b>{{reportCountByStatus('TYPED')}}</b></button>
-            <!-- Pending Rechecks is intentionally hidden from Reporting. Recheck workflow stays internal/action-based. -->
-            <button type="button" [class.active]="reportStatus==='APPROVED'" (click)="setReportStatus('APPROVED')"><span>{{quickReporting ? 'Finished' : 'Approved'}}</span><b>{{reportCountByStatus('APPROVED')}}</b></button>
-            <button type="button" *ngIf="!quickReporting" [class.active]="reportStatus==='CANCELLED'" (click)="setReportStatus('CANCELLED')"><span>Cancelled</span><b>{{reportCountByStatus('CANCELLED')}}</b></button>
-            <button type="button" *ngIf="!quickReporting" [class.active]="reportStatus==='LOG'" (click)="setReportStatus('LOG')"><span>Report log</span><b>{{reportLogCount()}}</b></button>
-          </div>
-        </div>
-
-        <div class="report-content">
-          <div class="master-card list-card">
-            <div class="section-title">
-              <div><h3>{{activeQueueTitle()}}</h3></div>
-              <div class="head-actions"><button class="btn ghost small" type="button" (click)="reload()" [disabled]="busy()">↻ Refresh</button></div>
-            </div>
-            <div class="filter-row">
-              <div class="queue-search-bar">
-                <select class="queue-search-field" [ngModel]="reportSearchField" (ngModelChange)="onQueueSearchFieldChange($event)" aria-label="Search by">
-                  <option *ngFor="let opt of queueSearchFieldOptions" [ngValue]="opt.value">{{ opt.label }}</option>
-                </select>
-                <div class="queue-search-box" id="reportQueueSearchArea">
-                  <div class="queue-search-input-shell">
-                    <input
-                      #queueSearchInput
-                      class="queue-search-input"
-                      [placeholder]="queueSearchPlaceholder()"
-                      [formControl]="queueFilterForm.controls.search"
-                      (focus)="openQueueSearchPopover()"
-                      (keydown)="onQueueSearchKeydown($event)"
-                      autocomplete="off">
-                    <button
-                      type="button"
-                      class="queue-search-clear"
-                      *ngIf="reportSearch"
-                      aria-label="Clear search"
-                      (mousedown)="$event.preventDefault()"
-                      (click)="clearQueueSearch()">×</button>
-                  </div>
-
-                  <div
-                    class="queue-search-popover"
-                    *ngIf="queueSearchOpen && reportSearch.trim()"
-                    (mousedown)="$event.preventDefault()">
-                    <div class="queue-search-popover-head">
-                      <span>{{ queueSearchSuggestions().length }} result{{ queueSearchSuggestions().length === 1 ? '' : 's' }} for <b>"{{ reportSearch.trim() }}"</b></span>
-                      <span>Use ↑ ↓ and Enter</span>
-                    </div>
-                    <div class="queue-search-results" *ngIf="queueSearchSuggestions().length; else noQueueSearchMatches">
-                      <button
-                        type="button"
-                        class="queue-search-result-row"
-                        *ngFor="let s of queueSearchSuggestions(); let i = index; trackBy: trackQueueSuggestion"
-                        [class.active]="i === queueSearchActiveIndex"
-                        (click)="selectQueueSearchSuggestion(s.value)"
-                        (mouseenter)="queueSearchActiveIndex = i">
-                        <b>{{ s.label }}</b>
-                        <small *ngIf="s.meta">{{ s.meta }}</small>
-                      </button>
-                    </div>
-                    <ng-template #noQueueSearchMatches>
-                      <div class="queue-search-empty">
-                        <b>No matching {{ queueSearchFieldLabel() }}</b>
-                        <span>Try another spelling, or clear search to browse by date.</span>
-                      </div>
-                    </ng-template>
-                  </div>
-                </div>
-              </div>
-              <div class="date-range-filters" aria-label="Report date filters">
-                <label class="date-field"><input type="date" [formControl]="queueFilterForm.controls.fromDate" (click)="openDatePicker($event)" (keydown.enter)="openDatePicker($event)"></label>
-                <span class="range-arrow">→</span>
-                <label class="date-field"><input type="date" [formControl]="queueFilterForm.controls.toDate" (click)="openDatePicker($event)" (keydown.enter)="openDatePicker($event)"></label>
-                <button type="button" [class.active]="isQueueTodayRange" (click)="setQueueDatePreset('today')">Today</button>
-                <button type="button" [class.active]="isQueuePreviousDayRange" (click)="setQueueDatePreset('previousDay')">Previous Day</button>
-                <button type="button" [class.active]="isQueueCurrentMonthRange" (click)="setQueueDatePreset('currentMonth')">Current Month</button>
-                <button type="button" [class.active]="isQueueLastMonthRange" (click)="setQueueDatePreset('lastMonth')">Last Month</button>
-                <button type="button" [class.active]="isQueueThirtyDayRange" (click)="setQueueDatePreset('thirtyDays')">30 Days</button>
-                <button type="button" [class.active]="isQueueCurrentYearRange" (click)="setQueueDatePreset('currentYear')">Current Year</button>
-                <button type="button" [class.active]="isQueueLastYearRange" (click)="setQueueDatePreset('lastYear')">Last Year</button>
-              </div>
-              <p class="date-range-error" *ngIf="queueDateError">{{queueDateError}}</p>
-            </div>
-            <div class="pending-summary-toolbar" *ngIf="reportStatus==='DRAFT' && filteredReports().length">
-              <label class="plain-check pending-master-check">
-                <input type="checkbox" [checked]="allVisiblePendingSelected()" [indeterminate]="someVisiblePendingSelected() && !allVisiblePendingSelected()" (change)="toggleAllVisiblePending($any($event.target).checked)">
-                <span>Select pending</span>
-              </label>
-              <span class="pending-selected-count">{{pendingSummarySelectedCount()}} selected</span>
-              <button class="btn primary small" type="button" *ngIf="pendingSummarySelectedCount() > 0" (click)="printPendingSummary()" [disabled]="busy()">Pending Summary</button>
-              <button class="btn ghost small" type="button" *ngIf="pendingSummarySelectedCount() > 0" (click)="printBulkQuickBarcodeSelected()" [disabled]="busy()">Print Barcodes</button>
-            </div>
-            <div class="queue-view-toggle" *ngIf="canGroupReportQueue()">
-              <button type="button" [class.active]="reportQueueView==='BILL'" (click)="setReportQueueView('BILL')">Group by bill</button>
-              <button type="button" [class.active]="reportQueueView==='REPORT'" (click)="setReportQueueView('REPORT')">Group by report</button>
-              <span>{{quickReporting ? (reportQueueView==='BILL' ? 'Finished reports are grouped bill-wise for review and printing.' : 'Each finished report is shown separately.') : (reportQueueView==='BILL' ? 'Bill view is for review/printing. Reject is hidden here.' : 'Report view is for approve/reject workflow actions.')}}</span>
-            </div>
-            <div class="log-type-filter" *ngIf="reportStatus==='LOG'">
-              <button type="button" [class.active]="logFilter==='ALL'" (click)="logFilter='ALL'">All</button>
-              <button type="button" [class.active]="logFilter==='RESULT'" (click)="logFilter='RESULT'">Result</button>
-              <button type="button" [class.active]="logFilter==='CORRECTION'" (click)="logFilter='CORRECTION'">Correction</button>
-              <button type="button" [class.active]="logFilter==='RECHECK'" (click)="logFilter='RECHECK'">Recheck</button>
-              <button type="button" [class.active]="logFilter==='DELIVERY'" (click)="logFilter='DELIVERY'">Delivery</button>
-              <button type="button" [class.active]="logFilter==='CANCEL'" (click)="logFilter='CANCEL'">Cancel</button>
-            </div>
-            <ng-container *ngIf="reportStatus==='LOG'; else reportQueueTable">
-              <table class="master-table">
-                <thead><tr><th>Date / time</th><th>Bill</th><th>Patient</th><th>Activity</th><th>Status</th></tr></thead>
-                <tbody>
-                  <tr *ngFor="let l of filteredReportLogs(); trackBy: trackLog">
-                    <td><b>{{formatDateTime(l.created_at)}}</b><small>{{dateOnly(l.created_at)}}</small></td>
-                    <td><b>{{l.bill_no || '-'}}</b><small>{{l.details_label || l.details || ''}}</small></td>
-                    <td><b>{{l.patient_name || '-'}}</b><small>{{l.patient_mobile || ''}}</small></td>
-                    <td><span class="status-pill">{{l.action_label || l.action}}</span></td>
-                    <td><span class="status-pill" [class.typed]="l.status==='TYPED'" [class.approved]="l.status==='APPROVED'">{{l.status ? statusDisplay(l.status) : '-'}}</span></td>
-                  </tr>
-                </tbody>
-              </table>
-              <div class="empty" *ngIf="!filteredReportLogs().length">No reporting log found.</div>
-            </ng-container>
-            <ng-template #reportQueueTable>
-              <div class="queue-fetch-banner" *ngIf="queueLoading()" aria-live="polite">
-                <span class="queue-fetch-spinner" aria-hidden="true"></span>
-                <b>Loading reports…</b>
-                <small>Fetching from database with current filters</small>
-              </div>
-              <div class="report-queue-scroll" [class.is-loading]="queueLoading()">
-              <table class="master-table report-queue-table">
-                <colgroup>
-                  <col class="rq-select-col">
-                  <col class="rq-bill-col">
-                  <col class="rq-patient-col">
-                  <col class="rq-date-col">
-                  <col class="rq-action-col">
-                  <col class="rq-expand-col">
-                </colgroup>
-                <thead><tr><th class="select-col"></th><th>Bill</th><th>Patient</th><th>Date</th><th>Action</th><th class="expand-head"></th></tr></thead>
-                <tbody>
-                  <ng-container *ngFor="let r of pagedFilteredReports(); trackBy: trackReport">
-                    <tr class="report-queue-row" [class.report-pending-colors]="reportStatus==='DRAFT'" [class.pending-selected]="isPendingSummarySelected(r)">
-                      <td class="select-col pending-select-cell">
-                        <input *ngIf="reportStatus==='DRAFT'" type="checkbox" [checked]="isPendingSummarySelected(r)" (click)="$event.stopPropagation()" (change)="togglePendingSummaryRow(r, $any($event.target).checked)">
-                      </td>
-                      <td class="bill-status-cell">
-                        <div class="bill-status-line" [class.complete]="progressTone(r)==='complete'" [class.pending]="progressTone(r)!=='complete'">
-                          <span class="queue-status-icon queue-progress-ring" [style.--pct]="reportProgressPercent(r)"><b>{{queueStatusFraction(r)}}</b></span>
-                          <b class="bill-no-inline">{{r.bill_no}}</b>
-                        </div>
-                        <small class="queue-group-line">{{queueGroupLabel(r)}}</small>
-                      </td>
-                      <td class="patient-summary-cell">
-                        <b>{{r.patient_name || 'Unknown'}} · {{patientAgeGender(r)}}</b>
-                        <small>{{r.patient_no || '-'}}</small>
-                        <small>{{r.consultant_name || 'Self'}}</small>
-                      </td>
-                      <td class="date-stack-cell">
-                        <div><b>Ordered</b><span>{{dateOnly(r.bill_date || r.created_at)}} {{timeOnly(r.bill_date || r.created_at)}}</span></div>
-                        <div><b>{{quickReporting ? (reportStatus==='APPROVED' ? 'Saved' : 'Pending') : 'Collected'}}</b><span>{{quickReporting ? (dateOnly(r.updated_at || r.created_at || r.bill_date) + ' ' + timeOnly(r.updated_at || r.created_at || r.bill_date)) : (dateOnly(r.collected_at) + ' ' + timeOnly(r.collected_at))}}</span></div>
-                      </td>
-                      <td class="action-cell">
-                        <div class="queue-actions compact-actions">
-                          <button class="icon-action primary" *ngIf="reportStatus==='DRAFT' && !isEntryLocked(r)" type="button" (click)="openReport(r, 'DRAFT')" [disabled]="busy() || itemCountForQueue(r)===0" title="Enter Results" aria-label="Enter Results">📝</button>
-                          <ng-container *ngIf="quickReporting && reportStatus==='DRAFT'">
-                            <button class="icon-action more-dot quick-barcode-more" type="button" title="Barcode actions" aria-label="Barcode actions" [matMenuTriggerFor]="quickBarcodeActionsMenu" [disabled]="busy() || itemCountForQueue(r)===0">⋮</button>
-                            <mat-menu #quickBarcodeActionsMenu="matMenu" class="lims-action-mat-menu quick-barcode-action-menu" xPosition="before" yPosition="below" [overlapTrigger]="false">
-                              <div class="quick-menu-status" (click)="$event.stopPropagation()">
-                                <span class="status-pill quick-barcode-pill" [class.approved]="quickBarcodeStatus(r)==='GENERATED'" [class.typed]="quickBarcodeStatus(r)==='PARTIAL'">{{quickBarcodeLabel(r)}}</span>
-                              </div>
-                              <button mat-menu-item type="button" (click)="openQuickBarcode(r, 'GENERATE')" [disabled]="busy() || itemCountForQueue(r)===0 || quickBarcodeStatus(r)==='GENERATED'">
-                                <span>▦</span>
-                                Generate Barcode
-                              </button>
-                              <button mat-menu-item type="button" (click)="printQuickBarcodeForBill(r)" *ngIf="quickBarcodeHasGenerated(r)" [disabled]="busy()">
-                                <span>⎙</span>
-                                Print Barcode
-                              </button>
-                              <button mat-menu-item type="button" (click)="openQuickBarcode(r, 'RESET')" [disabled]="busy() || itemCountForQueue(r)===0 || quickBarcodeStatus(r)==='PENDING'">
-                                <span>↺</span>
-                                Reset Barcode
-                              </button>
-                            </mat-menu>
-                          </ng-container>
-                          <button class="icon-action danger" *ngIf="reportStatus==='DRAFT' && !quickReporting" type="button" (click)="removePendingReportFromQueue(r.id)" [disabled]="busy()" title="Remove untouched pending report" aria-label="Remove pending report">🗑</button>
-                          <span class="status-pill muted-action-pill" *ngIf="reportStatus==='DRAFT' && !quickReporting && isEntryLocked(r)" title="Result entry opens only after Collection receives the outsource result.">Awaiting result</span>
-                          <button class="icon-action primary" *ngIf="reportStatus==='RECHECK' && !isRecheckEntryLocked(r)" type="button" (click)="openReport(r, 'RECHECK')" [disabled]="busy() || itemCountForQueue(r)===0" title="Enter Recheck Result" aria-label="Enter Recheck Result">↻</button><span class="status-pill muted-action-pill" *ngIf="reportStatus==='RECHECK' && isRecheckEntryLocked(r)" title="Outsource recheck can be typed only after dispatch and vendor result receive.">Awaiting outsource result</span>
-                          <button class="icon-action danger" *ngIf="reportStatus==='RECHECK'" type="button" (click)="rejectRecheckFromQueue(r.id)" [disabled]="busy() || itemCountForQueue(r)===0" title="Reject recheck / restore to report pending" aria-label="Reject recheck">✕</button>
-                          <ng-container *ngIf="reportStatus==='TYPED' && !isBillGroupedQueueRow(r)">
-                            <button class="icon-action secondary" type="button" (click)="viewPdfFromQueue(r.id)" [disabled]="busy() || itemCountForQueue(r)===0" title="View" aria-label="View">👁</button>
-                            <button class="icon-action" type="button" (click)="openReport(r, 'DRAFT')" [disabled]="busy() || itemCountForQueue(r)===0" title="Edit Results" aria-label="Edit Results">✎</button>
-                            <button class="icon-action primary" type="button" (click)="openReport(r, 'TYPED')" [disabled]="busy() || itemCountForQueue(r)===0" title="Verify / Approve" aria-label="Verify / Approve">✓</button>
-                            <button class="icon-action danger" type="button" (click)="startRejectFromQueue(r.id)" [disabled]="busy()" title="Reject" aria-label="Reject">✕</button>
-                          </ng-container>
-                          <span class="status-pill muted-action-pill" *ngIf="reportStatus==='TYPED' && isBillGroupedQueueRow(r)" title="Switch to Group by report to approve or reject one exact report.">Use report view</span>
-                          <ng-container *ngIf="reportStatus==='APPROVED'">
-                            <div class="quick-finished-actions" *ngIf="quickReporting; else normalApprovedMenu">
-                              <ng-container *ngIf="reportQueueView==='BILL'; else reportFinishedActions">
-                                <button class="quick-action-logo" type="button" [matMenuTriggerFor]="quickBillFinishedActions" [disabled]="busy()" title="Report actions" aria-label="Open report actions">
-                                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                                    <path d="M7.1 3.6 3.6 7.1a1.25 1.25 0 0 0 0 1.8l3.5 3.5a1.25 1.25 0 0 0 1.8 0l3.5-3.5a1.25 1.25 0 0 0 0-1.8L8.9 3.6a1.25 1.25 0 0 0-1.8 0Z"/>
-                                    <path d="m15.1 11.6-3.5 3.5a1.25 1.25 0 0 0 0 1.8l3.5 3.5a1.25 1.25 0 0 0 1.8 0l3.5-3.5a1.25 1.25 0 0 0 0-1.8l-3.5-3.5a1.25 1.25 0 0 0-1.8 0Z"/>
-                                    <circle cx="16.6" cy="6.7" r="2.1"/>
-                                    <circle cx="7.3" cy="17.1" r="1.65"/>
-                                  </svg>
-                                  <span class="quick-action-logo-dot"></span>
-                                </button>
-                                <mat-menu #quickBillFinishedActions="matMenu" class="lims-action-mat-menu quick-output-actions-menu" xPosition="before" yPosition="below" [overlapTrigger]="false">
-                                  <button mat-menu-item type="button" (click)="startApprovedAction(primaryApprovedReportId(r), 'PRINT')"><span>⎙</span>Print</button>
-                                  <button mat-menu-item type="button" (click)="startApprovedAction(primaryApprovedReportId(r), 'PDF')"><span>⇩</span>Export</button>
-                                  <button mat-menu-item type="button" (click)="startApprovedAction(primaryApprovedReportId(r), 'WHATSAPP')" [disabled]="busy()"><span>☏</span>WhatsApp</button>
-                                  <button mat-menu-item type="button" class="danger-menu-item" (click)="quickDeleteFinishedGroup(r)"><span>🗑</span>Delete</button>
-                                </mat-menu>
-                              </ng-container>
-                              <ng-template #reportFinishedActions>
-                                <button class="quick-action-logo" type="button" [matMenuTriggerFor]="quickReportFinishedActions" [disabled]="busy()" title="Report actions" aria-label="Open report actions">
-                                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                                    <path d="M7.1 3.6 3.6 7.1a1.25 1.25 0 0 0 0 1.8l3.5 3.5a1.25 1.25 0 0 0 1.8 0l3.5-3.5a1.25 1.25 0 0 0 0-1.8L8.9 3.6a1.25 1.25 0 0 0-1.8 0Z"/>
-                                    <path d="m15.1 11.6-3.5 3.5a1.25 1.25 0 0 0 0 1.8l3.5 3.5a1.25 1.25 0 0 0 1.8 0l3.5-3.5a1.25 1.25 0 0 0 0-1.8l-3.5-3.5a1.25 1.25 0 0 0-1.8 0Z"/>
-                                    <circle cx="16.6" cy="6.7" r="2.1"/>
-                                    <circle cx="7.3" cy="17.1" r="1.65"/>
-                                  </svg>
-                                  <span class="quick-action-logo-dot"></span>
-                                </button>
-                                <mat-menu #quickReportFinishedActions="matMenu" class="lims-action-mat-menu quick-output-actions-menu" xPosition="before" yPosition="below" [overlapTrigger]="false">
-                                  <button mat-menu-item type="button" (click)="openFinishedReportForEdit(primaryApprovedReportId(r))"><span>✎</span>Edit</button>
-                                  <button mat-menu-item type="button" (click)="startApprovedAction(primaryApprovedReportId(r), 'PRINT')"><span>⎙</span>Print</button>
-                                  <button mat-menu-item type="button" (click)="startApprovedAction(primaryApprovedReportId(r), 'PDF')"><span>⇩</span>Export</button>
-                                  <button mat-menu-item type="button" (click)="startApprovedAction(primaryApprovedReportId(r), 'WHATSAPP')" [disabled]="busy()"><span>☏</span>WhatsApp</button>
-                                  <button mat-menu-item type="button" class="danger-menu-item" (click)="quickDeleteFinishedGroup(r)"><span>🗑</span>Delete</button>
-                                </mat-menu>
-                              </ng-template>
-                            </div>
-                            <ng-template #normalApprovedMenu>
-                              <button class="icon-action more-dot" type="button" title="Actions" aria-label="Approved report actions" [matMenuTriggerFor]="approvedReportActionsMenu">⋮</button>
-                              <mat-menu #approvedReportActionsMenu="matMenu" class="lims-action-mat-menu" xPosition="before" yPosition="below" [overlapTrigger]="false">
-                                <button mat-menu-item *ngIf="!isBillGroupedQueueRow(r)" type="button" class="danger-menu-item" (click)="startCorrectionFromQueue(primaryApprovedReportId(r))" [disabled]="busy()"><span>✕</span>Reject report</button>
-                                <button mat-menu-item type="button" (click)="startApprovedAction(primaryApprovedReportId(r), 'VIEW')" [disabled]="busy()"><span>👁</span>View report</button>
-                                <button mat-menu-item type="button" (click)="startApprovedAction(primaryApprovedReportId(r), 'PDF')" [disabled]="busy()"><span>PDF</span>Export PDF</button>
-                                <button mat-menu-item type="button" (click)="startApprovedAction(primaryApprovedReportId(r), 'PRINT')" [disabled]="busy()"><span>⎙</span>Print</button>
-                                <button mat-menu-item type="button" (click)="startApprovedAction(primaryApprovedReportId(r), 'EMAIL')" [disabled]="busy()"><span>✉</span>Email</button>
-                                <button mat-menu-item type="button" (click)="startApprovedAction(primaryApprovedReportId(r), 'WHATSAPP')" [disabled]="busy()"><span>☏</span>WhatsApp</button>
-                                <button mat-menu-item type="button" (click)="startApprovedAction(primaryApprovedReportId(r), 'SMS')" [disabled]="busy()"><span>☏</span>SMS</button>
-                              </mat-menu>
-                            </ng-template>
-                          </ng-container>
-                        </div>
-                      </td>
-                      <td class="expand-cell"><button class="queue-expand-btn" type="button" (click)="toggleQueueDetails(r)" [disabled]="busy()" [attr.aria-label]="isQueueExpanded(r) ? 'Collapse report details' : 'Expand report details'">{{isQueueExpanded(r) ? '⌃' : '⌄'}}</button></td>
-                    </tr>
-                    <tr *ngIf="isQueueExpanded(r)" class="queue-detail-row">
-                      <td colspan="6">
-                        <div class="queue-detail-panel">
-                          <div class="queue-detail-block">
-                            <h4>{{reportStatus==='DRAFT' ? 'Pending tests' : reportStatus==='TYPED' ? 'Waiting approval tests' : reportStatus==='APPROVED' ? 'Approved tests' : 'Queue tests'}}</h4>
-                            <div class="mini-list" *ngIf="queuePrimaryItems(r).length; else noPrimaryQueueItems">
-                              <span *ngFor="let item of queuePrimaryItems(r)"><b>{{item.test_name}}</b><small *ngIf="sampleIdLabel(item)">Sample: {{sampleIdLabel(item)}}</small><small *ngIf="quickReporting && item.collection_type">{{item.collection_type}} <ng-container *ngIf="item.collection_datetime">· {{item.collection_datetime}}</ng-container></small></span>
-                            </div>
-                            <ng-template #noPrimaryQueueItems><p>No tests in this queue.</p></ng-template>
-                          </div>
-                          <div class="queue-detail-block" *ngIf="queueCompletedItems(r).length">
-                            <h4>Already completed</h4>
-                            <div class="mini-list muted"><span *ngFor="let item of queueCompletedItems(r)"><b>{{item.test_name}}</b><small *ngIf="sampleIdLabel(item)">Sample: {{sampleIdLabel(item)}} · {{resultStatusLabel(item)}}</small><small *ngIf="!sampleIdLabel(item)">{{resultStatusLabel(item)}}</small></span></div>
-                          </div>
-                        </div>
-                      </td>
-                    </tr>
-                  </ng-container>
-                </tbody>
-              </table>
-              </div>
-              <div class="queue-pager" *ngIf="quickReporting && queueTotal">
-                <span>Showing {{queuePageStart()}}–{{queuePageEnd()}} of {{queueTotal}}</span>
-                <div class="pager">
-                  <label>Rows
-                    <select [value]="queuePageSize" (change)="setQueuePageSize(+$any($event.target).value)">
-                      <option [value]="10">10</option>
-                      <option [value]="25">25</option>
-                      <option [value]="50">50</option>
-                      <option [value]="100">100</option>
-                    </select>
-                  </label>
-                  <button type="button" title="First page" aria-label="First page" (click)="setQueuePage(1)" [disabled]="queuePage <= 1">«</button>
-                  <button type="button" title="Previous page" aria-label="Previous page" (click)="setQueuePage(queuePage - 1)" [disabled]="queuePage <= 1">‹</button>
-                  <b>{{queuePage}} / {{queueTotalPages()}}</b>
-                  <button type="button" title="Next page" aria-label="Next page" (click)="setQueuePage(queuePage + 1)" [disabled]="queuePage >= queueTotalPages()">›</button>
-                  <button type="button" title="Last page" aria-label="Last page" (click)="setQueuePage(queueTotalPages())" [disabled]="queuePage >= queueTotalPages()">»</button>
-                </div>
-              </div>
-              <div class="empty" *ngIf="!queueLoading() && !filteredReports().length">No {{activeQueueTitle().toLowerCase()}} found.</div>
-            </ng-template>
-          </div>
-        </div>
+        <app-report-typing-queue [page]="this"></app-report-typing-queue>
       </ng-container>
 
       <ng-template #reportWorkspace>
@@ -358,365 +125,217 @@ type QuickBarcodeModalState = { mode:'GENERATE'|'RESET'; row:any; state:any; sel
             <div class="flow-status"><b>{{workspaceStatusTitle()}}</b><span>{{workspaceStatusText(r)}}</span></div>
             <div class="notice warning" *ngIf="criticalNotice()">{{criticalNotice()}}</div>
             <div class="notice danger" *ngIf="!r.safeItems.length">No collected reportable tests found. Please complete Collection before entering results.</div>
+            <div class="history-pages-master" *ngIf="historyOnReportConfiguredNames(r) as horNames">
+              <div class="tool-row history-pages-master-row">
+                <label class="plain-check" title="Report-level switch. Per-test Include on PDF settings stay saved; this only controls whether those history pages print.">
+                  <input type="checkbox" [checked]="historyPagesOnReportEnabled(r)" (change)="setHistoryPagesOnReport(r, $any($event.target).checked)" [disabled]="busy()">
+                  <span>{{historyPagesOnReportEnabled(r) ? 'Display history pages on PDF' : 'Do not display history pages on PDF'}}</span>
+                </label>
+                <button type="button" class="history-pages-expand" (click)="toggleHistoryPagesNamesOpen()" [attr.aria-expanded]="historyPagesNamesOpen()" [title]="'Safe count limit: up to ' + maxHistoryOnReportTests + ' tests with history chart/table per PDF'">
+                  <span>{{historyOnReportConfiguredCount(r)}}/{{maxHistoryOnReportTests}}{{historyPagesOnReportEnabled(r) ? '' : ' · off'}}</span>
+                  <b>{{historyPagesNamesOpen() ? 'Hide' : 'Show'}}</b>
+                </button>
+              </div>
+              <small class="history-pages-pending-hint" *ngIf="(+r.id || 0) <= 0">Applies when you Finish/save this report (pending draft keeps the choice in this session).</small>
+              <div class="history-pages-names" *ngIf="historyPagesNamesOpen()" [class.off]="!historyPagesOnReportEnabled(r)">
+                <span class="history-pages-name" *ngFor="let name of horNames">{{name}}</span>
+                <small class="history-pages-limit-hint" *ngIf="historyOnReportConfiguredCount(r) > maxHistoryOnReportTests">Safe count: only the first {{maxHistoryOnReportTests}} tests print a history chart/table.</small>
+              </div>
+            </div>
+            <div class="chart-links-panel" *ngIf="availableChartLinksForReport(r) as chartLinks">
+              <div class="chart-links-head">
+                <div>
+                  <b>Chart links on PDF</b>
+                  <small>Enable a link, then choose This visit (default, bar compare) or Previous visits (trend). Masters alone never prints.</small>
+                </div>
+                <span class="chart-links-count">{{enabledChartLinkCount(r)}}/{{chartLinks.length}} on</span>
+              </div>
+              <div class="chart-link-row" *ngFor="let link of chartLinks" [class.off]="!historyPagesOnReportEnabled(r)">
+                <label class="plain-check">
+                  <input type="checkbox"
+                    [checked]="isChartLinkEnabled(r, link.id)"
+                    (change)="setChartLinkEnabled(r, link.id, $any($event.target).checked)"
+                    [disabled]="busy()">
+                  <span>
+                    <strong>{{link.name}}</strong>
+                    <em>{{link.memberNames.join(' · ')}}</em>
+                  </span>
+                </label>
+                <div class="chart-link-scope" *ngIf="isChartLinkEnabled(r, link.id)" role="group" [attr.aria-label]="link.name + ' visit scope'">
+                  <button type="button" [class.active]="chartLinkVisitScope(r, link.id)==='CURRENT'" (click)="setChartLinkVisitScope(r, link.id, 'CURRENT')" [disabled]="busy()">This visit</button>
+                  <button type="button" [class.active]="chartLinkVisitScope(r, link.id)==='HISTORY'" (click)="setChartLinkVisitScope(r, link.id, 'HISTORY')" [disabled]="busy()">Previous visits</button>
+                </div>
+              </div>
+              <small class="history-pages-pending-hint" *ngIf="(+r.id || 0) <= 0">Pending draft keeps Chart Link choices until Finish/save.</small>
+            </div>
 
             <ng-container [ngSwitch]="workspaceMode()">
-              <ng-container *ngSwitchCase="'ENTRY'">
-                <div class="tool-row">
-                  <label class="plain-check"><input type="checkbox" [checked]="allEntrySelected(r)" (change)="toggleEntrySelection(r, $any($event.target).checked)"><span>Select all tests for result entry</span></label>
-                  <span>{{r.selectedCount}} selected · {{isQuickFinishedEdit(r) ? 'deselect to hide from finished PDF (values kept)' : 'deselect tests that will be typed later'}}</span>
-                </div>
-                <div class="tool-row" *ngIf="isQuickFinishedEdit(r)">
-                  <label class="plain-check" title="Only when checked: unchecked tests are removed from this finished report and return to Pending.">
-                    <input type="checkbox" [checked]="returnUncheckedToPending" (change)="returnUncheckedToPending = $any($event.target).checked">
-                    <span>Return unchecked tests to Pending</span>
-                  </label>
-                  <span class="field-help-inline">Off = keep values, exclude from print. On = remove from finished report.</span>
-                </div>
-                <div class="meta-row">
-                  <label>Typed by<input [formControl]="fieldControl(r,'typed_by')" placeholder="Typed by"></label>
-                  <label>Report remarks<input [formControl]="fieldControl(r,'remarks')" placeholder="Optional remarks"></label>
-                </div>
-
-                <ng-container *ngFor="let block of (quickReporting ? r.safeDepartmentBlocks : [{ key: '_all', name: '', order: 0, sections: r.safeSections }]); trackBy: trackDepartmentBlock">
-                <div class="department-block" [class.flat-block]="!quickReporting">
-                  <div class="department-block-head" *ngIf="quickReporting">
-                    <div class="department-block-title">
-                      <h3>{{block.name}}</h3>
-                      <p>{{block.sections.length}} card{{block.sections.length === 1 ? '' : 's'}} · dept order {{block.order}}</p>
-                    </div>
-                    <div class="profile-actions">
-                      <button type="button" class="icon-mini" title="Move department up" (click)="moveDepartment(r, block, -1)" [disabled]="busy()">↑</button>
-                      <button type="button" class="icon-mini" title="Move department down" (click)="moveDepartment(r, block, 1)" [disabled]="busy()">↓</button>
-                    </div>
-                  </div>
-                <div class="department-card profile-card" *ngFor="let section of block.sections; trackBy: trackSection" draggable="true" (dragstart)="startSectionDrag($event,section)" (dragover)="allowSectionDrop($event)" (drop)="dropSection(r, section)">
-                  <div class="department-head profile-head compact-report-head">
-                    <div class="profile-title"><span class="drag profile-drag" [title]="quickReporting ? 'Drag card to reorder within this department (profiles and singles)' : 'Drag profile/test card to change report order'">⋮⋮</span><label class="compact-group-check"><input type="checkbox" [checked]="sectionAllSelected(section)" [indeterminate]="sectionPartiallySelected(section)" (change)="toggleSectionSelection(r, section, $any($event.target).checked)"><span></span></label><div><h4>{{section.name}}</h4><p>{{sectionKindLabel(section)}} · {{sectionSelectedCount(section)}}/{{section.itemCount}} selected · {{section.entered}}/{{section.itemCount}} entered</p></div></div>
-                    <div class="profile-actions">
-                      <label class="dept-order-field" *ngIf="quickReporting" title="Card print order within this department (lower prints first). Singles and profiles in the same department can be repositioned.">
-                        <span>Order</span>
-                        <input type="number" [value]="section.order" (change)="onDepartmentOrderInput(r, section, $any($event.target).value)" (keydown.enter)="$any($event.target).blur()" [disabled]="busy()">
-                      </label>
-                      <button type="button" class="btn tiny ghost" (click)="toggleSectionSelection(r, section, true)" [disabled]="busy()">Select all</button>
-                      <button type="button" class="btn tiny ghost" (click)="toggleSectionSelection(r, section, false)" [disabled]="busy()">Deselect</button>
-                      <button type="button" class="icon-mini" [title]="quickReporting ? 'Move card up within department' : 'Move profile/test card up'" (click)="moveSection(r,section,-1)" [disabled]="busy()">↑</button>
-                      <button type="button" class="icon-mini" [title]="quickReporting ? 'Move card down within department' : 'Move profile/test card down'" (click)="moveSection(r,section,1)" [disabled]="busy()">↓</button>
-                    </div>
-                  </div>
-                  <ng-container *ngFor="let x of section.items; trackBy: trackItem">
-                  <div class="result-row compact-result-row inner-header-row" *ngIf="isInnerHeading(x)">
-                    <div class="inner-header-label"><b>{{x.test_name || x.side_header}}</b></div>
-                  </div>
-                  <div class="result-row compact-result-row" *ngIf="!isInnerHeading(x)" [class.off]="x.selected_for_entry===false" [class.highlight]="truthy(x.highlight_parameter)" [class.result-picker-open]="isOptionPanelOpen(r,x) || isSearchPanelOpen(r,x)">
-                    <label class="compact-test-check" [title]="x.selected_for_entry===false ? (isQuickFinishedEdit(r) ? 'Excluded from finished PDF (values kept unless Return to Pending is on)' : 'Type later') : (isQuickFinishedEdit(r) ? 'Included in finished PDF' : 'Selected for entry')"><input type="checkbox" [formControl]="itemFieldControl(r,x,'selected_for_entry','selection')"><span></span></label>
-                    <div class="order-actions" title="Test position override inside this card">
-                      <span class="drag">⋮⋮</span>
-                      <button type="button" class="icon-mini" title="Move test up" (click)="moveItem(r,x,-1)" [disabled]="busy()">↑</button>
-                      <button type="button" class="icon-mini" title="Move test down" (click)="moveItem(r,x,1)" [disabled]="busy()">↓</button>
-                    </div>
-                    <div class="result-name"><b>{{x.test_name}}</b><small *ngIf="!quickReporting">{{x.department_name || section.name}}</small><small *ngIf="quickReporting && section.kind === 'SINGLE'">{{section.department || x.department_name}}</small><small *ngIf="quickReporting && section.kind === 'PROFILE'">{{section.department || x.department_name}}</small><small class="sample-id-line" *ngIf="sampleIdLabel(x)">Sample: {{sampleIdLabel(x)}}</small><div class="badges"><span *ngIf="truthy(x.highlight_parameter)">Highlight</span><span *ngIf="x.has_formula || x.formula_expression">Calculated</span><span *ngIf="isOutsourceItem(x)">Outsource</span><span *ngIf="x.internal_check_required">Internal check</span><span *ngIf="x.recheck_mode && x.recheck_mode !== 'NONE'">Recheck {{x.recheck_mode}}</span></div></div>
-                    <div class="result-editor">
-                      <span class="calc-slot">
-                        <button class="icon-mini calc left-calc" *ngIf="x.has_formula || x.formula_expression" type="button" title="Calculate result" (click)="calculateItem(r,x)" [disabled]="busy()">∑</button>
-                      </span>
-                      <div class="result-input-label rt-result-label"><span class="rt-label-text">{{resultLabel(x)}}</span>
-                        <div class="rt-control" [class.disabled]="isResultLocked(x)">
-                          <ng-container *ngIf="useResultChips(x); else pickerOrFreeInput">
-                            <div class="rt-chips-wrap">
-                              <div class="rt-chips" role="listbox" [attr.aria-label]="(x.test_name || 'Result') + ' options'">
-                                <button type="button" class="rt-chip" role="option"
-                                  *ngFor="let opt of chipChoices(x); trackBy: trackResultOption"
-                                  [class.selected]="chipIsSelected(x,opt)"
-                                  [attr.aria-selected]="chipIsSelected(x,opt)"
-                                  [disabled]="isResultLocked(x)"
-                                  (click)="commitChipResult($event,r,x,opt)">{{optionChoiceLabel(opt)}}</button>
-                                <button type="button" class="rt-chip rt-chip-clear" *ngIf="chipHasValue(x)" [disabled]="isResultLocked(x)" title="Clear result" (click)="clearChipResult($event,r,x)">Clear</button>
-                              </div>
-                              <input class="rt-field rt-chip-type" type="text"
-                                *ngIf="isOptionInput(x); else chipSearchType"
-                                [formControl]="optionTextControl(r,x)"
-                                placeholder="Or type a value"
-                                autocomplete="off"
-                                title="Type a custom value when no chip matches">
-                              <ng-template #chipSearchType>
-                                <input class="rt-field rt-chip-type" type="text"
-                                  [formControl]="searchResultControl(r,x)"
-                                  placeholder="Or type a value"
-                                  autocomplete="off"
-                                  title="Type a custom value when no chip matches">
-                              </ng-template>
-                            </div>
-                          </ng-container>
-                          <ng-template #pickerOrFreeInput>
-                            <ng-container *ngIf="isOptionInput(x); else searchOrFreeInput">
-                              <div class="rt-control rt-picker" [class.open]="isOptionPanelOpen(r,x)" [class.disabled]="isResultLocked(x)">
-                                <input class="rt-field rt-dropdown-input" type="text" cdkOverlayOrigin #optionOrigin="cdkOverlayOrigin" [formControl]="optionTextControl(r,x)" (focus)="openOptionPanel(r,x,true,$any($event.target)); $any($event.target).select()" (click)="openOptionPanel(r,x,false,$any($event.target))" (keydown)="handleOptionKeydown($event,r,x)" (blur)="scheduleCloseOptionPanel(r,x)" placeholder="Type or select a result" autocomplete="off">
-                                <span class="rt-chevron" aria-hidden="true">⌄</span>
-                                <ng-template
-                                  cdkConnectedOverlay
-                                  [cdkConnectedOverlayOrigin]="optionOrigin"
-                                  [cdkConnectedOverlayOpen]="isOptionPanelOpen(r,x)"
-                                  [cdkConnectedOverlayPositions]="resultOverlayPositions"
-                                  [cdkConnectedOverlayScrollStrategy]="resultOverlayScrollStrategy"
-                                  [cdkConnectedOverlayPush]="true"
-                                  [cdkConnectedOverlayViewportMargin]="8"
-                                  [cdkConnectedOverlayMinWidth]="overlayOriginWidth(optionOrigin)"
-                                  [cdkConnectedOverlayHasBackdrop]="false"
-                                  cdkConnectedOverlayPanelClass="rt-options-overlay-pane"
-                                  (overlayOutsideClick)="closeOptionPanel(r,x)">
-                                  <div class="rt-options-panel rt-options-overlay" role="listbox" draggable="false" (mousedown)="keepResultPickerOpen($event)" (click)="$event.stopPropagation()" (dragstart)="cancelResultPickerDrag($event)">
-                                    <button type="button" class="rt-option muted" *ngIf="!filteredOptionChoices(r,x).length" draggable="false">No matching suggestions — typed value will be used</button>
-                                    <button type="button" class="rt-option" *ngFor="let opt of filteredOptionChoices(r,x); trackBy: trackResultOption" [class.selected]="optionChoiceIsSelected(x,opt)" [class.active]="optionChoiceIsActive(r,x,opt)" [attr.aria-selected]="optionChoiceIsActive(r,x,opt)" draggable="false" (pointerdown)="commitOptionResult($event,r,x,opt)"><span class="rt-option-text">{{optionChoiceLabel(opt)}}</span><span class="rt-check" *ngIf="optionChoiceIsSelected(x,opt)">✓</span></button>
-                                  </div>
-                                </ng-template>
-                              </div>
-                            </ng-container>
-                            <ng-template #searchOrFreeInput>
-                              <ng-container *ngIf="isSearchSelectInput(x); else freeInput">
-                                <div class="rt-control rt-picker" [class.open]="isSearchPanelOpen(r,x)" [class.disabled]="isResultLocked(x)">
-                                  <input class="rt-field" type="text" cdkOverlayOrigin #searchOrigin="cdkOverlayOrigin" [formControl]="searchResultControl(r,x)" (focus)="openSearchPanel(r,x,true,$any($event.target)); $any($event.target).select()" (click)="openSearchPanel(r,x,true,$any($event.target))" (blur)="scheduleCloseSearchPanel(r,x)" [placeholder]="inputPlaceholder(x)" autocomplete="off">
-                                  <ng-template
-                                    cdkConnectedOverlay
-                                    [cdkConnectedOverlayOrigin]="searchOrigin"
-                                    [cdkConnectedOverlayOpen]="isSearchPanelOpen(r,x)"
-                                    [cdkConnectedOverlayPositions]="resultOverlayPositions"
-                                    [cdkConnectedOverlayScrollStrategy]="resultOverlayScrollStrategy"
-                                    [cdkConnectedOverlayPush]="true"
-                                    [cdkConnectedOverlayViewportMargin]="8"
-                                    [cdkConnectedOverlayMinWidth]="overlayOriginWidth(searchOrigin)"
-                                    [cdkConnectedOverlayHasBackdrop]="false"
-                                    cdkConnectedOverlayPanelClass="rt-options-overlay-pane"
-                                    (overlayOutsideClick)="closeSearchPanel(r,x)">
-                                    <div class="rt-options-panel rt-options-overlay" role="listbox" draggable="false" (mousedown)="keepResultPickerOpen($event)" (click)="$event.stopPropagation()" (dragstart)="cancelResultPickerDrag($event)">
-                                      <button type="button" class="rt-option muted" *ngIf="!filteredSearchSelectOptions(r,x).length" draggable="false">No matching suggestions — typed value will be used</button>
-                                      <button type="button" class="rt-option" *ngFor="let opt of filteredSearchSelectOptions(r,x)" draggable="false" [class.selected]="searchChoiceIsSelected(x,opt)" (pointerdown)="commitSearchSelectResult($event,r,x,opt)" (dragstart)="cancelResultPickerDrag($event)"><span class="rt-option-text"><ng-container *ngFor="let part of searchOptionParts(r,x,opt)"><mark *ngIf="part.match; else normalPart">{{part.text}}</mark><ng-template #normalPart>{{part.text}}</ng-template></ng-container></span><span class="rt-check" *ngIf="searchChoiceIsSelected(x,opt)">✓</span></button>
-                                    </div>
-                                  </ng-template>
-                                </div>
-                              </ng-container>
-                              <ng-template #freeInput>
-                                <input class="rt-field" [type]="inputType(x)" [attr.inputmode]="inputMode(x)" [formControl]="resultValueControl(r,x)" [placeholder]="inputPlaceholder(x)" autocomplete="off">
-                              </ng-template>
-                            </ng-template>
-                          </ng-template>
-                        </div>
-                      </div>
-                      <span class="flag-pill flag-arrow" [class.low]="flagText(x)==='LOW'" [class.high]="flagText(x)==='HIGH'" [class.critical]="truthy(x.is_critical)" [title]="flagTitle(x)">{{flagIcon(x)}}</span>
-                      <button class="icon-mini" type="button" title="View result history" (click)="openHistory(r,x)" [disabled]="busy()">↺</button>
-                    </div>
-                    <label class="small-field">Unit<input [formControl]="itemFieldControl(r,x,'unit')" placeholder="Unit"></label>
-                    <label class="small-field">Range<input [formControl]="itemFieldControl(r,x,'normal_range')" placeholder="Reference"></label>
-                    <label class="small-field">Remarks<input [formControl]="itemFieldControl(r,x,'recheck_remarks')" placeholder="Test remarks"></label>
-
-                    <div class="outsource-panel" *ngIf="isOutsourceItem(x)">
-                      <div class="panel-title">Outsource result</div>
-                      <label>Vendor result method<select [formControl]="itemFieldControl(r,x,'vendor_result_method','vendorMethod')"><option value="ENTER_VALUES">Enter result values</option><option value="ATTACH_REPORT_ONLY">Attach vendor report only</option></select></label>
-                      <label *ngIf="x.vendor_result_method==='ATTACH_REPORT_ONLY'">Vendor report ref<input [formControl]="itemFieldControl(r,x,'vendor_report_file','vendorReport')" placeholder="PDF / file reference"></label>
-                      <label>Outsource value<input [type]="inputType(x)" [formControl]="itemFieldControl(r,x,'outsource_result_value','outsource')" placeholder="External lab value"></label>
-                      <label *ngIf="truthy(x.internal_check_required)">Internal check<input [type]="inputType(x)" [formControl]="itemFieldControl(r,x,'internal_check_value','internalCheck')" placeholder="Local check value"></label>
-                      <label>Final source<select [formControl]="itemFieldControl(r,x,'final_result_source','finalSource')"><option value="OUTSOURCE">Outsource</option><option *ngIf="truthy(x.internal_check_required)" value="INTERNAL_CHECK">Internal check</option><option value="MANUAL">Manual</option></select></label>
-                      <label class="wide">Remarks<input [formControl]="itemFieldControl(r,x,'internal_check_remarks')" placeholder="Internal check / outsource remarks"></label>
-                      <span class="notice-inline" *ngIf="outsourceMismatch(x)">Mismatch: outsource and internal check values differ.</span>
-                    </div>
-                  </div>
-                  </ng-container>
-                  <div class="meta-row profile-remarks-row" *ngIf="section.kind === 'PROFILE'">
-                    <label class="wide">Profile remarks
-                      <input [formControl]="profileRemarksControl(r, section)" placeholder="Remarks for this whole profile (prints after tests, before interpretation)">
-                    </label>
-                  </div>
-                </div>
-                </div>
-                </ng-container>
-
-                <div class="button-row">
-                  <button class="btn ghost" *ngIf="!quickReporting" type="button" (click)="saveResultDraft()" [disabled]="busy() || !r.selectedCount">Save Draft</button>
-                  <button class="btn primary" *ngIf="!quickReporting" type="button" (click)="submitForApproval()" [disabled]="busy() || !r.selectedCount">Submit for Approval</button>
-                  <button class="btn primary" *ngIf="quickReporting" type="button" (click)="quickFinishSelected()" [disabled]="busy() || !r.selectedCount">{{quickFinishButtonLabel(r)}}</button>
-                </div>
-              </ng-container>
-
-              <ng-container *ngSwitchCase="'APPROVE'">
-                <div class="summary-grid"><div><span>Completed</span><b>{{r.completionPercent}}%</b></div><div><span>Critical</span><b>{{r.criticalList.length}}</b></div><div><span>Abnormal</span><b>{{r.abnormalList.length}}</b></div></div>
-                <div class="department-card" *ngFor="let section of r.safeSections; trackBy: trackSection">
-                  <div class="department-head"><h4>{{section.name}}</h4></div>
-                  <table class="review-table"><tbody><tr *ngFor="let x of section.items; trackBy: trackItem"><td><b>{{x.test_name}}</b><small>{{x.department_name || section.name}}</small><small class="sample-id-line" *ngIf="sampleIdLabel(x)">Sample: {{sampleIdLabel(x)}}</small></td><td>{{x.result_value || '-'}}</td><td>{{x.unit || '-'}}</td><td>{{x.normal_range || '-'}}</td><td><span class="flag-pill flag-arrow" [class.low]="flagText(x)==='LOW'" [class.high]="flagText(x)==='HIGH'" [class.critical]="truthy(x.is_critical)" [title]="flagTitle(x)">{{flagIcon(x)}}</span></td></tr></tbody></table>
-                </div>
-                <div class="meta-row"><label>Approved by<input [formControl]="fieldControl(r,'approved_by')" placeholder="Approved by"></label><label>Approval remarks<input [formControl]="fieldControl(r,'remarks')" placeholder="Optional remarks"></label></div>
-                <div class="button-row">
-                  <button class="btn ghost" type="button" (click)="editResults()" [disabled]="busy()">Edit Results</button>
-                  <button class="btn secondary" type="button" (click)="viewReportPdf(r)" [disabled]="busy()">View PDF</button>
-                  <button class="btn primary" type="button" (click)="verifyApproveReport()" [disabled]="busy()">Verify & Approve</button>
-                </div>
-              </ng-container>
-
-              <ng-container *ngSwitchDefault>
-                <div class="summary-grid"><div><span>Status</span><b>Approved</b></div><div><span>Items</span><b>{{reportableItems(r).length}}</b></div><div><span>Completion</span><b>{{r.completionPercent}}%</b></div></div>
-                <div class="delivery-line">{{deliverySummary(r)}}</div>
-                <div class="notice warning" *ngIf="pendingWarningText(r)">{{pendingWarningText(r)}}</div>
-                <div class="export-row">
-                  <ng-container *ngIf="quickReporting; else normalFinishedWorkspaceActions">
-                    <button class="btn secondary" type="button" (click)="quickPrint(r.id, true)" [disabled]="busy()">Print with BG</button>
-                    <button class="btn ghost" type="button" (click)="quickPrint(r.id, false)" [disabled]="busy()">Print without BG</button>
-                    <button class="btn ghost" type="button" (click)="quickExport(r.id, true)" [disabled]="busy()">Export with BG</button>
-                    <button class="btn ghost" type="button" (click)="quickExport(r.id, false)" [disabled]="busy()">Export without BG</button>
-                    <button class="btn ghost" type="button" (click)="editResults()" [disabled]="busy()">Edit</button>
-                    <button class="btn danger-soft" type="button" (click)="quickDeleteFinished(r.id)" [disabled]="busy()">Delete</button>
-                  </ng-container>
-                  <ng-template #normalFinishedWorkspaceActions>
-                    <button class="btn secondary" type="button" (click)="startApprovedAction(r.id, 'VIEW')" [disabled]="busy()">View PDF</button>
-                    <button class="btn ghost" type="button" (click)="startApprovedAction(r.id, 'PDF')" [disabled]="busy()">PDF Export</button>
-                    <button class="btn ghost" type="button" (click)="startApprovedAction(r.id, 'PRINT')" [disabled]="busy()">Print</button>
-                    <button class="btn ghost" type="button" (click)="startApprovedAction(r.id, 'EMAIL')" [disabled]="busy()">Email</button>
-                    <button class="btn ghost" type="button" (click)="startApprovedAction(r.id, 'WHATSAPP')" [disabled]="busy()">WhatsApp</button>
-                    <button class="btn ghost" type="button" (click)="startApprovedAction(r.id, 'SMS')" [disabled]="busy()">SMS</button>
-                    <button class="btn danger-soft" type="button" (click)="openCorrectionModal(r)" [disabled]="busy()">Reject / Reopen</button>
-                  </ng-template>
-                </div>
-              </ng-container>
+              <app-report-typing-entry *ngSwitchCase="'ENTRY'" [page]="this" [report]="r"></app-report-typing-entry>
+              <app-report-typing-approve *ngSwitchCase="'APPROVE'" [page]="this" [report]="r"></app-report-typing-approve>
+              <app-report-typing-approve *ngSwitchDefault [page]="this" [report]="r"></app-report-typing-approve>
             </ng-container>
           </div>
         </div>
       </ng-template>
 
-      <div class="modal-backdrop" *ngIf="historyState() as h" (click)="historyState.set(null)">
-        <div class="history-modal" (click)="$event.stopPropagation()">
-          <div class="section-title"><div><h3>{{h.item?.test_name}} history</h3><p>Previous patient values for this test</p></div><button class="icon" type="button" (click)="historyState.set(null)">✕</button></div>
-          <div *ngIf="h.loading" class="empty">Loading history...</div>
-          <div *ngIf="h.error" class="notice danger">{{h.error}}</div>
-          <table class="review-table" *ngIf="!h.loading && h.rows.length"><tbody><tr *ngFor="let row of h.rows"><td><b>{{row.bill_no || '-'}}</b><small>{{dateOnly(row.bill_date || row.created_at)}}</small></td><td>{{row.result_value || '-'}}</td><td>{{row.unit || '-'}}</td><td><span class="flag-pill flag-arrow" [title]="flagStatusTitle(row.flag_status, row.is_critical)">{{flagStatusIcon(row.flag_status, row.is_critical)}}</span></td></tr></tbody></table>
-          <div *ngIf="!h.loading && !h.rows.length" class="empty">No previous result history found.</div>
-        </div>
-      </div>
-
-      <div class="modal-backdrop quick-barcode-backdrop" *ngIf="quickBarcodeState() as qb" (click)="quickBarcodeState.set(null)">
-        <div class="history-modal quick-barcode-modal collection-look-modal" (click)="$event.stopPropagation()">
-          <div class="section-title form-head"><div><h3>{{qb.mode==='GENERATE' ? 'Generate Barcode' : 'Reset Barcode'}}</h3><p>{{qb.row?.bill_no}} · {{qb.row?.patient_name}}</p></div><button class="icon" type="button" (click)="quickBarcodeState.set(null)">✕</button></div>
-
-          <div class="flow-status quick-flow-status"><b>{{qb.mode==='GENERATE' ? 'Quick collection barcode' : 'Reset barcode collection'}}</b><span>{{qb.mode==='GENERATE' ? 'Select active pending tests. Choose one specimen for each multi-specimen item. Different pre-configured collection groups are blocked.' : 'Select one generated collection, or reset all collections explicitly.'}}</span></div>
-          <div class="inline-error quick-inline-error" *ngIf="qb.loading">Loading barcode details... If this stays here, backend did not return, but the modal is still alive.</div>
-          <div class="inline-error quick-inline-error" *ngIf="!qb.loading && (qb.error || qb.validationMessage)">{{qb.error || qb.validationMessage}}</div>
-
-          <ng-container *ngIf="qb.mode==='GENERATE'">
-            <div class="quick-stepper-strip">
-              <button type="button" [class.active]="(qb.step || 1)===1" (click)="setQuickBarcodeStep(1)">1 Selection</button>
-              <button type="button" [class.active]="(qb.step || 1)===2" (click)="setQuickBarcodeStep(2)" [disabled]="!!qb.selectionValidationMessage">2 Specimen</button>
-              <button type="button" [class.active]="(qb.step || 1)===3" (click)="setQuickBarcodeStep(3)" [disabled]="!!qb.selectionValidationMessage || !!qb.specimenValidationMessage">3 Collection & Generate</button>
+      <div class="modal-backdrop output-modal-backdrop result-history-backdrop" *ngIf="historyState() as h" (click)="closeHistoryModal()" (wheel)="$event.stopPropagation()" (touchmove)="$event.stopPropagation()">
+        <div class="history-modal approved-action-modal rich-output-modal result-history-modal" [class.compare-mode]="h.mode==='COMPARE'" (click)="$event.stopPropagation()">
+          <header class="output-modal-header">
+            <div class="output-modal-heading">
+              <span class="output-modal-icon">{{h.mode==='COMPARE' ? '⚖' : '↺'}}</span>
+              <div>
+                <h3>{{h.item?.test_name || 'Test'}} {{h.mode==='COMPARE' ? 'comparison' : 'history'}}</h3>
+                <p *ngIf="h.mode==='COMPARE'; else histSub">Previous vs current · straight comparison</p>
+                <ng-template #histSub><p>Previous patient values for this test · current entry excluded</p></ng-template>
+              </div>
             </div>
+            <button class="output-modal-close" type="button" (click)="closeHistoryModal()" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+          </header>
+          <div class="output-modal-body result-history-body">
+            <div *ngIf="h.loading" class="empty">Loading...</div>
+            <div *ngIf="h.error" class="notice danger">{{h.error}}</div>
 
-            <ng-container *ngIf="(qb.step || 1)===1">
-              <div class="profile-collect-card quick-tests-card quick-normal-card">
-                <div class="profile-head quick-profile-head">
-                  <div class="profile-title"><span class="profile-icon">☑</span><div><b>Select active items</b><small>{{qb.selectedCount || 0}} / {{qb.pendingCount || 0}} pending selected</small></div></div>
-                  <div class="quick-master-actions">
-                    <label class="plain-check"><input type="checkbox" [checked]="!!qb.pendingCount && qb.selectedCount===qb.pendingCount" [indeterminate]="(qb.selectedCount || 0) > 0 && (qb.selectedCount || 0) < (qb.pendingCount || 0)" (change)="toggleQuickBarcodeAllItems($any($event.target).checked)"><span>Select all pending</span></label>
-                    <button class="mini-action" type="button" (click)="toggleQuickBarcodeAllItems(true)" [disabled]="!qb.pendingCount">Select all</button>
-                    <button class="mini-action ghost" type="button" (click)="toggleQuickBarcodeAllItems(false)" [disabled]="!qb.selectedCount">Deselect all</button>
-                  </div>
+            <ng-container *ngIf="!h.loading && h.mode==='COMPARE'">
+              <div class="compare-hero" [attr.data-delta]="compareDeltaTone(h)">
+                <div class="compare-tile prev">
+                  <span>Previous</span>
+                  <b>{{h.previous?.result_value || '—'}}</b>
+                  <small>{{h.previous?.unit || h.item?.unit || ''}}</small>
+                  <em>{{h.previous ? (dateOnly(h.previous.bill_date || h.previous.created_at) + (h.previous.bill_no ? ' · ' + h.previous.bill_no : '')) : 'No prior result'}}</em>
+                  <i *ngIf="h.previous" class="flag-pill flag-arrow" [title]="flagStatusTitle(h.previous.flag_status, h.previous.is_critical)">{{flagStatusIcon(h.previous.flag_status, h.previous.is_critical)}}</i>
                 </div>
-                <div class="profile-table quick-profile-table quick-group-table quick-selection-table">
-                  <div class="profile-table-head quick-table-head"><span></span><span>Profile / Group / Test</span><span>Collection type</span><span>Status</span></div>
-                  <ng-container *ngFor="let group of (qb.itemGroups || []); let gi=index; trackBy: trackQuickBarcodeGroup">
-                    <div class="quick-group-row" [class.not-selected]="!group.anySelected">
-                      <label class="row-test-check quick-group-check">
-                        <input type="checkbox" [checked]="group.allSelected" [indeterminate]="group.someSelected" [disabled]="!group.pendingCount" (change)="toggleQuickBarcodeGroup(group, $any($event.target).checked)">
-                        <span class="profile-row-index">{{gi+1}}</span>
-                      </label>
-                      <div class="test-name-cell quick-group-title-cell">
-                        <b>{{group.name}}</b>
-                        <small>{{group.selectedCount}} / {{group.pendingCount}} pending selected · {{group.items.length}} item{{group.items.length===1 ? '' : 's'}}</small>
-                        <button class="mini-action ghost quick-only-group" type="button" (click)="quickBarcodeSelectOnlyGroup(group)" [disabled]="!group.pendingCount">Only this group</button>
-                      </div>
-                      <div class="quick-chip-line"><span>{{group.collectionSummary}}</span></div>
-                      <span class="status-pill" [class.approved]="group.generatedCount===group.items.length" [class.warning]="group.blocked">{{group.status}}</span>
-                    </div>
-                    <div class="profile-test-row quick-test-row quick-child-row" *ngFor="let item of group.items; let i=index; trackBy: trackQuickBarcodeItem" [class.not-selected]="!item._quickSelected" [class.generated-row]="item._quickGenerated">
-                      <label class="row-test-check"><input type="checkbox" [checked]="item._quickSelected" [disabled]="item._quickGenerated" (change)="toggleQuickBarcodeItem(item, $any($event.target).checked)"><span class="profile-row-index">{{i+1}}</span></label>
-                      <div class="test-name-cell"><b>{{item.test_name}}</b><small>{{quickBarcodeItemParentName(item)}}</small></div>
-                      <div class="quick-chip-line"><span>{{item.collection_type || 'Random'}}</span><span>{{item.collect_timing || 'NOW'}}</span></div>
-                      <span class="status-pill" [class.approved]="item._quickGenerated" [class.warning]="item._quickBlocked">{{item._quickGenerated ? 'Generated' : (item._quickSelected ? 'Selected' : 'Not selected')}}</span>
-                    </div>
-                  </ng-container>
+                <div class="compare-tile curr" [ngClass]="resultFlagClass(h.item)">
+                  <span>Current</span>
+                  <b>{{h.item?.result_value || '—'}}</b>
+                  <small>{{h.item?.unit || ''}}</small>
+                  <em>This entry</em>
+                  <i class="flag-pill flag-arrow" [title]="flagTitle(h.item)">{{flagIcon(h.item)}}</i>
                 </div>
-                <div class="button-row quick-action-row">
-                  <button class="btn ghost" type="button" (click)="quickBarcodeState.set(null)">Cancel</button>
-                  <button class="btn primary" type="button" (click)="setQuickBarcodeStep(2)" [disabled]="busy() || qb.loading || !!qb.selectionValidationMessage">Next: Specimen</button>
+                <div class="compare-tile delta" [attr.data-tone]="compareDeltaTone(h)">
+                  <span>Change</span>
+                  <b>{{compareDeltaLabel(h)}}</b>
+                  <small>{{compareDeltaDetail(h)}}</small>
+                  <em *ngIf="h.previous">vs last visit</em>
                 </div>
               </div>
+              <p class="compare-context" *ngIf="h.previous">vs last visit · {{h.previous.bill_no || '—'}} · {{dateOnly(h.previous.bill_date || h.previous.created_at)}}</p>
             </ng-container>
 
-            <ng-container *ngIf="(qb.step || 1)===2">
-              <div class="profile-collect-card quick-tests-card quick-normal-card">
-                <div class="profile-head quick-profile-head">
-                  <div class="profile-title"><span class="profile-icon">🧪</span><div><b>Choose specimen</b><small>Only selected pending items are shown. Different specimens are allowed.</small></div></div>
-                </div>
-                <div class="profile-table quick-profile-table quick-group-table quick-specimen-table">
-                  <div class="profile-table-head quick-table-head"><span>Profile / Group</span><span>Test</span><span>Specimen</span><span>Status</span></div>
-                  <ng-container *ngFor="let group of (qb.selectedItemGroups || []); trackBy: trackQuickBarcodeGroup">
-                    <div class="quick-group-row quick-step-group-row">
-                      <div class="test-name-cell quick-group-title-cell"><b>{{group.name}}</b><small>{{group.selectedCount}} selected item{{group.selectedCount===1 ? '' : 's'}}</small></div>
-                      <div></div><div></div><span class="status-pill" [class.warning]="group.blocked">{{group.blocked ? 'Needs specimen' : 'Ready'}}</span>
-                    </div>
-                    <div class="profile-test-row quick-test-row quick-child-row" *ngFor="let item of group.items; trackBy: trackQuickBarcodeItem">
-                      <div class="test-name-cell"><small>{{quickBarcodeItemParentName(item)}}</small></div>
-                      <div class="test-name-cell"><b>{{item.test_name}}</b></div>
-                      <div class="quick-specimen-cell">
-                        <ng-container *ngIf="(item._quickSpecimens || []).length > 1; else singleQuickSpecimenStep">
-                          <select class="quick-specimen-select" [formControl]="quickSpecimenControl(item)">
-                            <option [ngValue]="0">Select specimen</option>
-                            <option *ngFor="let s of (item._quickSpecimens || [])" [ngValue]="quickSpecimenOptionValue(s)">{{s.name}}</option>
-                          </select>
-                        </ng-container>
-                        <ng-template #singleQuickSpecimenStep>
-                          <div class="quick-chip-line"><span>{{(item._quickSpecimens && item._quickSpecimens[0] && item._quickSpecimens[0].name) || '-'}}</span></div>
-                        </ng-template>
-                      </div>
-                      <span class="status-pill" [class.warning]="item._quickBlocked">{{item._quickStatus}}</span>
-                    </div>
-                  </ng-container>
-                </div>
-                <div class="button-row quick-action-row">
-                  <button class="btn ghost" type="button" (click)="setQuickBarcodeStep(1)">Back</button>
-                  <button class="btn primary" type="button" (click)="setQuickBarcodeStep(3)" [disabled]="busy() || qb.loading || !!qb.specimenValidationMessage">Next: Collection event</button>
-                </div>
-              </div>
-            </ng-container>
-
-            <ng-container *ngIf="(qb.step || 1)===3">
-              <div class="collection-defaults-card quick-defaults-card">
-                <div class="quick-event-head"><b>Collection event & generate</b><small>Same specimen + collection type + same date/time shares one sample ID. Different time creates a different sample ID.</small></div>
-                <div class="defaults-grid quick-defaults-grid">
-                  <label>Default collection date<input type="date" [formControl]="quickFieldControl(qb,'collectionDate','dateTime')"></label>
-                  <label>Default collection time<input type="time" [formControl]="quickFieldControl(qb,'collectionTime','dateTime')"></label>
-                  <label>Collection type<select [formControl]="quickFieldControl(qb,'collectionType','collectionType')"><option>Random</option><option>Fasting</option><option>Post-prandial</option><option>Timed</option><option>Other</option></select></label>
-                  <label *ngIf="qb.collectionType==='Other'">Manual type<input [formControl]="quickFieldControl(qb,'manualCollectionType')" placeholder="Example: 2 Hour PP"></label>
-                </div>
-                <div class="quick-event-editor">
-                  <div class="quick-event-row" *ngFor="let ev of (qb.collectionEventItems || []); trackBy: trackQuickBarcodeEventItem">
-                    <div class="quick-event-test"><b>{{ev.test_name}}</b><small>{{ev.group_name}}</small></div>
-                    <div class="quick-chip-line"><span>{{ev.specimen_name}}</span><span>{{ev.collection_type}}</span><span>{{ev.collect_timing}}</span></div>
-                    <label>Date<input type="date" [formControl]="quickEventControl(ev,'collection_date')"></label>
-                    <label>Time<input type="time" [formControl]="quickEventControl(ev,'collection_time')"></label>
-                  </div>
-                </div>
-                <div class="button-row quick-action-row">
-                  <button class="btn ghost" type="button" (click)="setQuickBarcodeStep(2)">Back</button>
-                  <button class="btn primary" type="button" (click)="confirmQuickBarcodeGenerate()" [disabled]="busy() || qb.loading || !!qb.validationMessage">Generate Barcode</button>
-                </div>
-              </div>
-            </ng-container>
-          </ng-container>
-
-          <ng-container *ngIf="qb.mode==='RESET'">
-            <div class="quick-pick-grid collection-pick-grid">
-              <button type="button" class="quick-pick-card collection-pick-card" *ngFor="let c of qb.state?.generated_collections || []" [class.active]="qb.selectedCollectionKey===c.key" (click)="qb.selectedCollectionKey=c.key">
-                <b>{{c.specimen_name}} · {{c.collection_type || 'Collection'}}</b><small>{{c.collection_datetime || ((c.collection_date || '') + ' ' + (c.collection_time || ''))}}</small><small>Sample: {{c.sample_id || '-'}} · {{quickCollectionTests(c)}}</small>
+            <div class="compare-earlier" *ngIf="!h.loading && (h.mode==='COMPARE' ? !!(h.previous || h.rows.length) : !!h.rows.length)">
+              <button type="button" class="compare-earlier-toggle" *ngIf="h.mode==='COMPARE'" (click)="toggleHistoryShowAll()">
+                {{h.showAll ? 'Hide earlier visits' : (h.historyLoaded ? ('Earlier visits · ' + h.rows.length) : 'Earlier visits')}}
               </button>
+              <ng-container *ngIf="h.mode!=='COMPARE' || h.showAll">
+                <table class="review-table result-history-table" *ngIf="historyRowsVisible(h).length">
+                  <thead><tr><th>Bill / date</th><th>Result</th><th>Unit</th><th>Flag</th></tr></thead>
+                  <tbody>
+                    <tr *ngFor="let row of historyRowsVisible(h)">
+                      <td><b>{{row.bill_no || '-'}}</b><small>{{dateOnly(row.bill_date || row.created_at)}}</small></td>
+                      <td>{{row.result_value || '-'}}</td>
+                      <td>{{row.unit || '-'}}</td>
+                      <td><span class="flag-pill flag-arrow" [title]="flagStatusTitle(row.flag_status, row.is_critical)">{{flagStatusIcon(row.flag_status, row.is_critical)}}</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div class="history-pagination" *ngIf="h.historyLoaded && h.rows.length">
+                  <span>{{historyPageRangeLabel(h)}} of {{h.rows.length}}</span>
+                  <div class="history-page-controls">
+                    <label>Rows
+                      <select [ngModel]="h.pageSize || 25" (ngModelChange)="setHistoryPageSize(+$event)">
+                        <option [ngValue]="25">25</option>
+                        <option [ngValue]="50">50</option>
+                        <option [ngValue]="100">100</option>
+                      </select>
+                    </label>
+                    <button type="button" class="btn ghost tiny" (click)="setHistoryPage((h.page||1)-1)" [disabled]="(h.page||1)<=1 || historyTotalPages(h)<=1">Prev</button>
+                    <b>Page {{h.page||1}} / {{historyTotalPages(h)}}</b>
+                    <button type="button" class="btn ghost tiny" (click)="setHistoryPage((h.page||1)+1)" [disabled]="(h.page||1)>=historyTotalPages(h)">Next</button>
+                  </div>
+                </div>
+              </ng-container>
             </div>
-            <div class="button-row quick-action-row"><button class="btn ghost" type="button" (click)="quickBarcodeState.set(null)">Cancel</button><button class="btn danger-soft" type="button" (click)="confirmQuickBarcodeReset(false)" [disabled]="busy()">Reset Selected Collection</button><button class="btn danger-soft" type="button" (click)="confirmQuickBarcodeReset(true)" [disabled]="busy()">Reset All Collections</button></div>
-          </ng-container>
+            <div *ngIf="!h.loading && !h.rows.length && h.mode!=='COMPARE'" class="empty">No previous result history found.</div>
+            <div *ngIf="!h.loading && h.mode==='COMPARE' && !h.previous && !h.rows.length" class="empty">No previous result history found.</div>
+          </div>
+          <footer class="output-modal-footer history-on-report-footer" *ngIf="!h.loading">
+            <section class="hor-card" *ngIf="h.onReport as or" [class.hor-card-on]="or.enabled">
+              <div class="hor-linked-chip" *ngIf="h.linkedChartGroup as lg">
+                <b>Linked chart: {{ lg.name }}</b>
+                <small>{{ lg.memberNames.join(' · ') }} · enable this Chart Link above in Report Typing to print the combined page (Masters alone does not print)</small>
+              </div>
+              <div class="hor-card-top">
+                <div class="hor-card-copy">
+                  <b>Include on PDF</b>
+                  <small *ngIf="!h.linkedChartGroup">Adds this test’s current value and prior visits (chart or table) after the main report. Safe count: max {{maxHistoryOnReportTests}} tests per PDF.</small>
+                  <small *ngIf="h.linkedChartGroup">Single-test history page for this analyte. For the combined linked chart, use Chart links on PDF above. Safe count: max {{maxHistoryOnReportTests}} tests per PDF.</small>
+                </div>
+                <button type="button" class="hor-switch" [class.on]="or.enabled" (click)="setHistoryOnReportEnabled(!or.enabled)" [attr.aria-pressed]="or.enabled" [attr.aria-label]="or.enabled ? 'Included on PDF' : 'Not on PDF'" [disabled]="!or.enabled && historyOnReportAtSafeLimit(h)">
+                  <i></i>
+                  <span>{{or.enabled ? 'On' : 'Off'}}</span>
+                </button>
+              </div>
+              <small class="hor-limit-warn" *ngIf="!or.enabled && historyOnReportAtSafeLimit(h)">Safe count reached ({{maxHistoryOnReportTests}} tests). Turn one off before enabling another.</small>
+
+              <div class="hor-card-body" *ngIf="or.enabled">
+                <div class="hor-field">
+                  <span class="hor-label">How it looks</span>
+                  <div class="hor-seg" role="group" aria-label="PDF history style">
+                    <button type="button" [class.active]="or.displayMode==='CHART'" (click)="setHistoryOnReportDisplayMode('CHART')">
+                      <b>Chart</b><small>Trend line</small>
+                    </button>
+                    <button type="button" [class.active]="or.displayMode==='TABLE'" (click)="setHistoryOnReportDisplayMode('TABLE')">
+                      <b>Table</b><small>Visit list</small>
+                    </button>
+                  </div>
+                  <em class="hor-soft" *ngIf="or.displayMode==='CHART' && !historyOnReportCanChart(h)">Non-numeric results print as a table automatically.</em>
+                </div>
+
+                <div class="hor-field">
+                  <span class="hor-label">How much history</span>
+                  <div class="hor-pills" role="group" aria-label="History range">
+                    <button type="button" [class.active]="or.mode==='CURRENT'" (click)="setHistoryOnReportPreset('CURRENT',0)">This visit</button>
+                    <button type="button" [class.active]="or.mode==='COUNT' && or.count===3" (click)="setHistoryOnReportPreset('COUNT',3)">Last 3</button>
+                    <button type="button" [class.active]="or.mode==='COUNT' && or.count===5" (click)="setHistoryOnReportPreset('COUNT',5)">Last 5</button>
+                    <button type="button" [class.active]="or.mode==='COUNT' && or.count===10" (click)="setHistoryOnReportPreset('COUNT',10)">Last 10</button>
+                    <button type="button" [class.active]="or.mode==='MONTHS' && or.months===3" (click)="setHistoryOnReportPreset('MONTHS',3)">3 months</button>
+                    <button type="button" [class.active]="or.mode==='MONTHS' && or.months===6" (click)="setHistoryOnReportPreset('MONTHS',6)">6 months</button>
+                    <button type="button" [class.active]="or.mode==='MONTHS' && or.months===12" (click)="setHistoryOnReportPreset('MONTHS',12)">12 months</button>
+                  </div>
+                </div>
+
+                <div class="hor-preview">
+                  <span class="hor-preview-ico" [class.chart]="or.displayMode==='CHART'" [class.table]="or.displayMode==='TABLE'" aria-hidden="true">
+                    <svg *ngIf="or.displayMode==='CHART'" viewBox="0 0 24 24"><path d="M4 19V5M4 19h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M7 14l3.2-3.5 2.6 2.2L17 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <svg *ngIf="or.displayMode==='TABLE'" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 10h16M4 14h16M10 5v14" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+                  </span>
+                  <div>
+                    <b>{{historyOnReportPreviewTitle(h)}}</b>
+                    <small>{{historyOnReportPreviewDetail(h)}}</small>
+                  </div>
+                </div>
+                <div class="inline-error" *ngIf="or.saveError">{{or.saveError}}</div>
+              </div>
+            </section>
+
+            <div class="hor-footer-row">
+              <div class="output-footer-summary">
+                <b>{{h.mode==='COMPARE' ? 'Compare view' : (h.rows.length + ' previous result' + (h.rows.length===1?'':'s'))}}</b>
+                <small>Current entry is never listed as history</small>
+              </div>
+              <div class="output-footer-actions">
+                <button class="btn ghost" type="button" (click)="closeHistoryModal()" [disabled]="h.onReport?.saving">Cancel</button>
+                <button class="btn primary" type="button" (click)="saveHistoryOnReportAndClose()" [disabled]="h.onReport?.saving">{{h.onReport?.saving ? 'Saving…' : 'Done'}}</button>
+              </div>
+            </div>
+          </footer>
         </div>
       </div>
+
+
+      <app-quick-barcode-modal
+        [busy]="busy()"
+        (completed)="onQuickBarcodeCompleted($event)"
+      ></app-quick-barcode-modal>
 
       <div class="modal-backdrop pdf-backdrop" *ngIf="pdfPreview() as p" (click)="pdfPreview.set(null)">
         <div class="pdf-modal" (click)="$event.stopPropagation()">
@@ -805,6 +424,51 @@ type QuickBarcodeModalState = { mode:'GENERATE'|'RESET'; row:any; state:any; sel
             <aside class="output-column preview-column"><div class="preview-card"><div class="preview-document-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"></path><path d="M14 3v5h5M10 12h5M10 16h5"></path></svg></div><h4>Preview summary</h4><div class="preview-summary-row"><span>Reports</span><b>{{approvedSelectedCount(a)}} selected</b></div><div class="preview-summary-row"><span>Output</span><b>{{a.mergeMode==='MERGE' ? 'Merged document' : 'Separate reports'}}</b></div><div class="preview-summary-row"><span>Background</span><b>{{a.withBackground ? 'Enabled' : 'Plain'}}</b></div><div class="preview-summary-row"><span>Single tests</span><b>{{singleTestPlacementLabel(a.singleTestPlacement)}}</b></div><div class="preview-summary-row" *ngIf="a.signatures.length"><span>Signatures</span><b>{{approvedSelectedSignatures(a).length}} included</b></div><div class="preview-summary-row" *ngIf="approvedSelectedSignatures(a).length"><span>Sign content</span><b>{{signatureContentSummary(a)}}</b></div></div></aside>
           </div>
           <footer class="output-modal-footer"><div class="output-footer-summary"><b>{{approvedSelectedCount(a)}} report{{approvedSelectedCount(a)===1 ? '' : 's'}} selected</b><small>{{a.mergeMode==='MERGE' ? 'Will be merged into one document' : 'Will be generated separately'}}</small></div><div class="output-footer-actions"><button class="btn ghost" type="button" (click)="approvedActionState.set(null)">Cancel</button><button class="btn primary output-primary-action" type="button" [class.whatsapp-solid]="a.action==='WHATSAPP'" (click)="confirmApprovedAction()" [disabled]="busy() || approvedSelectedCount(a)===0">{{approvedActionButton(a.action)}}</button></div></footer>
+        </div>
+      </div>
+
+      <div #emailComposeBackdrop class="modal-backdrop output-modal-backdrop" *ngIf="emailComposeState() as e" (click)="emailComposeState.set(null)" (keydown.escape)="emailComposeState.set(null)" (wheel)="$event.stopPropagation()" (touchmove)="$event.stopPropagation()">
+        <div class="history-modal approved-action-modal rich-output-modal reason-output-modal email-compose-modal" (click)="$event.stopPropagation()">
+          <header class="output-modal-header">
+            <div class="output-modal-heading">
+              <span class="output-modal-icon" aria-hidden="true">✉</span>
+              <div>
+                <h3>Send report email</h3>
+                <p>Edit the message, then send with the PDF attached</p>
+              </div>
+            </div>
+            <button class="output-modal-close" type="button" (click)="emailComposeState.set(null)" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+          </header>
+          <div class="output-modal-meta">
+            <div><span>Bill</span><b>{{e.billNo || '-'}}</b></div>
+            <div><span>Patient</span><b>{{e.patientName || '-'}}</b></div>
+            <div><span>From</span><b>{{e.fromAddress || 'Not configured'}}</b></div>
+            <div *ngIf="e.institutionName"><span>Clinic</span><b>{{e.institutionName}} · {{e.institutionEmail || e.consultantEmail || 'No email on file'}}</b></div>
+          </div>
+          <div class="output-modal-body">
+            <div class="notice warning" *ngIf="!e.configured">Gmail is not configured. Open Settings &amp; Backup, enter the Gmail address and App Password, then Save.</div>
+            <div class="compact-setting-block" *ngIf="e.recipients?.length">
+              <div class="setting-title"><b>Send this report to</b><small>{{e.askWho ? 'Consultant and clinic both have an email. Choose one, or type a different address below.' : 'This address is filled from Consultants. You can still edit To.'}}</small></div>
+              <div class="choice-card-grid compact-choice-grid">
+                <label *ngFor="let r of e.recipients" [class.active]="e.chosenRecipient===r.key">
+                  <input type="radio" name="emailRecipient" [value]="r.key" [formControl]="fieldControl(e,'chosenRecipient')" (change)="onEmailRecipientChoice(e, r)">
+                  <span><b>{{r.label}}</b><small>{{r.email}}</small></span>
+                </label>
+              </div>
+            </div>
+            <div class="notice warning" *ngIf="e.recipientDefault==='consultant_institution' && !e.recipients?.length">No consultant email on this bill. Add it under Consultants, or type the address in To.</div>
+            <label class="reason-field">To *<input type="email" [formControl]="fieldControl(e,'to')" placeholder="name@email.com" autocomplete="off"></label>
+            <label class="reason-field">Subject *<input [formControl]="fieldControl(e,'subject')" placeholder="Lab report"></label>
+            <label class="reason-field">Message<textarea rows="8" [formControl]="fieldControl(e,'body')" placeholder="Message sent with the PDF"></textarea></label>
+            <div class="notice danger" *ngIf="e.error">{{e.error}}</div>
+          </div>
+          <footer class="output-modal-footer">
+            <div class="output-footer-summary"><b>PDF attached</b><small>Generated with the output settings you just chose</small></div>
+            <div class="output-footer-actions">
+              <button class="btn ghost" type="button" (click)="emailComposeState.set(null)">Cancel</button>
+              <button class="btn primary" type="button" (click)="confirmEmailCompose()" [disabled]="busy() || !e.configured">Send email</button>
+            </div>
+          </footer>
         </div>
       </div>
 
@@ -930,234 +594,23 @@ type QuickBarcodeModalState = { mode:'GENERATE'|'RESET'; row:any; state:any; sel
       </div>
     </section>
   `,
-  styles: [`
-    :host{display:block;height:100%;}
-    :host ::ng-deep .lims-action-mat-menu .mat-mdc-menu-content{padding:6px!important;background:var(--panel)!important;border:1px solid var(--border);border-radius:14px;box-shadow:0 22px 60px rgba(2,6,23,.62);min-width:230px;}
-    :host ::ng-deep .lims-action-mat-menu .mat-mdc-menu-item{min-height:38px;color:var(--text)!important;font-weight:850;}
-    :host ::ng-deep .lims-action-mat-menu .mat-mdc-menu-item span:first-child{width:24px;display:inline-block;text-align:center;color:var(--accent);margin-right:8px;}
-    :host ::ng-deep .lims-action-mat-menu .mat-mdc-menu-item.danger-menu-item{color:#ef4444!important;}
-    :host ::ng-deep .lims-action-mat-menu .mat-mdc-menu-item.danger-menu-item span:first-child{color:#ef4444!important;}
-    :host ::ng-deep .cdk-overlay-pane{z-index:10000000!important;}
-
-    .reporting-page{height:100%;display:flex;flex-direction:column;gap:14px;padding:0 4px 18px;color:var(--text)}
-    .report-fixed-head{position:sticky;top:0;z-index:30;background:linear-gradient(180deg,var(--bg),color-mix(in srgb,var(--bg) 84%,transparent));padding:0 0 10px;backdrop-filter:blur(12px)}
-    .report-tabs{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:0;border:1px solid var(--border);border-radius:18px;background:var(--panel);padding:8px}
-    .report-tabs button{height:42px;border:0;border-radius:13px;background:transparent;color:var(--muted);font-weight:850;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px}
-    .report-tabs button b{min-width:22px;height:22px;border-radius:999px;display:inline-grid;place-items:center;background:var(--row);font-size:11px;color:var(--text)}
-    .report-tabs button.active{background:var(--accent-gradient);color:#fff;box-shadow:var(--glow)}
-    .report-tabs button.active b{background:rgba(255,255,255,.22);color:#fff}
-    .report-content{min-height:0;overflow:auto;padding:2px 0 22px}
-    .master-card{border:1px solid var(--border);border-radius:22px;background:var(--panel);box-shadow:var(--shadow);padding:16px}
-    .list-card{margin-top:0;overflow:visible}
-    .filter-row{display:flex;flex-direction:column;gap:10px;margin-bottom:12px;overflow:visible;position:relative;z-index:40}
-    .queue-search-bar{display:flex;align-items:stretch;gap:8px;width:100%;max-width:640px;position:relative;z-index:50}
-    .queue-search-field{width:148px;min-width:132px;height:36px;border:1px solid var(--border);border-radius:12px;background:var(--input);color:var(--text);padding:0 10px;font-weight:850;flex:0 0 auto}
-    .queue-search-box{position:relative;flex:1 1 auto;min-width:0;z-index:60}
-    .queue-search-input-shell{position:relative;display:flex;align-items:center}
-    .queue-search-input{height:36px;border:1px solid var(--border);border-radius:12px;background-color:var(--input);color:var(--text);padding:0 36px 0 12px;font-weight:850;outline:none;width:100%}
-    .queue-search-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-    .queue-search-clear{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:26px;height:26px;border:0;border-radius:999px;background:color-mix(in srgb,var(--muted) 18%,transparent);color:var(--text);font-size:16px;font-weight:900;line-height:1;cursor:pointer}
-    .queue-search-popover{position:absolute;top:calc(100% + 8px);left:0;right:0;z-index:3000;padding:8px;border:1px solid color-mix(in srgb,var(--accent) 55%,var(--border));border-radius:16px;background:var(--panel);box-shadow:0 28px 80px rgba(0,0,0,.55),0 0 0 1px color-mix(in srgb,var(--accent) 18%,transparent);max-height:min(340px,52vh);overflow:auto}
-    .queue-search-popover-head{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:2px 4px 8px;color:var(--muted);font-size:11px;font-weight:800}
-    .queue-search-popover-head b{color:var(--text)}
-    .queue-search-results{display:grid;gap:4px}
-    .queue-search-result-row{width:100%;display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;border:1px solid transparent;border-radius:12px;background:var(--row, var(--input));color:var(--text);padding:10px 12px;cursor:pointer}
-    .queue-search-result-row:hover,.queue-search-result-row.active{border-color:color-mix(in srgb,var(--accent) 45%,var(--border));background:var(--accent-soft)}
-    .queue-search-result-row b{font-size:13px;font-weight:900}
-    .queue-search-result-row small{font-size:11px;font-weight:700;color:var(--muted)}
-    .queue-search-empty{padding:14px 10px;text-align:center;display:grid;gap:4px}
-    .queue-search-empty b{font-size:13px;color:var(--text)}
-    .queue-search-empty span{font-size:11px;color:var(--muted);font-weight:700}
-    .filter-row > input{height:36px;border:1px solid var(--border);border-radius:12px;background-color:var(--input);color:var(--text);padding:0 12px;font-weight:850;outline:none;width:100%;max-width:520px}
-    input,select{height:36px;width:100%;border:1px solid var(--border);border-radius:12px;background-color:var(--input);color:var(--text);padding:0 10px;font-size:13px;outline:none;color-scheme:dark}
-    input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-    input[type="date"]{appearance:none;-webkit-appearance:none;color:#f8fafc!important;background-color:color-mix(in srgb,var(--input) 92%,var(--panel))!important;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%23f8fafc' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='18' rx='2' ry='2'/%3E%3Cline x1='16' y1='2' x2='16' y2='6'/%3E%3Cline x1='8' y1='2' x2='8' y2='6'/%3E%3Cline x1='3' y1='10' x2='21' y2='10'/%3E%3C/svg%3E")!important;background-repeat:no-repeat!important;background-position:right 14px center!important;background-size:18px 18px!important;font-weight:850;letter-spacing:.01em;color-scheme:dark;padding-right:46px!important}
-    input[type="date"]::-webkit-datetime-edit,input[type="date"]::-webkit-datetime-edit-fields-wrapper,input[type="date"]::-webkit-datetime-edit-text,input[type="date"]::-webkit-datetime-edit-month-field,input[type="date"]::-webkit-datetime-edit-day-field,input[type="date"]::-webkit-datetime-edit-year-field{color:#f8fafc!important}
-    input[type="date"]::-webkit-calendar-picker-indicator{opacity:0!important;cursor:pointer;width:42px;height:100%;margin-right:-8px}
-    :host-context(.light) input,:host-context(.light-mode) input,:host-context(body.light) input{color-scheme:light}
-    :host-context(.light) input[type="date"],:host-context(.light-mode) input[type="date"],:host-context(body.light) input[type="date"]{background-color:#fff!important;color:#0f172a!important;color-scheme:light;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%230f172a' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='18' rx='2' ry='2'/%3E%3Cline x1='16' y1='2' x2='16' y2='6'/%3E%3Cline x1='8' y1='2' x2='8' y2='6'/%3E%3Cline x1='3' y1='10' x2='21' y2='10'/%3E%3C/svg%3E")!important}
-    :host-context(.light) input[type="date"]::-webkit-datetime-edit,:host-context(.light) input[type="date"]::-webkit-datetime-edit-fields-wrapper,:host-context(.light) input[type="date"]::-webkit-datetime-edit-text,:host-context(.light) input[type="date"]::-webkit-datetime-edit-month-field,:host-context(.light) input[type="date"]::-webkit-datetime-edit-day-field,:host-context(.light) input[type="date"]::-webkit-datetime-edit-year-field,:host-context(.light-mode) input[type="date"]::-webkit-datetime-edit,:host-context(.light-mode) input[type="date"]::-webkit-datetime-edit-fields-wrapper,:host-context(.light-mode) input[type="date"]::-webkit-datetime-edit-text,:host-context(.light-mode) input[type="date"]::-webkit-datetime-edit-month-field,:host-context(.light-mode) input[type="date"]::-webkit-datetime-edit-day-field,:host-context(.light-mode) input[type="date"]::-webkit-datetime-edit-year-field,:host-context(body.light) input[type="date"]::-webkit-datetime-edit,:host-context(body.light) input[type="date"]::-webkit-datetime-edit-fields-wrapper,:host-context(body.light) input[type="date"]::-webkit-datetime-edit-text,:host-context(body.light) input[type="date"]::-webkit-datetime-edit-month-field,:host-context(body.light) input[type="date"]::-webkit-datetime-edit-day-field,:host-context(body.light) input[type="date"]::-webkit-datetime-edit-year-field{color:#0f172a!important}
-    ${DATE_RANGE_FILTER_STYLES}
-    .master-table{width:100%;border-collapse:separate;border-spacing:0 8px}
-    .master-table th{text-align:left;color:var(--muted);font-size:11px;text-transform:uppercase;padding:0 10px}
-    .master-table td{background:var(--row);border-top:1px solid var(--border);border-bottom:1px solid var(--border);padding:10px;font-size:13px;vertical-align:middle}
-    .master-table td:first-child{border-left:1px solid var(--border);border-radius:14px 0 0 14px}
-    .master-table td:last-child{border-right:1px solid var(--border);border-radius:0 14px 14px 0}
-    .master-table small{display:block;color:var(--muted);font-size:11px;margin-top:3px}.progress-cell{display:grid;gap:3px;align-items:center}.progress-cell small{margin-top:0;white-space:nowrap}
-    .count-pill{display:inline-flex;align-items:center;justify-content:center;border-radius:999px;padding:5px 9px;background:var(--accent-soft);color:var(--accent);font-weight:900;font-size:12px}
-    .queue-pager{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:10px;padding:10px 4px 2px;color:var(--muted);font-size:12px;font-weight:800}
-    .queue-pager .pager{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-    .queue-pager .pager label{display:inline-flex;align-items:center;gap:6px}
-    .queue-pager .pager select{width:78px;height:32px;padding:0 8px;font-weight:850}
-    .queue-pager .pager button{width:32px;height:32px;border:1px solid var(--border);border-radius:10px;background:var(--input);color:var(--text);font-weight:950;cursor:pointer}
-    .queue-pager .pager button:disabled{opacity:.45;cursor:not-allowed}
-    .queue-pager .pager b{min-width:64px;text-align:center;color:var(--text)}
-
-    .queue-fetch-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--border));border-radius:14px;background:color-mix(in srgb,var(--accent-soft) 70%,var(--panel))}
-    .queue-fetch-banner b{font-size:13px;font-weight:900;color:var(--text)}
-    .queue-fetch-banner small{color:var(--muted);font-size:11px;font-weight:750}
-    .queue-fetch-spinner{width:16px;height:16px;border-radius:50%;border:2px solid color-mix(in srgb,var(--accent) 25%,transparent);border-top-color:var(--accent);animation:queueSpin .7s linear infinite;flex:0 0 auto}
-    @keyframes queueSpin{to{transform:rotate(360deg)}}
-    .report-queue-scroll.is-loading{opacity:.55;pointer-events:none;transition:opacity .15s ease}
-    .report-queue-scroll{width:100%;overflow:visible;padding-bottom:0}
-    .report-queue-table{width:100%;border-spacing:0 8px;table-layout:fixed}
-    .report-queue-table .rq-select-col{width:42px}.report-queue-table .rq-bill-col{width:29%}.report-queue-table .rq-patient-col{width:31%}.report-queue-table .rq-date-col{width:20%}.report-queue-table .rq-action-col{width:86px}.report-queue-table .rq-expand-col{width:42px}
-    .report-queue-table th{padding:0 8px}.report-queue-table th.select-col{padding:0;text-align:center!important}
-    .report-queue-row td{height:58px;padding:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .report-queue-row td.pending-select-cell{padding:0;text-align:center;vertical-align:middle;overflow:visible}
-    .queue-group-line{display:block;margin-top:3px;margin-left:38px;font-size:11px;font-weight:900;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
-    .bill-status-cell{min-width:0}.bill-status-line{display:flex;align-items:center;gap:7px;min-width:0;white-space:nowrap}.queue-status-icon{width:30px;height:30px;flex:0 0 30px;display:inline-grid;place-items:center;border-radius:999px;border:1px solid currentColor;font-weight:950;line-height:1;font-size:12px}.bill-status-line.pending{color:#fb6a55}.bill-status-line.complete{color:#57c774}.queue-status-count{font-weight:950;font-size:16px;letter-spacing:.01em;white-space:nowrap}.bill-no-inline{font-size:12px;color:var(--muted);font-weight:900;margin-left:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-    .patient-summary-cell b{display:block;font-size:13px;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.patient-summary-cell small{font-size:11px;line-height:1.18;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.date-stack-cell{font-size:10px;color:var(--muted);line-height:1.28}.date-stack-cell div{display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.date-stack-cell b{font-size:9px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);min-width:50px}.date-stack-cell span{color:var(--text);font-weight:800;overflow:hidden;text-overflow:ellipsis}.action-cell{overflow:visible!important;text-overflow:clip!important}.compact-actions{display:flex;gap:6px;align-items:center;justify-content:flex-start;flex-wrap:nowrap;white-space:nowrap;min-width:0}.icon-action{width:30px;height:30px;min-width:30px;border:1px solid var(--border);border-radius:10px;background:var(--input);color:var(--text);display:inline-grid;place-items:center;font-size:12px;font-weight:950;cursor:pointer;padding:0}.icon-action.primary{background:var(--accent-gradient);color:#fff;border:0}.icon-action.secondary{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 35%,var(--border));color:var(--accent)}.icon-action.danger{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.35);color:#ef4444}.icon-action:disabled{opacity:.55;cursor:not-allowed}.approved-more-actions{position:relative;display:inline-flex;overflow:visible;z-index:20}.approved-more-actions summary{list-style:none}.approved-more-actions summary::-webkit-details-marker{display:none}.approved-more-actions:focus-within{z-index:1000002}.icon-action.more-dot{font-size:20px;line-height:1}.compact-actions .mat-mdc-menu-trigger{flex:0 0 30px}.quick-barcode-more{position:relative;z-index:2}.approved-action-menu{display:none;position:absolute;right:0;top:calc(100% + 8px);width:220px;border:1px solid var(--border);border-radius:14px;background:var(--panel);box-shadow:0 18px 45px rgba(2,6,23,.52);padding:6px;z-index:1000003}.approved-more-actions:focus-within .approved-action-menu,.approved-more-actions[open] .approved-action-menu{display:block}.approved-action-menu button{width:100%;min-height:34px;border:0;border-radius:10px;background:transparent;color:var(--text);display:flex;align-items:center;gap:9px;padding:0 10px;font-weight:850;cursor:pointer;text-align:left}.approved-action-menu button:hover{background:var(--input)}.approved-action-menu button span{width:24px;text-align:center;color:var(--accent);font-size:12px}.approved-action-menu button.danger{color:#ef4444}.approved-action-menu button.danger span{color:#ef4444}.approved-action-menu button:disabled{opacity:.55;cursor:not-allowed}.report-menu-backdrop{position:fixed;inset:0;z-index:1000000;background:transparent}.fixed-approved-menu{display:block!important;position:fixed!important;right:auto!important;width:250px;z-index:1000001;max-height:min(380px,calc(100vh - 24px));overflow:auto;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--accent) 55%,var(--border)) transparent}.fixed-approved-menu::-webkit-scrollbar{width:5px}.fixed-approved-menu::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--accent) 55%,var(--border));border-radius:999px}.action-cell{overflow:visible!important}.queue-table,.report-card,.queue-row{overflow:visible!important}.expand-cell{text-align:right;overflow:visible!important}.expand-head{width:44px}.queue-expand-btn{width:32px;height:32px;border:1px solid var(--border);background:var(--input);color:var(--text);font-size:18px;font-weight:950;border-radius:999px;cursor:pointer;display:inline-grid;place-items:center}.queue-expand-btn:hover{background:var(--row);border-color:color-mix(in srgb,var(--accent) 35%,var(--border))}
-    .status-pill{display:inline-flex;align-items:center;justify-content:center;border-radius:999px;padding:5px 9px;background:var(--accent-soft);color:var(--accent);font-weight:900;font-size:12px}
-    .status-pill.typed{background:rgba(245,158,11,.16);color:#f59e0b}
-    .status-pill.approved{background:rgba(34,197,94,.16);color:#16a34a}
-    .flag-pill{display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--panel);border-radius:999px;padding:3px 8px;font-size:11px;font-weight:850}
-    .flag-arrow{min-width:22px;width:22px;height:30px;padding:0;border:0;background:transparent;border-radius:0;font-size:18px;line-height:1;font-weight:950;letter-spacing:-1px;box-shadow:none}
-    .flag-pill.low{color:#f59e0b}.flag-pill.high{color:#fb7185}.flag-pill.critical{color:#ef4444}.flag-pill.flag-arrow.low,.flag-pill.flag-arrow.high,.flag-pill.flag-arrow.critical{border:0;background:transparent}
-    .btn{height:36px;border:1px solid var(--border);border-radius:12px;padding:0 14px;font-size:12px;font-weight:900;cursor:pointer;background:var(--input);color:var(--text)}.btn.primary{background:var(--accent-gradient);color:#fff;border:0}.btn.secondary{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 35%,var(--border));color:var(--accent)}.btn.ghost{background:transparent}.btn.small{height:30px;padding:0 10px;font-size:12px}.btn.tiny{height:26px;padding:0 8px;font-size:11px}.dept-order-field{display:inline-flex;align-items:center;gap:6px;margin-right:4px;font-size:11px;font-weight:800;color:var(--muted)}.dept-order-field input{width:72px;height:26px;border:1px solid var(--border);border-radius:8px;padding:0 8px;background:var(--input);color:var(--text);font-weight:800}.btn:disabled,.mini:disabled{opacity:.55;cursor:not-allowed}.empty{color:var(--muted);text-align:center;padding:22px}.workspace-wrap{padding-top:0}.workspace-card{max-width:1220px;margin:0 auto}.section-title,.form-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}.section-title h3{margin:0;font-size:18px}.section-title p{margin:4px 0 0;color:var(--muted);font-size:12px}.flow-status,.notice{border:1px solid var(--border);border-radius:15px;background:var(--row);padding:10px 12px;margin-bottom:12px}.flow-status b{font-size:13px}.flow-status span{display:block;color:var(--muted);font-size:12px;margin-top:3px}.notice.warning{border-color:rgba(245,158,11,.35);background:rgba(245,158,11,.12)}.notice.danger{border-color:rgba(239,68,68,.35);background:rgba(239,68,68,.12)}.notice-inline{align-self:center;color:#f59e0b;font-size:12px;font-weight:800}.tool-row{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;color:var(--muted);font-size:13px}.plain-check{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:850;color:var(--text)}.plain-check input{width:auto}.meta-row{display:grid;grid-template-columns:180px 1fr;gap:10px;margin-bottom:12px}.meta-row label,.result-row label,.outsource-panel label{font-size:11px;color:var(--muted);display:grid;gap:5px}.department-card{border:1px solid var(--border);border-radius:17px;background:color-mix(in srgb,var(--panel) 86%,var(--row));padding:12px;margin-bottom:12px;overflow:visible;isolation:isolate}.department-block{border:1px solid color-mix(in srgb,var(--border) 88%,var(--accent));border-radius:20px;background:color-mix(in srgb,var(--row) 55%,transparent);padding:12px;margin-bottom:14px}.department-block.flat-block{border:0;background:transparent;padding:0;margin:0;border-radius:0}.department-block-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;padding:2px 2px 8px;border-bottom:1px solid var(--border)}.department-block-title h3{margin:0;font-size:15px;font-weight:950}.department-block-title p{margin:2px 0 0;color:var(--muted);font-size:11px;font-weight:800}.department-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.profile-card{background:color-mix(in srgb,var(--panel) 92%,var(--accent));}.profile-head{cursor:grab;border-bottom:1px solid var(--border);padding-bottom:8px}.profile-title{display:flex;align-items:center;gap:8px}.profile-actions{display:flex;gap:6px}.profile-drag{font-size:18px;color:var(--accent)}.department-head h4{margin:0;font-size:14px}.department-head p{margin:2px 0 0;color:var(--muted);font-size:11px}.result-row{display:grid;grid-template-columns:28px 52px minmax(190px,1.05fr) minmax(250px,1.15fr) minmax(78px,.4fr) minmax(125px,.6fr) minmax(125px,.6fr);gap:8px;align-items:end;border-top:1px solid var(--border);padding:8px 0;position:relative;z-index:1}.result-row.result-picker-open{z-index:1000}.compact-group-check,.compact-test-check{display:inline-grid!important;place-items:center!important;width:24px;height:24px;min-width:24px;border-radius:8px;background:var(--input);border:1px solid var(--border);position:relative;cursor:pointer}.compact-group-check input,.compact-test-check input{position:absolute;opacity:0;inset:0;cursor:pointer}.compact-group-check span,.compact-test-check span{width:14px;height:14px;border-radius:5px;border:1px solid color-mix(in srgb,var(--muted) 70%,transparent);display:block}.compact-group-check input:checked + span,.compact-test-check input:checked + span{background:var(--accent-gradient);border-color:transparent;box-shadow:var(--glow)}.compact-group-check input:checked + span:after,.compact-test-check input:checked + span:after{content:'✓';display:block;text-align:center;line-height:14px;color:#fff;font-size:11px;font-weight:900}.compact-report-head .profile-title{align-items:center}.compact-report-head .profile-actions{align-items:center}.compact-result-row.off{opacity:.48}.compact-result-row.off .result-editor,.compact-result-row.off .small-field{pointer-events:none}.result-row.off{opacity:.6}.result-row.highlight{background:rgba(99,102,241,.07);margin-left:-8px;margin-right:-8px;padding-left:8px;padding-right:8px;border-radius:12px}.order-actions{display:flex;align-items:center;gap:4px}.drag{color:var(--muted);letter-spacing:-2px}.mini,.icon-mini{width:26px;height:26px;border:1px solid var(--border);border-radius:9px;background:var(--panel);color:var(--text);cursor:pointer;display:inline-grid;place-items:center;font-size:13px;font-weight:900}.icon-mini.calc{color:var(--accent);border-color:rgba(99,102,241,.38);background:rgba(99,102,241,.12)}.result-name b{font-size:13px}.result-name small,.review-table small{display:block;color:var(--muted);font-size:11px;margin-top:3px}.badges{display:flex;gap:4px;flex-wrap:wrap;margin-top:5px}.badges span{border:1px solid var(--border);background:var(--panel);border-radius:999px;padding:2px 6px;font-size:10px;color:var(--muted)}.result-editor{display:grid;grid-template-columns:30px minmax(150px,1fr) 24px 30px;gap:6px;align-items:end}.rt-result-label{position:relative;min-width:0;display:grid;gap:5px}.rt-label-text{font-size:11px;color:var(--muted)}.rt-control{position:relative;min-width:0}.rt-field{width:100%;height:38px;border:1px solid color-mix(in srgb,var(--border) 86%,var(--accent));border-radius:15px;background:color-mix(in srgb,var(--input) 94%,var(--panel));color:var(--text);padding:0 13px;font-size:14px;font-weight:850;outline:none;box-shadow:inset 0 1px 0 rgba(255,255,255,.04);transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}.rt-field:focus,.rt-control.open .rt-field,.rt-control.open .rt-select-trigger{border-color:color-mix(in srgb,var(--accent) 70%,var(--border));box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent)}.rt-field:disabled,.rt-control.disabled .rt-field,.rt-control.disabled .rt-select-trigger{opacity:.64;cursor:not-allowed}.rt-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;cursor:pointer}.rt-select-trigger span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rt-select-trigger .placeholder{color:var(--muted);font-weight:750}.rt-select-trigger b{font-size:18px;line-height:1;color:var(--muted);font-weight:900}.rt-options-panel{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:20;max-height:210px;overflow:auto;border:1px solid color-mix(in srgb,var(--border) 82%,var(--accent));border-radius:15px;background:#111827;color:#f8fafc;box-shadow:0 18px 42px rgba(0,0,0,.48);padding:6px;opacity:1;isolation:isolate;contain:paint}.rt-option{width:100%;border:0;background:transparent;color:var(--text);text-align:left;border-radius:11px;min-height:34px;padding:7px 10px;font-size:13px;font-weight:850;cursor:pointer}.rt-option:hover,.rt-option.selected{background:color-mix(in srgb,var(--accent) 16%,var(--input));color:var(--text)}.rt-option.muted{color:var(--muted);font-weight:750}.rt-option-empty{padding:10px;color:var(--muted);font-size:12px;font-weight:800;text-align:center}.calc-slot{width:30px;height:30px;display:grid;place-items:end center;align-self:end}.result-input-label{min-width:0}.left-calc{align-self:end}.outsource-panel{grid-column:3/-1;display:grid;grid-template-columns:130px 130px 130px 1fr auto;gap:8px;align-items:end;border:1px dashed var(--border);border-radius:14px;padding:9px;background:var(--row)}.outsource-panel .panel-title{align-self:center;font-size:12px;font-weight:900;color:var(--accent)}.outsource-panel .wide{min-width:180px}.summary-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}.summary-grid div{border:1px solid var(--border);border-radius:16px;background:var(--row);padding:12px}.summary-grid span{display:block;color:var(--muted);font-size:11px;text-transform:uppercase}.summary-grid b{display:block;margin-top:4px;font-size:18px}.review-table{width:100%;border-collapse:collapse}.review-table td{border-top:1px solid var(--border);padding:9px;font-size:13px}.button-row,.export-row{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px}.modal-backdrop{position:fixed;inset:0;background:rgba(15,23,42,.58);display:grid;place-items:center;z-index:2147483000}.history-modal{width:min(720px,92vw);max-height:82vh;overflow:auto;border:1px solid var(--border);background:var(--panel);border-radius:20px;padding:16px;box-shadow:var(--shadow)}.approved-action-modal{width:min(860px,94vw)}.report-select-list{display:grid;gap:8px;margin:10px 0}.report-select-row{display:grid;grid-template-columns:26px 1fr auto;gap:10px;align-items:center;border:1px solid var(--border);background:var(--row);border-radius:14px;padding:10px}.report-select-row b{display:block}.report-select-row small{display:block;color:var(--muted);font-size:11px;margin-top:2px}.report-select-row em{font-style:normal;color:var(--accent);font-size:12px;font-weight:900}.report-options-row{grid-template-columns:1fr 1fr}
-
-    .rt-native-option-select{display:block;width:100%;max-width:100%;min-width:0;appearance:auto;cursor:pointer;text-overflow:ellipsis;white-space:nowrap}.rt-native-option-select option{background:var(--panel);color:var(--text);font-weight:750}
-    .rt-chevron{position:absolute;right:10px;top:50%;transform:translateY(-54%);color:var(--muted);font-size:18px;font-weight:900;pointer-events:none}.rt-picker .rt-field{padding-right:30px!important}
-    .output-modal-backdrop{position:fixed!important;inset:0!important;left:0!important;top:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;z-index:2147483600!important;background:rgba(15,23,42,.74);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);overscroll-behavior:contain;padding:28px;box-sizing:border-box}.lims-shell.app:not(.side-collapsed) .output-modal-backdrop,.lims-shell.app.side-collapsed .output-modal-backdrop{left:0!important;right:0!important;width:100vw!important}.confirm-backdrop{z-index:2147483647;background:rgba(2,6,23,.68);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
-    .confirm-card{width:min(520px,92vw);border:1px solid color-mix(in srgb,#ef4444 30%,var(--border));background:var(--panel);color:var(--text);border-radius:24px;padding:18px;box-shadow:0 30px 100px rgba(0,0,0,.45);animation:confirmPop .14s ease-out}
-    .confirm-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}.confirm-icon{width:44px;height:44px;border-radius:16px;display:grid;place-items:center;font-weight:950;font-size:22px}.confirm-icon.danger{background:rgba(239,68,68,.14);color:#ef4444;border:1px solid rgba(239,68,68,.30)}.confirm-x{width:34px;height:34px;border-radius:12px}
-    .confirm-card h3{margin:0 0 8px;font-size:20px;letter-spacing:-.02em}.confirm-card p{margin:0;color:var(--muted);font-size:14px;line-height:1.45}.confirm-details{margin-top:14px;border:1px solid var(--border);background:var(--row);border-radius:16px;padding:12px;color:var(--text);font-size:13px;line-height:1.45}.confirm-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}.btn.danger-solid{background:linear-gradient(135deg,#ef4444,#dc2626);color:#fff;border:0;box-shadow:0 14px 28px rgba(239,68,68,.20)}
-    .whatsapp-prompt-card{border-color:color-mix(in srgb,#25D366 34%,var(--border))!important}.confirm-icon.whatsapp{background:rgba(37,211,102,.14);color:#25D366;border:1px solid rgba(37,211,102,.34)}.confirm-icon.whatsapp svg{width:24px;height:24px;fill:currentColor}.whatsapp-prompt-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:14px}.whatsapp-prompt-meta div{border:1px solid var(--border);border-radius:14px;background:var(--row);padding:10px 12px;min-width:0}.whatsapp-prompt-meta span,.whatsapp-prompt-meta b{display:block}.whatsapp-prompt-meta span{color:var(--muted);font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:.04em}.whatsapp-prompt-meta b{margin-top:4px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.whatsapp-output-modal .output-modal-header{background:linear-gradient(135deg,color-mix(in srgb,var(--panel) 88%,#25D366),var(--panel))}.whatsapp-output-icon{background:rgba(37,211,102,.16)!important;color:#25D366!important}.whatsapp-output-icon svg{width:22px;height:22px;fill:currentColor}.whatsapp-output-body{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(260px,.75fr);gap:16px;padding:18px 20px;min-height:0;overflow:auto;flex:1}.whatsapp-main-column{min-width:0}.whatsapp-preview-icon{background:rgba(37,211,102,.14)!important;color:#25D366!important}.whatsapp-preview-icon svg{width:28px;height:28px;fill:currentColor}.whatsapp-output-body .whatsapp-phone-field{margin-top:4px}.whatsapp-output-body .whatsapp-phone-input{min-height:48px}.whatsapp-output-body .whatsapp-phone-input input{height:48px;font-size:16px}@media(max-width:900px){.whatsapp-output-body{grid-template-columns:1fr}}
-.whatsapp-phone-field{display:grid;gap:7px;margin-top:14px}.whatsapp-phone-field>span{font-size:11px;font-weight:900;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}.whatsapp-phone-input{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:0;border:1px solid var(--border);border-radius:14px;background:var(--input);overflow:hidden;transition:border-color .15s ease,box-shadow .15s ease}.whatsapp-phone-input:focus-within{border-color:color-mix(in srgb,#25D366 55%,var(--border));box-shadow:0 0 0 4px rgba(37,211,102,.14)}.whatsapp-phone-input em{font-style:normal;font-weight:950;padding:0 12px;color:#25D366;border-right:1px solid var(--border);background:color-mix(in srgb,#25D366 10%,transparent);height:100%;display:grid;place-items:center;font-size:13px}.whatsapp-phone-input input{border:0;outline:0;background:transparent;color:var(--text);height:44px;padding:0 12px;font-size:15px;font-weight:850;letter-spacing:.02em;width:100%;min-width:0}.whatsapp-phone-field small{color:var(--muted);font-size:11px;font-weight:750;line-height:1.35}.whatsapp-prompt-error{margin-top:10px;border:1px solid rgba(239,68,68,.35);background:rgba(239,68,68,.1);color:#ef4444;border-radius:12px;padding:9px 11px;font-size:12px;font-weight:850}.btn.whatsapp-solid{background:linear-gradient(135deg,#25D366,#128C7E);color:#fff;border:0;box-shadow:0 14px 28px rgba(37,211,102,.22)}.btn.whatsapp-solid:disabled{opacity:.55;box-shadow:none}
-    .whatsapp-handoff-modal{width:min(560px,94vw);max-height:86vh;display:flex;flex-direction:column;padding:0;overflow:hidden}
-    .whatsapp-handoff-progress-bar{height:4px;background:color-mix(in srgb,#25D366 18%,var(--border));flex:0 0 auto}.whatsapp-handoff-progress-bar>span{display:block;height:100%;width:0;background:linear-gradient(90deg,#25D366,#128C7E);transition:width .25s ease}
-    .whatsapp-handoff-body{display:grid!important;grid-template-columns:1fr!important;gap:14px;padding:18px 20px;overflow:auto}
-    .whatsapp-handoff-steps{list-style:none;margin:0;padding:0;display:grid;gap:8px}
-    .whatsapp-handoff-steps li{display:grid;grid-template-columns:28px 1fr;gap:10px;align-items:start;border:1px solid var(--border);border-radius:14px;background:var(--row);padding:10px 12px}
-    .whatsapp-handoff-steps li b{width:28px;height:28px;border-radius:999px;display:grid;place-items:center;font-size:12px;background:var(--input);color:var(--muted)}
-    .whatsapp-handoff-steps li.running b{background:rgba(37,211,102,.16);color:#25D366}.whatsapp-handoff-steps li.done b{background:rgba(37,211,102,.22);color:#128C7E}.whatsapp-handoff-steps li.error b{background:rgba(239,68,68,.16);color:#ef4444}.whatsapp-handoff-steps li.skipped b{opacity:.7}
-    .whatsapp-handoff-steps li strong{display:block;font-size:13px}.whatsapp-handoff-steps li small{display:block;margin-top:3px;color:var(--muted);font-size:11px;word-break:break-word}
-    .whatsapp-handoff-clipboard{display:flex;justify-content:space-between;gap:12px;align-items:center;border:1px solid var(--border);border-radius:14px;padding:10px 12px;background:var(--row)}.whatsapp-handoff-clipboard span{font-size:11px;font-weight:900;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}.whatsapp-handoff-clipboard b{font-size:12px;text-align:right;line-height:1.35}.whatsapp-handoff-clipboard.ok{border-color:rgba(37,211,102,.4);background:rgba(37,211,102,.1)}.whatsapp-handoff-clipboard.bad{border-color:rgba(239,68,68,.35);background:rgba(239,68,68,.1)}
-    .whatsapp-handoff-path{display:grid;gap:4px;border:1px dashed var(--border);border-radius:12px;padding:10px 12px}.whatsapp-handoff-path span{font-size:10px;font-weight:900;text-transform:uppercase;color:var(--muted)}.whatsapp-handoff-path code{font-size:11px;word-break:break-all;color:var(--text)}
-    :host-context(.light-mode) .whatsapp-prompt-meta div,:host-context(body.light-mode) .whatsapp-prompt-meta div,:host-context(body:not(.dark-theme)) .whatsapp-prompt-meta div{background:#f8fafc!important;border-color:#e2e8f0!important}
-    @keyframes confirmPop{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
-    :host-context(.light-mode) .confirm-card,:host-context(body.light-mode) .confirm-card,:host-context(body:not(.dark-theme)) .confirm-card{background:#ffffff!important;color:#0f172a!important;border-color:#fecaca!important;box-shadow:0 30px 80px rgba(15,23,42,.22)!important}.light-mode .confirm-details{}
-    :host-context(.light-mode) .confirm-details,:host-context(body.light-mode) .confirm-details,:host-context(body:not(.dark-theme)) .confirm-details{background:#f8fafc!important;border-color:#e2e8f0!important;color:#0f172a!important}
-
-    .head-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.btn.danger{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.35);color:#ef4444}.queue-actions{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}.pdf-backdrop{inset:0;padding:18px;align-items:stretch;justify-items:stretch}.pdf-modal{width:calc(100vw - 36px);height:calc(100vh - 36px);border:1px solid var(--border);background:var(--panel);border-radius:22px;padding:14px;box-shadow:0 28px 90px rgba(0,0,0,.38);display:flex;flex-direction:column;overflow:hidden}.pdf-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px;flex:0 0 auto}.pdf-head h3{margin:0;font-size:18px}.pdf-head p{margin:4px 0 0;color:var(--muted);font-size:12px}.pdf-close{width:34px;height:34px;border-radius:10px}.pdf-viewer-mask{position:relative;flex:1;min-height:0;overflow:hidden;border:1px solid var(--border);border-radius:16px;background:#f8fafc}.pdf-frame{position:absolute;left:0;top:-58px;width:100%;height:calc(100% + 58px);border:0;background:white}.reason-field{display:grid;gap:6px;color:var(--muted);font-size:12px;font-weight:800}.reason-field textarea{min-height:110px;border:1px solid var(--border);border-radius:12px;background:var(--input);color:var(--text);padding:10px;resize:vertical}.approved-note{color:var(--muted);font-size:12px;margin-top:8px}.delivery-line{border:1px solid var(--border);background:var(--row);border-radius:14px;padding:9px 12px;margin:-2px 0 12px;color:var(--muted);font-size:12px;font-weight:800}
-
-    :host-context(.light-mode) .reporting-page,
-    :host-context(body.light-mode) .reporting-page,
-    :host-context(body:not(.dark-theme)) .reporting-page{color:#0f172a;}
-    :host-context(.light-mode) .report-tabs,
-    :host-context(.light-mode) .master-card,
-    :host-context(.light-mode) .department-card,
-    :host-context(body.light-mode) .report-tabs,
-    :host-context(body.light-mode) .master-card,
-    :host-context(body.light-mode) .department-card,
-    :host-context(body:not(.dark-theme)) .report-tabs,
-    :host-context(body:not(.dark-theme)) .master-card,
-    :host-context(body:not(.dark-theme)) .department-card{background:#ffffff!important;border-color:#dbe3ef!important;box-shadow:0 10px 28px rgba(15,23,42,.07)!important;}
-    :host-context(.light-mode) .profile-card,
-    :host-context(body.light-mode) .profile-card,
-    :host-context(body:not(.dark-theme)) .profile-card{background:#f8fbff!important;border-color:#cbd5e1!important;}
-    :host-context(.light-mode) .result-row,
-    :host-context(body.light-mode) .result-row,
-    :host-context(body:not(.dark-theme)) .result-row{background:#f3f7ff!important;border-color:#dbe3ef!important;color:#0f172a!important;}
-    :host-context(.light-mode) .result-row.highlight,
-    :host-context(body.light-mode) .result-row.highlight,
-    :host-context(body:not(.dark-theme)) .result-row.highlight{background:#eaf2ff!important;}
-    :host-context(.light-mode) input,
-    :host-context(.light-mode) select,
-    :host-context(.light-mode) textarea,
-    :host-context(body.light-mode) input,
-    :host-context(body.light-mode) select,
-    :host-context(body.light-mode) textarea,
-    :host-context(body:not(.dark-theme)) input,
-    :host-context(body:not(.dark-theme)) select,
-    :host-context(body:not(.dark-theme)) textarea{background:#ffffff!important;color:#0f172a!important;border-color:#cbd5e1!important;color-scheme:light;}
-    :host-context(.light-mode) input::placeholder,
-    :host-context(body.light-mode) input::placeholder,
-    :host-context(body:not(.dark-theme)) input::placeholder{color:#64748b!important;}
-    :host-context(.light-mode) .master-table td,
-    :host-context(body.light-mode) .master-table td,
-    :host-context(body:not(.dark-theme)) .master-table td{background:#f8fbff!important;border-color:#dbe3ef!important;color:#0f172a!important;}
-    :host-context(.light-mode) .flow-status,
-    :host-context(.light-mode) .notice,
-    :host-context(body.light-mode) .flow-status,
-    :host-context(body.light-mode) .notice,
-    :host-context(body:not(.dark-theme)) .flow-status,
-    :host-context(body:not(.dark-theme)) .notice{background:#f8fafc!important;border-color:#dbe3ef!important;color:#0f172a!important;}
-    :host-context(.light-mode) .flag-arrow,
-    :host-context(body.light-mode) .flag-arrow,
-    :host-context(body:not(.dark-theme)) .flag-arrow{background:transparent!important;}
-    .queue-view-toggle{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}.queue-view-toggle button{border:1px solid var(--border);border-radius:999px;background:var(--input);color:var(--text);font-weight:900;padding:8px 12px;cursor:pointer}.queue-view-toggle button.active{background:var(--accent-gradient);color:#fff;border-color:transparent}.queue-view-toggle span{font-size:12px;color:var(--muted);font-weight:800}.log-type-filter{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}.log-type-filter button{border:1px solid var(--border);border-radius:999px;background:var(--input);color:var(--text);font-weight:900;padding:8px 12px;cursor:pointer}.log-type-filter button.active{background:var(--accent-gradient);color:#fff;border-color:transparent}.reject-options{display:grid;gap:10px;margin:10px 0 14px}.reject-options label{border:1px solid var(--border);border-radius:14px;padding:10px 12px;background:var(--input);font-weight:850;display:flex;gap:10px;align-items:center}
-    .queue-actions{display:flex;flex-wrap:nowrap;gap:6px}.queue-detail-row td{background:rgba(124,58,237,.06)!important;border-top:0!important}.queue-detail-panel{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:12px}.queue-detail-block{border:1px solid var(--border);border-radius:14px;background:var(--input);padding:12px}.queue-detail-block h4{margin:0 0 8px;font-size:13px}.mini-list{display:flex;flex-wrap:wrap;gap:8px}.mini-list span{border:1px solid var(--border);border-radius:12px;padding:6px 10px;background:var(--card);font-size:12px;font-weight:850;display:grid;gap:2px}.mini-list span b{font-size:12px}.mini-list span small,.sample-id-line{display:block;color:var(--muted);font-size:10px;font-weight:850;margin-top:2px}.mini-list.muted span{opacity:.78}.queue-detail-block p{margin:0;color:var(--muted);font-size:12px}
-
-    /* Match Pending Results row status color with Collection pending loader. */
-    .report-queue-row.report-pending-colors td{padding-top:12px!important;padding-bottom:12px!important}
-    .report-queue-row.report-pending-colors .bill-status-line{gap:12px;color:#ff8468!important}
-    .queue-progress-ring{--pct:0;width:58px!important;height:58px!important;min-width:58px!important;border-radius:50%!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;position:relative!important;background:conic-gradient(#ff8468 calc(var(--pct) * 1%), rgba(255,132,104,.16) 0)!important;border:0!important;color:#ff8468!important;box-shadow:0 0 0 1px rgba(255,132,104,.28) inset!important;font-size:0!important}
-    .queue-progress-ring:after{content:'';position:absolute;inset:6px;border-radius:50%;background:var(--row);box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
-    .queue-progress-ring b{position:relative;z-index:1;font-size:17px!important;line-height:1;color:#ff8468!important;font-weight:950;letter-spacing:.02em;white-space:nowrap}
-    .report-queue-row:not(.report-pending-colors) .queue-progress-ring{background:var(--accent-soft)!important;box-shadow:none!important;color:var(--accent)!important}
-    .report-queue-row:not(.report-pending-colors) .queue-progress-ring:after{display:none!important}
-    .report-queue-row:not(.report-pending-colors) .queue-progress-ring b{color:var(--accent)!important;font-size:13px!important}
-
-
-    /* Result chips (short lists) + CDK overlay panels (long lists). */
-    .rt-chips-wrap{display:flex;flex-direction:column;align-items:stretch;gap:6px;min-width:0}
-    .rt-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
-    .rt-chip-type{width:100%;max-width:260px}
-    .rt-chip{appearance:none;border:1px solid color-mix(in srgb,var(--accent) 28%,var(--border));border-radius:999px;background:var(--input);color:var(--text);font-size:12px;font-weight:850;line-height:1.1;padding:7px 12px;cursor:pointer;transition:background .12s ease,border-color .12s ease,color .12s ease,box-shadow .12s ease}
-    .rt-chip:hover:not(:disabled){border-color:color-mix(in srgb,var(--accent) 55%,var(--border));box-shadow:0 0 0 3px var(--accent-soft)}
-    .rt-chip:focus-visible{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-    .rt-chip.selected{background:var(--accent);border-color:var(--accent);color:#fff}
-    .rt-chip:disabled{opacity:.55;cursor:not-allowed}
-    .rt-chip-clear{border-style:dashed;color:var(--muted);font-weight:800}
-    .rt-options-overlay{position:static!important;left:auto!important;right:auto!important;top:auto!important;bottom:auto!important;max-height:min(340px,55vh)!important;overflow-y:auto!important;overscroll-behavior:contain;scrollbar-width:thin;min-width:100%;width:100%;padding:5px!important;z-index:auto!important;contain:none!important}
-    .rt-options-overlay-pane{z-index:1200!important}
-    .rt-option{min-height:38px!important;display:flex!important;align-items:center!important;justify-content:space-between!important;gap:10px;line-height:1.22!important;border:1px solid transparent!important;border-radius:8px!important;padding:7px 12px!important;color:inherit!important}
-    .rt-option-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:normal}
-    .rt-option mark{background:color-mix(in srgb,var(--accent) 28%,transparent)!important;color:inherit!important;border-radius:4px;padding:0 1px;font-weight:950}
-    .rt-option:hover,.rt-option:focus-visible,.rt-option.selected,.rt-option.active{background:#356dcc!important;border-color:#356dcc!important;color:#ffffff!important;outline:none!important}
-    .rt-option:active{background:#285db7!important;border-color:#285db7!important}
-    .rt-check{margin-left:auto;color:currentColor;font-size:15px;font-weight:950}
-    :host-context(body.dark-theme) .rt-options-panel,:host-context(body.dark) .rt-options-panel,:host-context(.dark-theme) .rt-options-panel,:host-context(.dark) .rt-options-panel{background:#111827!important;color:#f8fafc!important;border-color:rgba(148,163,184,.28)!important;box-shadow:0 20px 46px rgba(0,0,0,.45)!important}
-    :host-context(body.light-theme) .rt-options-panel,:host-context(body.light) .rt-options-panel,:host-context(.light-theme) .rt-options-panel,:host-context(.light) .rt-options-panel{background:#ffffff!important;color:#0f172a!important;border-color:#dbe3ef!important;box-shadow:0 18px 42px rgba(15,23,42,.18)!important}
-    .rt-options-panel::-webkit-scrollbar{width:6px}
-    .rt-options-panel::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--accent) 45%,var(--border));border-radius:999px}
-
-
-    /* Final compact result controls: use stable native select/input so selected option text always displays. */
-    .rt-control{position:relative;min-width:0}
-    .rt-field{height:30px!important;min-height:30px!important;border-radius:10px!important;padding:0 10px!important;font-size:13px!important;font-weight:800!important;background:var(--input)!important;color:var(--text)!important;border:1px solid var(--border)!important;box-shadow:none!important;color-scheme:light dark}
-    .rt-field:focus{border-color:var(--accent)!important;box-shadow:0 0 0 3px var(--accent-soft)!important}
-    .rt-field::placeholder{color:var(--muted)!important;opacity:.78}
-    .rt-native-select{appearance:auto!important;-webkit-appearance:menulist!important;cursor:pointer;padding-right:6px!important;background:var(--input)!important;color:var(--text)!important;color-scheme:light dark}
-    .rt-native-select option{background:var(--panel)!important;color:var(--text)!important;font-weight:850!important}
-    .rt-native-select option:checked,.rt-native-select option:hover{background:color-mix(in srgb,var(--accent) 22%,var(--panel))!important;color:var(--accent)!important}
-    .rt-native-select option[value=""]{color:var(--muted)!important;font-weight:800!important}
-    .rt-dropdown-input{cursor:text!important}
-    .rt-result-label{gap:2px!important}.rt-label-text{font-size:10px!important;line-height:1!important}.result-editor{gap:4px!important}.compact-result-row{padding-top:5px!important;padding-bottom:5px!important}
-    .inner-header-row{display:flex;align-items:center;padding:7px 12px!important;margin:6px 2px 2px;background:color-mix(in srgb,var(--accent) 9%,var(--row));border:1px dashed color-mix(in srgb,var(--accent) 30%,var(--border));border-radius:10px}
-    .inner-header-label{font-size:12px;font-weight:900;letter-spacing:.03em;color:var(--accent);text-transform:uppercase}
-
-    .pending-summary-toolbar{display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap;border:1px solid var(--border);border-radius:14px;background:linear-gradient(145deg,var(--row),var(--panel));padding:7px 10px;margin:6px 0 10px;box-shadow:0 6px 14px rgba(15,23,42,.07);max-width:100%}
-    .pending-master-check{margin-right:2px}.pending-selected-count{font-size:12px;font-weight:900;color:var(--muted)}
-    .select-col{width:42px;text-align:center!important}.pending-select-cell input{width:17px;height:17px;accent-color:var(--accent);cursor:pointer;margin:0}.report-queue-row.pending-selected{background:color-mix(in srgb,var(--accent) 10%,var(--row))!important}
-
-    .quick-barcode-more{background:var(--surface-card)!important;color:var(--text)!important;border:1px solid var(--border)!important;box-shadow:var(--shadow-soft)!important}
-    .quick-menu-status{padding:8px 12px 6px;border-bottom:1px solid var(--border);margin-bottom:4px;display:flex;justify-content:center}
-    .quick-barcode-pill{min-width:96px;justify-content:center}
-    .quick-barcode-backdrop{position:fixed!important;top:0!important;right:0!important;bottom:0!important;left:calc(-1 * var(--quick-sidebar-offset,72px))!important;width:calc(100vw + var(--quick-sidebar-offset,72px))!important;height:100vh!important;display:flex!important;align-items:center!important;justify-content:center!important;padding:18px!important;box-sizing:border-box!important;z-index:2147483000!important;background:rgba(15,23,42,.58)!important}.quick-barcode-modal{width:min(1120px,calc(100vw - 48px))!important;max-width:calc(100vw - 48px)!important;max-height:calc(100vh - 48px)!important;overflow:auto;padding:14px!important;margin:0!important;box-sizing:border-box!important}
-    .quick-finished-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.quick-action-logo{position:relative;width:38px;height:38px;min-width:38px;border:1px solid color-mix(in srgb,var(--accent) 42%,var(--border));border-radius:13px;display:grid;place-items:center;padding:0;cursor:pointer;color:#fff;background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 92%,#fff 8%),color-mix(in srgb,var(--accent) 64%,#111827));box-shadow:0 9px 22px color-mix(in srgb,var(--accent) 24%,transparent),inset 0 1px 0 rgba(255,255,255,.3);transition:transform .16s ease,box-shadow .16s ease,border-color .16s ease}.quick-action-logo svg{width:21px;height:21px;fill:currentColor;filter:drop-shadow(0 2px 3px rgba(0,0,0,.2))}.quick-action-logo:hover:not(:disabled){transform:translateY(-2px) scale(1.025);box-shadow:0 13px 28px color-mix(in srgb,var(--accent) 34%,transparent),inset 0 1px 0 rgba(255,255,255,.38)}.quick-action-logo:focus-visible{outline:0;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent),0 13px 28px color-mix(in srgb,var(--accent) 30%,transparent)}.quick-action-logo:disabled{opacity:.52;cursor:not-allowed;filter:saturate(.6)}.quick-action-logo-dot{position:absolute;right:4px;bottom:4px;width:7px;height:7px;border-radius:999px;background:#fff;border:2px solid color-mix(in srgb,var(--accent) 72%,#111827);box-sizing:border-box}.btn.danger-soft{background:rgba(239,68,68,.10);border-color:rgba(239,68,68,.28);color:#ef4444}.action-trigger{min-width:92px;justify-content:space-between;display:inline-flex;align-items:center;gap:10px;background:var(--input);border-color:color-mix(in srgb,var(--accent) 28%,var(--border))}.action-trigger b{font-size:14px;color:var(--muted)}.rich-output-modal{width:min(900px,92vw);height:min(720px,84vh);max-height:84vh;overflow:hidden!important;padding:0!important;display:flex;flex-direction:column;border-radius:26px;box-shadow:0 28px 90px rgba(2,6,23,.45);margin:auto}.output-modal-header{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 20px;border-bottom:1px solid var(--border);background:linear-gradient(135deg,color-mix(in srgb,var(--panel) 90%,var(--accent)),var(--panel))}.output-modal-heading{display:flex;align-items:center;gap:12px}.output-modal-heading h3{margin:0;font-size:19px}.output-modal-heading p{margin:4px 0 0;color:var(--muted);font-size:12px}.output-modal-icon{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;background:var(--accent-gradient);color:#fff;font-size:20px;box-shadow:var(--glow)}.output-modal-close{flex:0 0 auto}.output-modal-body{flex:1 1 auto;min-height:0;overflow:auto;padding:16px 20px 22px;scrollbar-gutter:stable}.output-modal-footer{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 20px;border-top:1px solid var(--border);background:color-mix(in srgb,var(--panel) 96%,var(--row));box-shadow:0 -10px 28px rgba(2,6,23,.12)}.output-footer-summary b,.output-footer-summary small{display:block}.output-footer-summary b{font-size:13px}.output-footer-summary small{margin-top:2px;color:var(--muted);font-size:11px}.output-footer-actions{display:flex;align-items:center;gap:9px}.output-primary-action{min-width:190px}.output-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:0 0 12px;position:sticky;top:-16px;z-index:5;padding-top:2px;background:linear-gradient(180deg,var(--panel) 82%,transparent)}.output-summary div{border:1px solid var(--border);background:var(--row);border-radius:15px;padding:11px 12px}.output-summary span{display:block;color:var(--muted);font-size:10px;text-transform:uppercase;font-weight:900;letter-spacing:.04em}.output-summary b{display:block;margin-top:4px;font-size:13px}.modal-option-section{border:1px solid var(--border);background:color-mix(in srgb,var(--panel) 94%,var(--accent));border-radius:18px;padding:14px;margin-top:12px}.modal-option-title{display:flex;justify-content:space-between;gap:10px;margin-bottom:10px}.modal-option-title b{font-size:14px}.modal-option-title small{display:block;color:var(--muted);font-size:11px;margin-top:3px}.ordered-report-list .report-select-row{grid-template-columns:24px 30px 1fr auto}.order-badge{width:28px;height:28px;border-radius:9px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-size:11px;font-weight:950}.order-buttons{display:flex;gap:4px}.order-buttons button{width:29px;height:29px;border:1px solid var(--border);border-radius:9px;background:var(--input);color:var(--text);cursor:pointer}.choice-card-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.choice-card-grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}.choice-card-grid label,.signature-choice-list label{display:flex;align-items:flex-start;gap:10px;border:1px solid var(--border);border-radius:15px;background:var(--row);padding:12px;cursor:pointer;transition:border-color .15s ease,background .15s ease,transform .15s ease}.choice-card-grid label:hover,.signature-choice-list label:hover{border-color:color-mix(in srgb,var(--accent) 40%,var(--border));transform:translateY(-1px)}.choice-card-grid label.active{border-color:color-mix(in srgb,var(--accent) 62%,var(--border));background:var(--accent-soft)}.choice-card-grid input,.signature-choice-list input{margin-top:2px}.choice-card-grid b,.signature-choice-list b{display:block;font-size:12px}.choice-card-grid small,.signature-choice-list small{display:block;color:var(--muted);font-size:10px;margin-top:3px;line-height:1.4}.signature-choice-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.rich-output-modal{width:min(1320px,94vw);height:min(860px,90vh);max-height:90vh}.output-modal-header{padding:20px 24px}.output-modal-close{width:42px;height:42px;border:1px solid var(--border);border-radius:14px;background:color-mix(in srgb,var(--panel) 92%,transparent);color:var(--text);display:grid;place-items:center;cursor:pointer;transition:background .16s ease,border-color .16s ease,color .16s ease,transform .16s ease;appearance:none}.output-modal-close svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}.output-modal-close:hover{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.42);color:#f87171;transform:scale(1.04)}.output-modal-meta{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--border);background:color-mix(in srgb,var(--panel) 96%,var(--row))}.output-modal-meta>div{padding:13px 24px;border-right:1px solid var(--border)}.output-modal-meta>div:last-child{border-right:0}.output-modal-meta span{display:block;color:var(--muted);font-size:10px;text-transform:uppercase;font-weight:900;letter-spacing:.06em}.output-modal-meta b{display:block;margin-top:5px;font-size:14px}.output-designer-grid{display:grid;grid-template-columns:minmax(320px,.95fr) minmax(440px,1.2fr) minmax(220px,.58fr);gap:0;padding:0!important;overflow:hidden!important}.output-column{min-width:0;min-height:0;padding:20px;overflow:auto}.output-column+.output-column{border-left:1px solid var(--border)}.output-column-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}.output-column-head h4,.preview-card h4{margin:0;font-size:16px}.output-column-head p{margin:4px 0 0;color:var(--muted);font-size:11px}.selected-count-pill{padding:6px 9px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:10px;font-weight:900;white-space:nowrap}.compact-report-list{display:grid;gap:9px}.compact-report-list .report-select-row{grid-template-columns:22px 30px minmax(0,1fr) auto;padding:12px;border-radius:15px}.report-row-copy{min-width:0}.report-row-copy b,.report-row-copy small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.reorder-hint{display:flex;align-items:flex-start;gap:10px;margin-top:14px;padding:12px;border:1px dashed var(--border);border-radius:14px;color:var(--muted)}.reorder-hint b,.reorder-hint small{display:block}.reorder-hint b{color:var(--text);font-size:12px}.reorder-hint small{font-size:10px;margin-top:3px}.compact-setting-block{padding-bottom:11px;margin-bottom:11px;border-bottom:1px solid var(--border)}.setting-title{margin-bottom:7px}.setting-title b,.setting-title small{display:block}.setting-title b{font-size:12px}.setting-title small{color:var(--muted);font-size:10px;margin-top:2px}.compact-choice-grid{gap:8px}.compact-choice-grid label{min-height:44px;padding:9px 12px;align-items:center;border-radius:12px}.compact-choice-grid input{width:17px;height:17px;margin:0;flex:0 0 auto}.compact-choice-grid span{min-width:0}.compact-choice-grid b{font-size:11px;line-height:1.2}.compact-choice-grid small{display:none}.compact-signature-list{grid-template-columns:1fr}.compact-signature-list label{min-height:44px;padding:8px 11px;align-items:center;border-radius:12px;gap:10px}.compact-signature-list input{width:18px;height:18px;margin:0;flex:0 0 auto}.compact-signature-list .signature-row-copy{min-width:0;flex:1}.compact-signature-list .signature-row-copy b{font-size:11px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.compact-signature-list em{margin-left:auto;color:var(--muted);font-size:9px;font-style:normal;font-weight:800;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}.compact-signature-list label:hover{transform:none}.signature-rich-list{display:grid;gap:9px}.signature-rich-card{border:1px solid var(--border);border-radius:14px;background:var(--row);padding:10px;display:grid;gap:8px;transition:border-color .15s ease,background .15s ease,opacity .15s ease}.signature-rich-card.active{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));background:color-mix(in srgb,var(--accent-soft) 58%,var(--row))}.signature-rich-card.off{opacity:.72}.signature-rich-include{display:flex;align-items:center;gap:10px;cursor:pointer}.signature-rich-include input{width:18px;height:18px;margin:0;flex:0 0 auto}.signature-rich-include .signature-row-copy{min-width:0;flex:1}.signature-rich-include .signature-row-copy b,.signature-rich-include .signature-row-copy small{display:block}.signature-rich-include .signature-row-copy b{font-size:11px;line-height:1.25}.signature-rich-include .signature-row-copy small{color:var(--muted);font-size:10px;margin-top:2px}.signature-rich-include em{margin-left:auto;color:var(--muted);font-size:9px;font-style:normal;font-weight:800;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}.signature-content-grid{margin-top:2px}.preview-column{background:color-mix(in srgb,var(--panel) 96%,var(--accent));padding:18px}.preview-card{position:sticky;top:0;border:1px solid var(--border);border-radius:18px;background:var(--row);padding:18px}.preview-document-icon{width:72px;height:86px;margin:4px auto 14px;display:grid;place-items:center;color:var(--accent)}.preview-document-icon svg{width:66px;height:82px;fill:none;stroke:currentColor;stroke-width:1.35;stroke-linejoin:round;stroke-linecap:round}.preview-card h4{text-align:center;margin-bottom:14px}.preview-summary-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--border);font-size:11px}.preview-summary-row span{color:var(--muted)}.preview-summary-row b{text-align:right}.output-modal-footer{padding:15px 24px}.output-primary-action{min-width:220px}@media(max-width:1080px){.output-designer-grid{grid-template-columns:minmax(300px,.9fr) minmax(420px,1.1fr)}.preview-column{grid-column:1/-1;border-left:0!important;border-top:1px solid var(--border)}.preview-card{position:static;display:grid;grid-template-columns:auto repeat(5,minmax(0,1fr));align-items:center;gap:10px}.preview-document-icon{width:44px;height:54px;margin:0}.preview-document-icon svg{width:42px;height:52px}.preview-card h4{text-align:left;margin:0}.preview-summary-row{border-top:0;border-left:1px solid var(--border);padding:6px 10px;display:block}.preview-summary-row b{display:block;text-align:left;margin-top:3px}}@media(max-width:760px){.output-modal-backdrop{padding:12px}.rich-output-modal{width:96vw;height:88vh;max-height:88vh;border-radius:20px}.choice-card-grid,.choice-card-grid.three,.signature-choice-list,.output-summary{grid-template-columns:1fr}.output-modal-footer{align-items:stretch;flex-direction:column}.output-footer-actions{width:100%}.output-footer-actions .btn{flex:1}.output-primary-action{min-width:0}.output-summary{position:static}.output-modal-heading p{display:none}}@media(max-width:760px){.rich-output-modal{height:92vh;max-height:92vh}.output-modal-meta{grid-template-columns:1fr 1fr}.output-modal-meta>div{padding:10px 14px}.output-modal-meta>div:nth-child(3){grid-column:1/-1;border-top:1px solid var(--border)}.output-designer-grid{display:block;overflow:auto!important}.output-column{overflow:visible;padding:16px}.output-column+.output-column{border-left:0;border-top:1px solid var(--border)}.preview-card{display:block}.preview-document-icon{width:56px;height:66px;margin:0 auto 10px}.preview-document-icon svg{width:52px;height:64px}.preview-card h4{text-align:center;margin-bottom:10px}.preview-summary-row{display:flex;border-left:0;border-top:1px solid var(--border);padding:9px 0}.preview-summary-row b{text-align:right;margin:0}.output-modal-footer{padding:12px 14px}.output-modal-close{width:38px;height:38px}}
-    .collection-look-modal .section-title{margin-bottom:8px}.quick-flow-status{border:1px solid var(--border);border-radius:12px;background:var(--row);padding:8px 11px;display:flex;gap:8px;align-items:center;margin-bottom:10px}.quick-flow-status b{font-size:13px;white-space:nowrap}.quick-flow-status span{color:var(--muted);font-size:12px}.quick-stepper-strip{display:flex;gap:8px;margin:8px 0 10px}.quick-stepper-strip button{border:1px solid var(--border);border-radius:999px;background:var(--input);color:var(--muted);font-size:12px;font-weight:950;padding:7px 12px;cursor:pointer}.quick-stepper-strip button.active{background:var(--accent-soft);color:var(--accent);border-color:rgba(124,58,237,.35)}.quick-only-group{margin-top:5px;padding:0 8px;height:24px;font-size:10px}.quick-inline-error{margin:8px 0 10px;padding:10px 12px;border-radius:12px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45);color:#f59e0b;font-weight:850;white-space:pre-line;line-height:1.45}.profile-collect-card{border:1px solid var(--border);border-radius:16px;background:linear-gradient(145deg,var(--row),var(--panel));padding:12px;box-shadow:0 12px 26px rgba(15,23,42,.08)}.quick-normal-card{margin-top:8px}.quick-profile-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:9px}.profile-title{display:flex;align-items:center;gap:10px}.profile-title b{display:block;font-size:14px}.profile-title small{display:block;color:var(--muted);font-size:11px;margin-top:2px}.profile-icon{width:32px;height:32px;display:grid;place-items:center;border-radius:12px;background:var(--accent-gradient);color:#fff;font-weight:900;box-shadow:var(--glow)}.quick-master-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}.plain-check{display:flex!important;align-items:center;gap:8px;font-weight:900;color:var(--text);white-space:nowrap}.plain-check input{width:16px;height:16px}.mini-action{height:28px;border:1px solid var(--border);border-radius:9px;background:var(--accent-soft);color:var(--accent);font-size:11px;font-weight:950;padding:0 10px;cursor:pointer}.mini-action.ghost{background:var(--input);color:var(--muted)}.mini-action:disabled{opacity:.5;cursor:not-allowed}.profile-table{border:1px solid var(--border);border-radius:14px;overflow:hidden;background:rgba(15,23,42,.03)}.profile-table-head,.profile-test-row{display:grid;grid-template-columns:58px minmax(190px,1.5fr) minmax(175px,1fr) minmax(130px,.8fr) minmax(135px,.8fr) 120px;gap:8px;align-items:center}.profile-table-head{padding:8px 10px;background:var(--row);color:var(--muted);font-size:10px;font-weight:950;text-transform:uppercase}.profile-test-row{padding:8px 10px;border-top:1px solid var(--border);min-height:48px}.quick-group-row{display:grid;grid-template-columns:58px minmax(190px,1.5fr) minmax(175px,1fr) minmax(130px,.8fr) minmax(135px,.8fr) 120px;gap:8px;align-items:center;padding:9px 10px;border-top:1px solid var(--border);background:rgba(124,58,237,.10)}.quick-selection-table .profile-table-head,.quick-selection-table .profile-test-row,.quick-selection-table .quick-group-row{grid-template-columns:58px minmax(260px,1.7fr) minmax(220px,1fr) 130px}.quick-specimen-table .profile-table-head,.quick-specimen-table .profile-test-row,.quick-specimen-table .quick-group-row{grid-template-columns:minmax(180px,.9fr) minmax(220px,1.1fr) minmax(260px,1fr) 120px}.quick-step-group-row{background:rgba(59,130,246,.08)}.quick-group-row.not-selected{opacity:.82}.quick-group-title-cell b{font-size:13px}.quick-group-check .profile-row-index{background:var(--accent);color:#fff}.quick-child-row{padding-left:24px}.quick-child-row .profile-row-index{width:22px;height:22px;font-size:11px;background:var(--input);color:var(--muted)}.profile-test-row.not-selected{opacity:.55}.profile-test-row.generated-row{opacity:.72}.row-test-check{display:flex!important;align-items:center;gap:8px}.row-test-check input{width:16px;height:16px}.profile-row-index{width:26px;height:26px;display:grid;place-items:center;border-radius:9px;background:var(--accent-soft);color:var(--accent);font-weight:950;font-size:12px}.test-name-cell b{display:block;font-size:12px}.test-name-cell small{display:block;color:var(--muted);font-size:10px}.quick-chip-line{display:flex;flex-wrap:wrap;gap:5px}.quick-chip-line span{border:1px solid var(--border);border-radius:999px;background:var(--input);padding:4px 7px;font-size:10px;font-weight:900;color:var(--muted)}.quick-specimen-select{height:32px;width:100%;border:1px solid var(--border);border-radius:10px;background:var(--input);color:var(--text);padding:0 9px;font-size:11px;font-weight:900}.quick-specimen-select:disabled{opacity:.65}.quick-date-cell{font-size:11px;color:var(--muted);font-weight:850}.status-pill.warning{background:rgba(245,158,11,.14)!important;border-color:rgba(245,158,11,.45)!important;color:#f59e0b!important}.quick-defaults-card{padding:10px;margin-top:10px;border:1px solid var(--border);border-radius:14px;background:var(--row)}.quick-defaults-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.quick-defaults-grid label{font-size:11px;color:var(--muted);font-weight:850}.quick-defaults-grid input,.quick-defaults-grid select{height:34px;width:100%;border:1px solid var(--border);border-radius:11px;background:var(--input);color:var(--text);padding:0 9px;margin-top:5px}.quick-event-editor{margin-top:10px;border-top:1px solid var(--border);padding-top:10px}.quick-event-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:8px}.quick-event-head b{font-size:12px}.quick-event-head small{font-size:11px;color:var(--muted);font-weight:800;text-align:right}.quick-event-row{display:grid;grid-template-columns:minmax(160px,1.1fr) minmax(220px,1.2fr) 135px 120px;gap:8px;align-items:center;padding:8px;border:1px solid var(--border);border-radius:12px;background:var(--panel);margin-top:7px}.quick-event-test b{display:block;font-size:12px}.quick-event-test small{display:block;font-size:10px;color:var(--muted);font-weight:800}.quick-event-row label{font-size:10px;color:var(--muted);font-weight:900}.quick-event-row input{height:32px;width:100%;border:1px solid var(--border);border-radius:10px;background:var(--input);color:var(--text);padding:0 8px;margin-top:4px}.quick-action-row{margin-top:12px}.quick-barcode-modal .icon{width:34px;height:34px;border:1px solid var(--border);border-radius:10px;background:var(--input);color:var(--text);display:grid;place-items:center;font-size:18px;font-weight:900;line-height:1;cursor:pointer}.quick-pick-grid.collection-pick-grid{display:grid;grid-template-columns:1fr;gap:10px;margin:10px 0 4px}.quick-pick-card.collection-pick-card{appearance:none;-webkit-appearance:none;width:100%;border:1px solid var(--border);border-radius:14px;background:linear-gradient(145deg,var(--row),var(--panel));color:var(--text);padding:12px 14px;text-align:left;display:grid;grid-template-columns:minmax(210px,.85fr) minmax(145px,.55fr) minmax(260px,1.15fr);gap:12px;align-items:center;box-shadow:0 10px 22px rgba(15,23,42,.12);cursor:pointer;white-space:normal}.quick-pick-card.collection-pick-card b{font-size:13px;font-weight:950;color:var(--text);white-space:normal}.quick-pick-card.collection-pick-card small{font-size:11px;font-weight:800;color:var(--muted);white-space:normal;overflow:hidden;text-overflow:ellipsis}.quick-pick-card.collection-pick-card.active{border-color:rgba(124,58,237,.65);background:linear-gradient(145deg,rgba(124,58,237,.20),var(--panel));box-shadow:0 0 0 2px rgba(124,58,237,.18),0 14px 28px rgba(15,23,42,.18)}.quick-pick-card.collection-pick-card:hover{border-color:rgba(124,58,237,.45)}@media(max-width:900px){.quick-pick-card.collection-pick-card{grid-template-columns:1fr}}@media(max-width:1050px){.profile-table-head,.profile-test-row,.quick-group-row{grid-template-columns:50px 1fr}.profile-table-head span:nth-child(n+3),.profile-test-row>*:nth-child(n+3),.quick-group-row>*:nth-child(n+3){grid-column:2}.quick-defaults-grid{grid-template-columns:1fr}.quick-event-row{grid-template-columns:1fr}.quick-flow-status{align-items:flex-start;flex-direction:column}}
-
-
-        @media(max-width:1150px){.report-tabs,.filter-row,.meta-row,.summary-grid{grid-template-columns:1fr}.result-row{grid-template-columns:1fr}.outsource-panel{grid-column:1/-1;grid-template-columns:1fr}.master-table:not(.report-queue-table) thead{display:none}.master-table:not(.report-queue-table) tr,.master-table:not(.report-queue-table) td{display:block}.master-table:not(.report-queue-table) td{border:1px solid var(--border);border-radius:0}.master-table:not(.report-queue-table) td:first-child{border-radius:14px 14px 0 0}.master-table:not(.report-queue-table) td:last-child{border-radius:0 0 14px 14px}.report-queue-table{min-width:0}}
-  `]
+  styleUrls: ['./report-typing-page.component.scss'],
+  styles: [`${DATE_RANGE_FILTER_STYLES}`]
 })
 export class ReportTypingPageComponent implements OnInit, OnDestroy {
+  private readonly uiDialog = inject(UiDialogService);
+  @ViewChild(QuickBarcodeModalComponent) private quickBarcodeModal?: QuickBarcodeModalComponent;
+
+  private static readonly PAGE_STATE_KEY = 'report-typing-queue';
   private outputModalBackdropElement: HTMLElement | null = null;
+  private emailComposeBackdropElement: HTMLElement | null = null;
   private whatsAppPromptBackdropElement: HTMLElement | null = null;
   private whatsAppHandoffBackdropElement: HTMLElement | null = null;
   private previousBodyOverflow = '';
+
+  private anyOutputOverlayOpen() {
+    return !!(this.outputModalBackdropElement || this.emailComposeBackdropElement || this.whatsAppPromptBackdropElement || this.whatsAppHandoffBackdropElement);
+  }
 
   @ViewChild('outputModalBackdrop')
   set outputModalBackdrop(ref: ElementRef<HTMLElement> | undefined) {
@@ -1172,7 +625,26 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
 
     if (!element && this.outputModalBackdropElement) {
       this.outputModalBackdropElement = null;
-      if (!this.whatsAppPromptBackdropElement && !this.whatsAppHandoffBackdropElement) {
+      if (!this.anyOutputOverlayOpen()) {
+        document.body.style.overflow = this.previousBodyOverflow;
+      }
+    }
+  }
+
+  @ViewChild('emailComposeBackdrop')
+  set emailComposeBackdrop(ref: ElementRef<HTMLElement> | undefined) {
+    const element = ref?.nativeElement ?? null;
+    if (element && element !== this.emailComposeBackdropElement) {
+      this.emailComposeBackdropElement = element;
+      this.previousBodyOverflow = document.body.style.overflow || this.previousBodyOverflow;
+      document.body.style.overflow = 'hidden';
+      document.body.appendChild(element);
+      return;
+    }
+
+    if (!element && this.emailComposeBackdropElement) {
+      this.emailComposeBackdropElement = null;
+      if (!this.anyOutputOverlayOpen()) {
         document.body.style.overflow = this.previousBodyOverflow;
       }
     }
@@ -1191,7 +663,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
 
     if (!element && this.whatsAppPromptBackdropElement) {
       this.whatsAppPromptBackdropElement = null;
-      if (!this.outputModalBackdropElement && !this.whatsAppHandoffBackdropElement) {
+      if (!this.anyOutputOverlayOpen()) {
         document.body.style.overflow = this.previousBodyOverflow;
       }
     }
@@ -1210,7 +682,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
 
     if (!element && this.whatsAppHandoffBackdropElement) {
       this.whatsAppHandoffBackdropElement = null;
-      if (!this.outputModalBackdropElement && !this.whatsAppPromptBackdropElement) {
+      if (!this.anyOutputOverlayOpen()) {
         document.body.style.overflow = this.previousBodyOverflow;
       }
     }
@@ -1218,26 +690,29 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
 
   constructor(private sanitizer: DomSanitizer, private snackBar: MatSnackBar, private overlay: Overlay) {
     this.resultOverlayScrollStrategy = this.overlay.scrollStrategies.reposition();
-    this.queueFilterForm.controls.search.valueChanges.subscribe(value => {
-      this.reportSearch = String(value ?? '');
-      this.queueSearchOpen = !!this.reportSearch.trim();
-      this.queueSearchActiveIndex = 0;
-      if (this.suppressSearchReload) return;
-      this.searchExact = false;
-      if (this.quickReporting) {
-        this.resetQueuePage();
-        if (this.searchReloadTimer) window.clearTimeout(this.searchReloadTimer);
-        this.searchReloadTimer = window.setTimeout(() => { void this.loadReports(); }, 250);
-      } else {
-        this.ensureQueuePageInRange();
-      }
-    });
-    this.queueFilterForm.controls.fromDate.valueChanges.subscribe(value => { this.fromDate = value; this.onDateFilterChanged(); });
-    this.queueFilterForm.controls.toDate.valueChanges.subscribe(value => { this.toDate = value; this.onDateFilterChanged(); });
+    this.queueFilterSubs.push(
+      this.queueFilterForm.controls.search.valueChanges.subscribe(value => {
+        this.reportSearch = String(value ?? '');
+        this.queueSearchOpen = !!this.reportSearch.trim();
+        this.queueSearchActiveIndex = 0;
+        if (this.suppressSearchReload) return;
+        this.searchExact = false;
+        if (this.quickReporting) {
+          this.resetQueuePage();
+          if (this.searchReloadTimer) window.clearTimeout(this.searchReloadTimer);
+          this.searchReloadTimer = window.setTimeout(() => { void this.loadReports(); }, 250);
+        } else {
+          this.ensureQueuePageInRange();
+        }
+      }),
+      this.queueFilterForm.controls.fromDate.valueChanges.subscribe(value => { this.fromDate = value; this.onDateFilterChanged(); }),
+      this.queueFilterForm.controls.toDate.valueChanges.subscribe(value => { this.toDate = value; this.onDateFilterChanged(); })
+    );
   }
   private dateRangeRestored = false;
   private dateReloadTimer: any = null;
   private searchReloadTimer: any = null;
+  private queueFilterSubs: { unsubscribe: () => void }[] = [];
   private suppressSearchReload = false;
   /** Suggestion pick → exact DB match; typing → LIKE. */
   private searchExact = false;
@@ -1265,6 +740,16 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
   successMessage = signal('');
   criticalNotice = signal('');
   historyState = signal<HistoryState>(null);
+  /** Prefetched last-previous rows keyed by test_id — chips read this without resetting the report VM. */
+  previousByTestId = signal<Record<string, any>>({});
+  private prefetchGen = 0;
+  private prefetchIdleHandle: number | null = null;
+  readonly historyOnReportCountOptions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  /** Keep in sync with electron MAX_HISTORY_ON_REPORT_TESTS — count of tests with history chart/table per PDF. */
+  readonly maxHistoryOnReportTests = 50;
+  historyPagesNamesOpen = signal(false);
+  /** Active Masters Chart Link groups that match ≥2 tests on the open report. */
+  availableChartLinks = signal<Array<{ id: number; name: string; memberNames: string[] }>>([]);
   pdfPreview = signal<PdfPreviewState>(null);
   reopenState = signal<ReopenState>(null);
   rejectState = signal<RejectState>(null);
@@ -1275,7 +760,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
   readonly whatsAppMobileControl = new FormControl('', { nonNullable: true });
   private whatsAppHandoffUnsub: (() => void) | null = null;
   approvedActionState = signal<ApprovedActionState>(null);
-  quickBarcodeState = signal<QuickBarcodeModalState>(null);
+  emailComposeState = signal<EmailComposeState>(null);
   approvedQueueMenu = signal<{row:any; style:Record<string,string>}|null>(null);
   private resetConfirmResolver: ((value: boolean) => void) | null = null;
   private whatsAppPromptResolver: ((value: string | null) => void) | null = null;
@@ -1293,6 +778,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     { value: 'BILL_NO', label: 'Bill No' },
     { value: 'MOBILE', label: 'Mobile No' },
     { value: 'PATIENT_ID', label: 'Patient ID' },
+    { value: 'CONSULTANT', label: 'Referrer' },
   ];
   fromDate = DateTimeSettingsService.nowInputValue().slice(0, 10);
   toDate = DateTimeSettingsService.nowInputValue().slice(0, 10);
@@ -1363,6 +849,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
   async ngOnInit() {
     window.addEventListener('error', this.errorListener);
     window.addEventListener('unhandledrejection', this.rejectionListener);
+    this.restorePageState();
     this.restoreDateRangeForStatus(this.reportStatus);
     await this.loadOutsourceVendors();
     await this.loadReports();
@@ -1375,8 +862,12 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
   }
   async loadOutsourceVendors() { const api:any = window.limsApi as any; this.outsourceVendors = api.listOutsourceVendors ? await api.listOutsourceVendors() : []; }
   ngOnDestroy() {
+    this.cancelPrefetchPreviousResults();
+    this.setReportingModalOpen(false);
+    this.persistPageState();
     document.body.style.overflow = this.previousBodyOverflow;
     this.outputModalBackdropElement = null;
+    this.emailComposeBackdropElement = null;
     this.whatsAppPromptBackdropElement = null;
     this.whatsAppHandoffBackdropElement = null;
     this.whatsAppHandoffUnsub?.();
@@ -1384,6 +875,57 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     window.removeEventListener('error', this.errorListener);
     window.removeEventListener('unhandledrejection', this.rejectionListener);
     if (this.dateReloadTimer) window.clearTimeout(this.dateReloadTimer);
+    if (this.searchReloadTimer) window.clearTimeout(this.searchReloadTimer);
+    for (const sub of this.queueFilterSubs.splice(0)) {
+      try { sub.unsubscribe(); } catch { /* ignore */ }
+    }
+  }
+
+  private persistPageState() {
+    this.rememberQueuePage();
+    savePageListState(ReportTypingPageComponent.PAGE_STATE_KEY, {
+      page: this.queuePage,
+      pageSize: this.queuePageSize,
+      reportStatus: this.reportStatus,
+      reportQueueView: this.reportQueueView,
+      reportSearch: this.reportSearch,
+      reportSearchField: this.reportSearchField,
+      searchExact: this.searchExact,
+      queuePageMemory: { ...this.queuePageMemory },
+      logFilter: this.logFilter
+    });
+  }
+  private restorePageState() {
+    const saved = loadPageListState<{
+      page?: number;
+      pageSize?: number;
+      reportStatus?: ReportQueueStatus;
+      reportQueueView?: 'BILL' | 'REPORT';
+      reportSearch?: string;
+      reportSearchField?: QueueSearchField;
+      searchExact?: boolean;
+      queuePageMemory?: Record<string, number>;
+      logFilter?: 'ALL' | 'RESULT' | 'CORRECTION' | 'RECHECK' | 'DELIVERY' | 'CANCEL';
+    }>(ReportTypingPageComponent.PAGE_STATE_KEY);
+    if (!saved) return;
+    if ([10, 25, 50, 100].includes(Number(saved.pageSize))) this.queuePageSize = Number(saved.pageSize);
+    if (['DRAFT', 'TYPED', 'RECHECK', 'APPROVED', 'CANCELLED', 'LOG'].includes(String(saved.reportStatus || ''))) {
+      this.reportStatus = saved.reportStatus as ReportQueueStatus;
+    }
+    if (saved.reportQueueView === 'BILL' || saved.reportQueueView === 'REPORT') this.reportQueueView = saved.reportQueueView;
+    if (['NAME', 'BILL_NO', 'MOBILE', 'PATIENT_ID', 'CONSULTANT'].includes(String(saved.reportSearchField || ''))) {
+      this.reportSearchField = saved.reportSearchField as QueueSearchField;
+    }
+    if (saved.queuePageMemory && typeof saved.queuePageMemory === 'object') {
+      this.queuePageMemory = { ...saved.queuePageMemory };
+    }
+    this.searchExact = !!saved.searchExact;
+    this.reportSearch = String(saved.reportSearch || '');
+    this.queueFilterForm.controls.search.setValue(this.reportSearch, { emitEvent: false });
+    if (['ALL', 'RESULT', 'CORRECTION', 'RECHECK', 'DELIVERY', 'CANCEL'].includes(String(saved.logFilter || ''))) {
+      this.logFilter = saved.logFilter as any;
+    }
+    this.queuePage = Math.max(1, Math.floor(Number(saved.page) || this.queuePageMemory[this.queuePageMemoryKey()] || 1));
   }
   private cleanErrorMessage(message: any, fallback = 'Unexpected reporting error.'): string {
     const raw = String(message || fallback || '').trim();
@@ -1478,6 +1020,24 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     return 'Barcode pending';
   }
   quickBarcodeHasGenerated(r:any): boolean { return ['GENERATED','PARTIAL'].includes(this.quickBarcodeStatus(r)) || (+r?.quick_barcode_generated_count || 0) > 0; }
+
+  openQuickBarcode(row: any, mode: 'GENERATE' | 'RESET') {
+    if (!this.quickReporting) return;
+    const api: any = window.limsApi as any;
+    if (!api.quickBarcodeState) { this.showError('Quick Reporting barcode service is not available in this build.'); return; }
+    this.quickBarcodeModal?.open(row, mode, {
+      runGenerate: (billId, payload) => this.runAction(async () => api.quickBarcodeGenerate(billId, payload), 'Unable to generate barcode.'),
+      runReset: (billId, payload) => this.runAction(async () => api.quickBarcodeReset(billId, payload), 'Unable to reset barcode.'),
+      askConfirm: (options) => this.askInlineConfirm(options),
+      showError: (message) => this.showError(message),
+    });
+  }
+
+  async onQuickBarcodeCompleted(message: string) {
+    await this.loadReports();
+    this.showSuccess(message);
+  }
+
   private htmlSafe(value:any): string { return String(value ?? '').replace(/[&<>"']/g, (ch:string)=>({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' } as any)[ch]); }
   private prettySampleId(value:any): string { const s=String(value || '').replace(/\D/g,''); return s.length > 4 ? s.replace(/(.{2})/g,'$1-').replace(/-$/,'') : this.htmlSafe(value || '-'); }
   private async openGeneratedPdfFromHtml(html:string, title:string, filePrefix:string, fallback:string, options:any = {}){
@@ -1526,529 +1086,6 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     if (!result.count) { this.showError('No generated barcodes found in the selected pending reports.'); return; }
     const now = DateTimeSettingsService.nowInputValue();
     await this.openGeneratedPdfFromHtml(result.html, 'Bulk Barcode Labels', `bulk-barcodes-${now.slice(0,10)}`, 'Unable to generate bulk barcode PDF.', { pageSize:'CSS', width:240, height:140 });
-  }
-
-  private quickNowParts() { const v = DateTimeSettingsService.nowInputValue(); return { date:v.slice(0,10), time:v.slice(11,16) }; }
-
-  setQuickBarcodeStep(step:1|2|3) {
-    const qb = this.quickBarcodeState();
-    if (!qb) return;
-    qb.error = '';
-    if (qb.mode === 'GENERATE' && step > 1) {
-      const collectionCtx = this.quickCollectionTypeContextForState(qb);
-      if (!collectionCtx.ok) {
-        qb.step = 1;
-        qb.error = collectionCtx.error;
-        this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb));
-        return;
-      }
-    }
-    if (qb.mode === 'GENERATE' && step > 2) {
-      const specimenCtx = this.quickSelectionContextForState(qb);
-      if (!specimenCtx.ok) {
-        qb.step = 2;
-        qb.error = specimenCtx.error;
-        this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb));
-        return;
-      }
-    }
-    qb.step = step;
-    this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb));
-  }
-  trackQuickBarcodeGroup(_i:number, group:any) { return group?.key || _i; }
-  trackQuickBarcodeItem(_i:number, item:any) { return item?.item_key || item?.id || item?.test_id || _i; }
-  private recomputeQuickBarcodeState(qb:any): any {
-    if (!qb) return qb;
-    const items = ((qb.state?.flat_items || qb.state?.items || []) as any[]);
-    const pending = items.filter((x:any)=>!this.quickItemGenerated(x));
-    const selectedSet = new Set((qb.selectedItemKeys || []).map((x:any)=>String(x)));
-    const map = new Map<string, any>();
-    for (const item of items) {
-      const itemKey = this.quickItemKey(item);
-      const generated = this.quickItemGenerated(item);
-      const specimens = this.quickBarcodeItemSpecimens(item);
-      const selected = !generated && selectedSet.has(itemKey);
-      const selectedSpecimenKey = this.quickSelectedSpecimenKeyForItem(item);
-      const selectedSpecimen = specimens.find((s:any)=>this.quickSpecimenKey(s) === selectedSpecimenKey) || null;
-      item._quickSpecimens = specimens;
-      item._quickGenerated = generated;
-      item._quickSelected = selected;
-      item._quickBlocked = !generated && selected && specimens.length > 1 && !selectedSpecimenKey;
-      item._quickStatus = generated ? 'Generated' : (item._quickBlocked ? 'Select specimen' : 'Pending');
-      item._quickSpecimenModel = specimens.length <= 1 ? (specimens[0] ? this.quickSpecimenOptionValue(specimens[0]) : 0) : (selectedSpecimen ? this.quickSpecimenOptionValue(selectedSpecimen) : 0);
-      const groupKey = this.quickBarcodeItemGroupKey(item);
-      if (!map.has(groupKey)) map.set(groupKey, { key:groupKey, name:this.quickBarcodeItemParentName(item), items:[] });
-      map.get(groupKey).items.push(item);
-    }
-    const groups = Array.from(map.values()).map((group:any)=>{
-      const groupPending = (group.items || []).filter((x:any)=>!x._quickGenerated);
-      const selectedCount = groupPending.filter((x:any)=>x._quickSelected).length;
-      const generatedCount = (group.items || []).filter((x:any)=>x._quickGenerated).length;
-      const specimenNames = Array.from(new Set((group.items || []).map((item:any)=>{
-        const sp = this.quickResolvedItemSpecimen(item) || (item._quickSpecimens || [])[0];
-        return String(sp?.name || sp?.specimen_name || item?.specimen_name || '').trim();
-      }).filter(Boolean)));
-      const collectionLabels = Array.from(new Set((group.items || []).map((item:any)=>`${item?.collection_type || 'Random'} · ${item?.collect_timing || 'NOW'}`)));
-      const dateLabels = Array.from(new Set((group.items || []).map((item:any)=>this.quickBarcodeItemDateTime(item)).filter((x:string)=>x && x !== '-')));
-      const blocked = groupPending.some((x:any)=>x._quickBlocked);
-      group.pendingCount = groupPending.length;
-      group.selectedCount = selectedCount;
-      group.generatedCount = generatedCount;
-      group.allSelected = !!groupPending.length && selectedCount === groupPending.length;
-      group.someSelected = selectedCount > 0 && selectedCount < groupPending.length;
-      group.anySelected = selectedCount > 0 || generatedCount > 0;
-      group.blocked = blocked;
-      group.specimenSummary = specimenNames.length ? (specimenNames.length === 1 ? String(specimenNames[0]) : `${specimenNames.length} specimens`) : '-';
-      group.collectionSummary = collectionLabels.length ? (collectionLabels.length === 1 ? String(collectionLabels[0]) : `${collectionLabels.length} collection types`) : '-';
-      group.dateSummary = dateLabels.length ? (dateLabels.length === 1 ? String(dateLabels[0]) : `${dateLabels.length} timings`) : '-';
-      group.status = blocked ? 'Select specimen' : (!groupPending.length && generatedCount ? 'Generated' : `${selectedCount}/${groupPending.length} selected`);
-      return group;
-    });
-    qb.itemGroups = groups;
-    qb.selectedItemGroups = groups
-      .map((group:any)=>({ ...group, items:(group.items || []).filter((item:any)=>item._quickSelected) }))
-      .filter((group:any)=>(group.items || []).length);
-    qb.collectionEventItems = this.quickBuildCollectionEventItemsForState(qb);
-    qb.pendingCount = pending.length;
-    qb.selectedCount = (qb.selectedItemKeys || []).filter((k:string)=>pending.some((x:any)=>this.quickItemKey(x) === k)).length;
-    if (!qb.loading && qb.mode === 'GENERATE') {
-      const selectionCtx = this.quickCollectionTypeContextForState(qb);
-      const specimenCtx = selectionCtx.ok ? this.quickSpecimenContextForState(qb) : { ok:true, error:'' };
-      const generateCtx = selectionCtx.ok ? this.quickSelectionContextForState(qb) : selectionCtx;
-      qb.selectionValidationMessage = selectionCtx.ok ? '' : selectionCtx.error;
-      qb.specimenValidationMessage = specimenCtx.ok ? '' : specimenCtx.error;
-      const step = +(qb.step || 1);
-      qb.validationMessage = step <= 1 ? qb.selectionValidationMessage : (step === 2 ? qb.specimenValidationMessage : (generateCtx.ok ? '' : generateCtx.error));
-    } else {
-      qb.selectionValidationMessage = '';
-      qb.specimenValidationMessage = '';
-      qb.validationMessage = '';
-    }
-    return { ...qb };
-  }
-  private quickCollectionTypeContextForState(qb:any): any {
-    const items = ((qb.state?.flat_items || qb.state?.items || []) as any[]).filter((x:any)=>!this.quickItemGenerated(x));
-    const selectedKeys = new Set((qb.selectedItemKeys || []).map((x:any)=>String(x)));
-    const selectedItems = items.filter((x:any)=>selectedKeys.has(this.quickItemKey(x)));
-    if (!selectedItems.length) return { ok:false, error:'Select at least one pending item.' };
-    const configuredItems = selectedItems
-      .map((item:any)=>({ item, key:this.quickConfiguredCollectionKey(item), label:this.quickConfiguredCollectionLabel(item) }))
-      .filter((x:any)=>!!x.key);
-    const collectionKeys = Array.from(new Set(configuredItems.map((x:any)=>x.key)));
-    if (collectionKeys.length > 1) {
-      return { ok:false, error:this.quickPrettyCollectionConflictMessage(configuredItems) };
-    }
-    return { ok:true, collectionKey:String(collectionKeys[0] || '') };
-  }
-
-  private quickPrettyCollectionConflictMessage(configuredItems:any[]): string {
-    const grouped = new Map<string, Map<string, string[]>>();
-    for (const x of configuredItems || []) {
-      const label = String(x?.label || 'Configured collection').trim() || 'Configured collection';
-      const groupName = this.quickBarcodeItemParentName(x?.item);
-      const testName = String(x?.item?.test_name || 'Selected test').trim() || 'Selected test';
-      if (!grouped.has(label)) grouped.set(label, new Map<string, string[]>());
-      const profileMap = grouped.get(label)!;
-      if (!profileMap.has(groupName)) profileMap.set(groupName, []);
-      profileMap.get(groupName)!.push(testName);
-    }
-    const parts:string[] = [
-      'Collection type conflict',
-      '',
-      'You selected items from different predefined collection timings.',
-      'Choose only one timing group, deselect conflicting items, or use "Only this group".',
-      ''
-    ];
-    for (const [label, profileMap] of grouped.entries()) {
-      parts.push(label);
-      for (const [profileName, tests] of profileMap.entries()) {
-        parts.push(`  ${profileName}`);
-        for (const testName of tests) parts.push(`    - ${testName}`);
-      }
-      parts.push('');
-    }
-    return parts.join('\n').trim();
-  }
-
-  private quickSpecimenContextForState(qb:any): any {
-    const items = ((qb.state?.flat_items || qb.state?.items || []) as any[]).filter((x:any)=>!this.quickItemGenerated(x));
-    const selectedKeys = new Set((qb.selectedItemKeys || []).map((x:any)=>String(x)));
-    const selectedItems = items.filter((x:any)=>selectedKeys.has(this.quickItemKey(x)));
-    if (!selectedItems.length) return { ok:false, error:'Select at least one pending item.' };
-    const missing:string[] = [];
-    for (const item of selectedItems) {
-      const specimens = this.quickBarcodeItemSpecimens(item);
-      const resolved = this.quickResolvedItemSpecimen(item);
-      if (specimens.length > 1 && !resolved) missing.push(`${this.quickBarcodeItemParentName(item)} / ${item?.test_name || 'Selected test'}`);
-    }
-    if (missing.length) return { ok:false, error:'Select specimen for:\n' + missing.map(x=>`  - ${x}`).join('\n') };
-    return { ok:true };
-  }
-  private quickSelectionContextForState(qb:any): any {
-    const items = ((qb.state?.flat_items || qb.state?.items || []) as any[]).filter((x:any)=>!this.quickItemGenerated(x));
-    const selectedKeys = new Set((qb.selectedItemKeys || []).map((x:any)=>String(x)));
-    const selectedItems = items.filter((x:any)=>selectedKeys.has(this.quickItemKey(x)));
-    if (!selectedItems.length) return { ok:false, error:'Select at least one pending item.' };
-    const itemSpecimens:any[] = [];
-    const itemCollectionEvents:any[] = [];
-    for (const item of selectedItems) {
-      const specimens = this.quickBarcodeItemSpecimens(item);
-      const resolved = this.quickResolvedItemSpecimen(item);
-      if (specimens.length > 1 && !resolved) return { ok:false, error:`${item?.test_name || 'Selected test'} has multiple specimens. Select exactly one specimen for this item.` };
-      const finalSpecimen = resolved || specimens[0] || item;
-      const itemKey = this.quickItemKey(item);
-      itemSpecimens.push({ item_key:itemKey, specimen_key:this.quickSpecimenKey(finalSpecimen), specimen_type_id:+finalSpecimen?.id || +finalSpecimen?.specimen_type_id || +item?.specimen_type_id || 0, specimen_name:String(finalSpecimen?.name || finalSpecimen?.specimen_name || item?.specimen_name || 'Specimen') });
-      const ev: any = qb.itemCollectionEvents?.[itemKey] || {};
-      itemCollectionEvents.push({ item_key:itemKey, collection_date:String(ev.collection_date || qb.collectionDate || '').trim(), collection_time:String(ev.collection_time || qb.collectionTime || '').trim() });
-    }
-    const configuredItems = selectedItems
-      .map((item:any)=>({ item, key:this.quickConfiguredCollectionKey(item), label:this.quickConfiguredCollectionLabel(item) }))
-      .filter((x:any)=>!!x.key);
-    const collectionKeys = Array.from(new Set(configuredItems.map((x:any)=>x.key)));
-    if (collectionKeys.length > 1) {
-      return { ok:false, error:this.quickPrettyCollectionConflictMessage(configuredItems) };
-    }
-    return { ok:true, specimenKey:'', collectionKey:String(collectionKeys[0] || ''), collection:null, itemSpecimens, itemCollectionEvents };
-  }
-  private quickBuildCollectionEventItemsForState(qb:any): any[] {
-    if (!qb || qb.mode !== 'GENERATE') return [];
-    const items = ((qb.state?.flat_items || qb.state?.items || []) as any[]).filter((x:any)=>!this.quickItemGenerated(x));
-    const selectedKeys = new Set((qb.selectedItemKeys || []).map((x:any)=>String(x)));
-    const events = qb.itemCollectionEvents || {};
-    return items
-      .filter((item:any)=>selectedKeys.has(this.quickItemKey(item)))
-      .map((item:any)=>{
-        const key = this.quickItemKey(item);
-        const sp = this.quickResolvedItemSpecimen(item) || this.quickBarcodeItemSpecimens(item)[0] || item;
-        const override = events[key] || {};
-        const collectionDate = String(override.collection_date || qb.collectionDate || '').trim();
-        const collectionTime = String(override.collection_time || qb.collectionTime || '').trim();
-        return {
-          item,
-          item_key:key,
-          test_name:item?.test_name || 'Selected test',
-          group_name:this.quickBarcodeItemParentName(item),
-          specimen_name:String(sp?.name || sp?.specimen_name || item?.specimen_name || 'Specimen'),
-          collection_type:String(item?.collection_type || item?.sample_type || qb.collectionType || 'Random'),
-          collect_timing:String(item?.collect_timing || 'NOW'),
-          collection_date:collectionDate,
-          collection_time:collectionTime
-        };
-      });
-  }
-  trackQuickBarcodeEventItem(_i:number, ev:any) { return ev?.item_key || _i; }
-  private quickSetItemCollectionEvent(item:any, patch:any) {
-    const qb = this.quickBarcodeState();
-    if (!qb) return;
-    const key = this.quickItemKey(item);
-    if (!key) return;
-    qb.itemCollectionEvents = { ...(qb.itemCollectionEvents || {}) };
-    const current = qb.itemCollectionEvents[key] || { collection_date: qb.collectionDate || '', collection_time: qb.collectionTime || '' };
-    qb.itemCollectionEvents[key] = { ...current, ...patch };
-    qb.error = '';
-    this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb));
-  }
-  onQuickBarcodeItemCollectionDateChange(item:any, value:string) { this.quickSetItemCollectionEvent(item, { collection_date:String(value || '').trim() }); }
-  onQuickBarcodeItemCollectionTimeChange(item:any, value:string) { this.quickSetItemCollectionEvent(item, { collection_time:String(value || '').trim() }); }
-  onQuickBarcodeDefaultDateTimeChange() {
-    const qb = this.quickBarcodeState();
-    if (!qb) return;
-    qb.error = '';
-    this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb));
-  }
-
-  quickBarcodeSelectOnlyGroup(group:any) {
-    const qb = this.quickBarcodeState();
-    if (!qb || !group) return;
-    qb.selectedItemKeys = (group.items || []).filter((x:any)=>!this.quickItemGenerated(x)).map((x:any)=>this.quickItemKey(x)).filter(Boolean);
-    qb.error = '';
-    this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb));
-  }
-  selectedQuickBarcodeSpecimen(): any {
-    const qb = this.quickBarcodeState();
-    if (!qb) return null;
-    return (qb.state?.specimens || []).find((x:any)=>x.key === qb.selectedSpecimenKey) || null;
-  }
-  quickCollectionTests(c:any): string { return (c?.items || []).map((x:any)=>x.test_name).filter(Boolean).slice(0,4).join(', ') + ((c?.items || []).length > 4 ? '…' : ''); }
-  quickFlatItems(): any[] { const qb = this.quickBarcodeState(); return qb?.state?.flat_items || qb?.state?.items || []; }
-  quickBarcodeItemParentName(item:any): string {
-    const sourceName = String(item?.source_profile_name || '').trim();
-    if (sourceName) return sourceName;
-    const profileName = String(item?.profile_name || item?.master_name || item?.group_name || item?.panel_name || item?.package_name || '').trim();
-    if (profileName) return profileName;
-    return 'Individual tests';
-  }
-  private quickBarcodeItemGroupKey(item:any): string {
-    const sourceId = item?.source_profile_id || item?.profile_id || item?.master_id || item?.group_id || item?.panel_id || item?.package_id || '';
-    const sourceName = this.quickBarcodeItemParentName(item);
-    if (sourceId) return `P|${String(sourceId)}`;
-    return `I|${sourceName.toUpperCase()}`;
-  }
-  quickBarcodeItemGroups(): any[] {
-    const map = new Map<string, any>();
-    for (const item of this.quickFlatItems()) {
-      const key = this.quickBarcodeItemGroupKey(item);
-      if (!map.has(key)) map.set(key, { key, name:this.quickBarcodeItemParentName(item), items:[] });
-      map.get(key).items.push(item);
-    }
-    return Array.from(map.values());
-  }
-  private quickBarcodeGroupPendingItems(group:any): any[] { return (group?.items || []).filter((x:any)=>!this.quickItemGenerated(x)); }
-  quickBarcodeGroupPendingCount(group:any): number { return this.quickBarcodeGroupPendingItems(group).length; }
-  quickBarcodeGroupGeneratedCount(group:any): number { return (group?.items || []).filter((x:any)=>this.quickItemGenerated(x)).length; }
-  quickBarcodeGroupSelectedCount(group:any): number { return this.quickBarcodeGroupPendingItems(group).filter((x:any)=>this.quickItemSelected(x)).length; }
-  quickBarcodeGroupAllSelected(group:any): boolean { const pending = this.quickBarcodeGroupPendingItems(group); return !!pending.length && pending.every((x:any)=>this.quickItemSelected(x)); }
-  quickBarcodeGroupSomeSelected(group:any): boolean { const n = this.quickBarcodeGroupSelectedCount(group); const t = this.quickBarcodeGroupPendingCount(group); return n > 0 && n < t; }
-  quickBarcodeGroupAnySelected(group:any): boolean { return this.quickBarcodeGroupSelectedCount(group) > 0 || this.quickBarcodeGroupGeneratedCount(group) > 0; }
-  toggleQuickBarcodeGroup(group:any, checked:boolean) {
-    const qb = this.quickBarcodeState();
-    if (!qb) return;
-    const set = new Set(qb.selectedItemKeys || []);
-    for (const item of this.quickBarcodeGroupPendingItems(group)) {
-      const key = this.quickItemKey(item);
-      if (!key) continue;
-      checked ? set.add(key) : set.delete(key);
-    }
-    qb.selectedItemKeys = Array.from(set);
-    qb.error = '';
-    this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb));
-  }
-  quickBarcodeGroupSpecimenSummary(group:any): string {
-    const names = Array.from(new Set((group?.items || []).map((item:any)=>{
-      const sp = this.quickResolvedItemSpecimen(item) || this.quickBarcodeItemSpecimens(item)[0];
-      return String(sp?.name || sp?.specimen_name || item?.specimen_name || '').trim();
-    }).filter(Boolean)));
-    if (!names.length) return '-';
-    if (names.length === 1) return String(names[0]);
-    return `${names.length} specimens`;
-  }
-  quickBarcodeGroupCollectionSummary(group:any): string {
-    const labels = Array.from(new Set((group?.items || []).map((item:any)=>`${item?.collection_type || 'Random'} · ${item?.collect_timing || 'NOW'}`)));
-    if (!labels.length) return '-';
-    if (labels.length === 1) return String(labels[0]);
-    return `${labels.length} collection types`;
-  }
-  quickBarcodeGroupDateSummary(group:any): string {
-    const labels = Array.from(new Set((group?.items || []).map((item:any)=>this.quickBarcodeItemDateTime(item)).filter((x:string)=>x && x !== '-')));
-    if (!labels.length) return '-';
-    if (labels.length === 1) return String(labels[0]);
-    return `${labels.length} timings`;
-  }
-  quickBarcodeGroupBlocked(group:any): boolean { return this.quickBarcodeGroupPendingItems(group).some((item:any)=>this.quickBarcodeItemBlocked(item)); }
-  quickBarcodeGroupStatus(group:any): string {
-    if (this.quickBarcodeGroupBlocked(group)) return 'Select specimen';
-    const pending = this.quickBarcodeGroupPendingCount(group);
-    const selected = this.quickBarcodeGroupSelectedCount(group);
-    const generated = this.quickBarcodeGroupGeneratedCount(group);
-    if (!pending && generated) return 'Generated';
-    return `${selected}/${pending} selected`;
-  }
-  quickItemKey(item:any): string { return String(item?.item_key || item?.id || item?.test_id || ''); }
-  quickSpecimenKey(s:any): string { const rawKey = String(s?.key || '').trim(); if (rawKey) return rawKey; const id = +s?.id || +s?.specimen_type_id || 0; return id ? `ID:${id}` : `NAME:${String(s?.name || s?.specimen_name || 'Specimen').trim().toUpperCase()}`; }
-  quickSpecimenOptionValue(s:any): any { const id = +s?.id || +s?.specimen_type_id || 0; return id || this.quickSpecimenKey(s); }
-  quickItemGenerated(item:any): boolean { return !!String(item?.sample_id || item?.barcode || '').trim(); }
-  quickPendingItems(): any[] { return this.quickFlatItems().filter(x => !this.quickItemGenerated(x)); }
-  quickPendingItemCount(): number { return this.quickPendingItems().length; }
-  quickItemSelected(item:any): boolean { const qb = this.quickBarcodeState(); return !!qb && (qb.selectedItemKeys || []).includes(this.quickItemKey(item)); }
-  quickSelectedItemCount(): number { const qb = this.quickBarcodeState(); if (!qb) return 0; const pending = new Set(this.quickPendingItems().map(x => this.quickItemKey(x))); return (qb.selectedItemKeys || []).filter((k:string)=>pending.has(k)).length; }
-  quickAllItemsSelected(): boolean { const items = this.quickPendingItems(); return !!items.length && this.quickSelectedItemCount() === items.length; }
-  quickSomeItemsSelected(): boolean { const n = this.quickSelectedItemCount(); const total = this.quickPendingItems().length; return n > 0 && n < total; }
-  toggleQuickBarcodeAllItems(checked:boolean) { const qb = this.quickBarcodeState(); if (!qb) return; qb.selectedItemKeys = checked ? this.quickPendingItems().map((x:any)=>this.quickItemKey(x)).filter(Boolean) : []; qb.error = ''; this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb)); }
-  toggleQuickBarcodeItem(item:any, checked:boolean) { const qb = this.quickBarcodeState(); if (!qb || this.quickItemGenerated(item)) return; const key = this.quickItemKey(item); const set = new Set(qb.selectedItemKeys || []); checked ? set.add(key) : set.delete(key); qb.selectedItemKeys = Array.from(set); qb.error = ''; this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb)); }
-  quickBarcodeItemSpecimens(item:any): any[] {
-    const opts = Array.isArray(item?.specimen_options) ? item.specimen_options : [];
-    const list = opts.length ? opts : [{ id:+item?.specimen_type_id || 0, name:item?.specimen_name || 'Specimen' }];
-    const seen = new Set<string>();
-    return list.map((s:any)=>({ key:String(s?.key || '').trim(), id:+s?.id || +s?.specimen_type_id || 0, name:String(s?.name || s?.specimen_name || item?.specimen_name || 'Specimen').trim() || 'Specimen' }))
-      .filter((s:any)=>{ const key = this.quickSpecimenKey(s); if (seen.has(key)) return false; seen.add(key); return true; });
-  }
-  quickSelectedSpecimenKeyForItem(item:any): string {
-    const qb = this.quickBarcodeState();
-    const key = this.quickItemKey(item);
-    const specimens = this.quickBarcodeItemSpecimens(item);
-    if (!qb || !key) return specimens.length === 1 ? this.quickSpecimenKey(specimens[0]) : '';
-    const selected = qb.selectedItemSpecimenKeys?.[key] || '';
-    if (selected) return selected;
-    return specimens.length === 1 ? this.quickSpecimenKey(specimens[0]) : '';
-  }
-  quickSpecimenModelValue(item:any): any {
-    const specimens = this.quickBarcodeItemSpecimens(item);
-    if (specimens.length <= 1) return specimens[0] ? this.quickSpecimenOptionValue(specimens[0]) : 0;
-    const selectedKey = this.quickSelectedSpecimenKeyForItem(item);
-    if (!selectedKey) return 0;
-    const selected = specimens.find((s:any)=>this.quickSpecimenKey(s) === selectedKey);
-    return selected ? this.quickSpecimenOptionValue(selected) : 0;
-  }
-  onQuickBarcodeItemSpecimenChange(item:any, specimenValue:any) {
-    const qb = this.quickBarcodeState();
-    if (!qb || this.quickItemGenerated(item)) return;
-    const itemKey = this.quickItemKey(item);
-    const specimens = this.quickBarcodeItemSpecimens(item);
-    const found = specimens.find((s:any)=>String(this.quickSpecimenOptionValue(s)) === String(specimenValue));
-    qb.selectedItemSpecimenKeys = { ...(qb.selectedItemSpecimenKeys || {}) };
-    if (found) {
-      item.specimen_type_id = this.quickSpecimenOptionValue(found);
-      item.specimen_name = found.name;
-      qb.selectedItemSpecimenKeys[itemKey] = this.quickSpecimenKey(found);
-    } else {
-      item.specimen_type_id = 0;
-      item.specimen_name = '';
-      delete qb.selectedItemSpecimenKeys[itemKey];
-    }
-    qb.error = '';
-    this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb));
-  }
-  private quickResolvedItemSpecimen(item:any): any {
-    const specimens = this.quickBarcodeItemSpecimens(item);
-    if (specimens.length === 1) return specimens[0];
-    const selectedKey = this.quickSelectedSpecimenKeyForItem(item);
-    return specimens.find((s:any)=>this.quickSpecimenKey(s) === selectedKey) || null;
-  }
-  quickBarcodeItemBlocked(item:any): boolean { return !this.quickItemGenerated(item) && this.quickItemSelected(item) && this.quickBarcodeItemSpecimens(item).length > 1 && !this.quickSelectedSpecimenKeyForItem(item); }
-  quickBarcodeItemStatus(item:any): string { if (this.quickItemGenerated(item)) return 'Generated'; if (this.quickBarcodeItemBlocked(item)) return 'Select specimen'; return 'Pending'; }
-  quickBarcodeItemDateTime(item:any): string { return String(item?.collection_datetime || [item?.collection_date, item?.collection_time].filter(Boolean).join(' ') || item?.expected_collect_at || '-'); }
-  private quickSelectedPendingItems(): any[] { const qb = this.quickBarcodeState(); if (!qb) return []; const keys = new Set(qb.selectedItemKeys || []); return this.quickPendingItems().filter(x => keys.has(this.quickItemKey(x))); }
-  private quickCollectionForItem(item:any, specimenKey:string): any {
-    const qb = this.quickBarcodeState();
-    const sp = (qb?.state?.specimens || []).find((x:any)=>x.key === specimenKey);
-    const key = this.quickItemKey(item);
-    return (sp?.collections || []).find((c:any)=>(c.items || []).some((it:any)=>this.quickItemKey(it) === key)) || null;
-  }
-
-  private quickConfiguredCollectionKey(item:any): string {
-    if (!this.quickHasConfiguredCollectionType(item)) return '';
-    return [String(item?.collection_type || item?.sample_type || 'Random').trim().toUpperCase(), String(item?.collect_timing || 'NOW').trim().toUpperCase(), String(item?.expected_collect_at || '').trim(), String(item?.collection_datetime || '').trim()].join('|');
-  }
-  private quickConfiguredCollectionLabel(item:any): string {
-    const type = String(item?.collection_type || item?.sample_type || 'Random').trim() || 'Random';
-    const timing = String(item?.collect_timing || 'NOW').trim() || 'NOW';
-    const expected = String(item?.expected_collect_at || item?.collection_datetime || '').trim();
-    return [type, timing, expected].filter(Boolean).join(' · ');
-  }
-  private quickHasConfiguredCollectionType(item:any): boolean {
-    if (item?.collection_type_preconfigured === true || item?.collection_type_preconfigured === 1) return true;
-    const rule = String(item?.collection_rule || '').trim().toUpperCase();
-    if (rule && rule !== 'NORMAL' && rule !== 'RANDOM' && rule !== 'NONE') return true;
-    const timing = String(item?.collect_timing || '').trim().toUpperCase();
-    if (timing && timing !== 'NOW') return true;
-    if (String(item?.expected_collect_at || '').trim()) return true;
-    return false;
-  }
-  private quickSelectionContext(): any {
-    const qb = this.quickBarcodeState();
-    const items = this.quickSelectedPendingItems();
-    if (!items.length) return { ok:false, error:'Select at least one pending item.' };
-    const itemSpecimens:any[] = [];
-    const itemCollectionEvents:any[] = [];
-    for (const item of items) {
-      const specimens = this.quickBarcodeItemSpecimens(item);
-      const resolved = this.quickResolvedItemSpecimen(item);
-      if (specimens.length > 1 && !resolved) return { ok:false, error:`${item?.test_name || 'Selected test'} has multiple specimens. Select exactly one specimen for this item.` };
-      const finalSpecimen = resolved || specimens[0] || item;
-      const itemKey = this.quickItemKey(item);
-      itemSpecimens.push({ item_key:itemKey, specimen_key:this.quickSpecimenKey(finalSpecimen), specimen_type_id:+finalSpecimen?.id || +finalSpecimen?.specimen_type_id || +item?.specimen_type_id || 0, specimen_name:String(finalSpecimen?.name || finalSpecimen?.specimen_name || item?.specimen_name || 'Specimen') });
-      const ev: any = qb?.itemCollectionEvents?.[itemKey] || {};
-      itemCollectionEvents.push({ item_key:itemKey, collection_date:String(ev.collection_date || qb?.collectionDate || '').trim(), collection_time:String(ev.collection_time || qb?.collectionTime || '').trim() });
-    }
-    const configuredItems = items
-      .map((item:any)=>({ item, key:this.quickConfiguredCollectionKey(item), label:this.quickConfiguredCollectionLabel(item) }))
-      .filter((x:any)=>!!x.key);
-    const collectionKeys = Array.from(new Set(configuredItems.map((x:any)=>x.key)));
-    if (collectionKeys.length > 1) {
-      return { ok:false, error:this.quickPrettyCollectionConflictMessage(configuredItems) };
-    }
-    return { ok:true, specimenKey:'', collectionKey:String(collectionKeys[0] || ''), collection:null, itemSpecimens, itemCollectionEvents };
-  }
-  quickBarcodeValidationMessage(): string { const qb = this.quickBarcodeState(); return qb?.validationMessage || ''; }
-  quickSelectedCollectionLabel(): string { const qb = this.quickBarcodeState(); const sp = this.selectedQuickBarcodeSpecimen(); const col = (sp?.collections || []).find((c:any)=>c.key === qb?.selectedCollectionKey); return col ? `${col.collection_type || 'Random'} · ${col.collect_timing || 'NOW'}` : 'Select one'; }
-  selectQuickBarcodeSpecimen(key:string) {
-    const qb = this.quickBarcodeState(); if (!qb) return;
-    qb.selectedSpecimenKey = key;
-    const sp = (qb.state?.specimens || []).find((x:any)=>x.key === key);
-    const first = (sp?.collections || [])[0];
-    qb.selectedCollectionKey = first?.key || '';
-    if (first?.collection_type) qb.collectionType = ['Random','Fasting','Post-prandial','Timed'].includes(first.collection_type) ? first.collection_type : 'Other';
-    qb.manualCollectionType = qb.collectionType === 'Other' ? (first?.collection_type || '') : '';
-    this.quickBarcodeState.set({...qb});
-  }
-  selectQuickBarcodeCollection(c:any) {
-    const qb = this.quickBarcodeState(); if (!qb) return;
-    qb.selectedCollectionKey = c?.key || '';
-    const ct = String(c?.collection_type || 'Random');
-    qb.collectionType = ['Random','Fasting','Post-prandial','Timed'].includes(ct) ? ct : 'Other';
-    qb.manualCollectionType = qb.collectionType === 'Other' ? ct : '';
-    this.quickBarcodeState.set({...qb});
-  }
-  async openQuickBarcode(row:any, mode:'GENERATE'|'RESET') {
-    if (!this.quickReporting) return;
-    const api:any = window.limsApi as any;
-    if (!api.quickBarcodeState) { this.showError('Quick Reporting barcode service is not available in this build.'); return; }
-    const parts = this.quickNowParts();
-    const emptyState = { total:0, generated_count:0, pending_count:0, specimens:[], flat_items:[], items:[], generated_collections:[] };
-    this.quickBarcodeState.set(this.recomputeQuickBarcodeState({ mode, row, state:emptyState, selectedSpecimenKey:'', selectedCollectionKey:'', collectionDate:parts.date, collectionTime:parts.time, collectionType:'Random', manualCollectionType:'', selectedItemKeys:[], selectedItemSpecimenKeys:{}, itemCollectionEvents:{}, error:'', loading:true, step:1 } as any));
-    let state:any = null;
-    try {
-      state = await Promise.race([
-        api.quickBarcodeState(row.id),
-        new Promise((_, reject)=>setTimeout(()=>reject(new Error('Barcode details did not load. Backend did not respond within 8 seconds.')), 8000))
-      ]);
-    } catch (err:any) {
-      const current = this.quickBarcodeState();
-      if (current) this.quickBarcodeState.set({...current, loading:false, error:err?.message || String(err || 'Unable to load barcode details.')});
-      return;
-    }
-    if (!state) {
-      const current = this.quickBarcodeState();
-      if (current) this.quickBarcodeState.set({...current, loading:false, error:'Unable to load barcode details. Empty response from backend.'});
-      return;
-    }
-    const specimens = state.specimens || [];
-    const generated = state.generated_collections || [];
-    if (mode === 'GENERATE' && state.total > 0 && state.generated_count >= state.total) {
-      const current = this.quickBarcodeState();
-      if (current) this.quickBarcodeState.set({...current, state, loading:false, error:'Barcode already generated for all samples in this bill. Please use Reset Barcode if you want to regenerate.'});
-      return;
-    }
-    if (mode === 'RESET' && !generated.length) {
-      const current = this.quickBarcodeState();
-      if (current) this.quickBarcodeState.set({...current, state, loading:false, error:'No barcode generated to reset.'});
-      return;
-    }
-    const sp = specimens[0] || null;
-    const firstPending = ((state.flat_items || state.items || []) as any[]).find((x:any)=>!(x.sample_id || x.barcode)) || null;
-    const col = mode === 'RESET' ? (generated[0] || null) : null;
-    const defaultCollectionType = mode === 'RESET' ? (col?.collection_type || 'Random') : (firstPending?.collection_type || firstPending?.sample_type || 'Random');
-    this.quickBarcodeState.set(this.recomputeQuickBarcodeState({ mode, row, state, selectedSpecimenKey: mode === 'RESET' ? (sp?.key || '') : '', selectedCollectionKey: mode === 'RESET' ? (col?.key || '') : '', collectionDate: parts.date, collectionTime: parts.time, collectionType: defaultCollectionType && ['Random','Fasting','Post-prandial','Timed'].includes(defaultCollectionType) ? defaultCollectionType : (defaultCollectionType ? 'Other' : 'Random'), manualCollectionType: defaultCollectionType && !['Random','Fasting','Post-prandial','Timed'].includes(defaultCollectionType) ? defaultCollectionType : '', selectedItemKeys:(state.flat_items || state.items || []).filter((x:any)=>!(x.sample_id || x.barcode)).map((x:any)=>String(x.item_key || x.id || x.test_id || '')).filter(Boolean), selectedItemSpecimenKeys:{}, itemCollectionEvents:{}, error:'', loading:false, step:1 } as any));
-  }
-  async confirmQuickBarcodeGenerate() {
-    const qb = this.quickBarcodeState(); if (!qb) return;
-    qb.error = '';
-    const collectionType = qb.collectionType === 'Other' ? String(qb.manualCollectionType || '').trim() : qb.collectionType;
-    const ctx = this.quickSelectionContext();
-    if (!ctx.ok) { qb.error = ctx.error; this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb)); return; }
-    if (!collectionType) { qb.error = 'Collection type is required.'; this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb)); return; }
-    qb.selectedSpecimenKey = ctx.specimenKey || '';
-    qb.selectedCollectionKey = ctx.collectionKey || '';
-    this.quickBarcodeState.set(this.recomputeQuickBarcodeState(qb));
-    const api:any = window.limsApi as any;
-    const result = await this.runAction(async()=>api.quickBarcodeGenerate(qb.row.id, { collection_key:ctx.collectionKey, item_keys:qb.selectedItemKeys, item_specimens:ctx.itemSpecimens || [], item_collection_events:ctx.itemCollectionEvents || [], collection_date:qb.collectionDate, collection_time:qb.collectionTime, collection_type:collectionType }), 'Unable to generate barcode.');
-    if (!result) return;
-    this.quickBarcodeState.set(null);
-    await this.loadReports();
-    this.showSuccess(`Barcode generated. Sample ${result.sample_id || result.sample_ids || ''} assigned to ${result.affected_count || 0} item(s).`);
-  }
-  async confirmQuickBarcodeReset(all:boolean) {
-    const qb = this.quickBarcodeState(); if (!qb) return;
-    qb.error = '';
-    if (!all && !qb.selectedCollectionKey) { qb.error = 'Please select which collection to revert.'; this.quickBarcodeState.set({...qb}); return; }
-    const ok = await this.askInlineConfirm({ title: all ? 'Reset all barcode collections?' : 'Reset selected collection?', message: all ? 'This will revert all Quick Reporting barcode/sample details for this bill.' : 'This will revert only the selected Quick Reporting collection.', details:'Result values and report typing data will not be cleared.', confirmText: all ? 'Reset all' : 'Reset selected', cancelText:'Cancel' });
-    if (!ok) return;
-    const api:any = window.limsApi as any;
-    const result = await this.runAction(async()=>api.quickBarcodeReset(qb.row.id, all ? { mode:'ALL' } : { collection_key:qb.selectedCollectionKey }), 'Unable to reset barcode.');
-    if (!result) return;
-    this.quickBarcodeState.set(null);
-    await this.loadReports();
-    this.showSuccess(`Barcode reset for ${result.affected_count || 0} item(s).`);
   }
 
   async reload() { await this.loadReports(); }
@@ -2130,6 +1167,10 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     if (!this.quickReporting) return;
     this.queuePageMemory[this.queuePageMemoryKey()] = Math.max(1, this.queuePage || 1);
   }
+  private rememberAndPersistQueuePage() {
+    this.rememberQueuePage();
+    this.persistPageState();
+  }
   private restoreQueuePage() {
     if (!this.quickReporting) { this.queuePage = 1; return; }
     this.queuePage = Math.max(1, +this.queuePageMemory[this.queuePageMemoryKey()] || 1);
@@ -2143,22 +1184,23 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     const total = this.queueTotalPages();
     if (this.queuePage > total) this.queuePage = total;
     if (this.queuePage < 1) this.queuePage = 1;
-    this.rememberQueuePage();
+    this.rememberAndPersistQueuePage();
   }
   setQueuePage(page: number) {
     const next = Math.max(1, Math.min(this.queueTotalPages(), Math.floor(+page || 1)));
     if (next === this.queuePage && this.reports().length) {
-      this.rememberQueuePage();
+      this.rememberAndPersistQueuePage();
       return;
     }
     this.queuePage = next;
-    this.rememberQueuePage();
+    this.rememberAndPersistQueuePage();
     if (this.quickReporting) void this.loadReports();
   }
   setQueuePageSize(size: number) {
     const next = [10, 25, 50, 100].includes(+size) ? +size : 25;
     this.queuePageSize = next;
     this.resetQueuePage();
+    this.persistPageState();
     if (this.quickReporting) void this.loadReports();
   }
   queueTotalPages(): number {
@@ -2305,6 +1347,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     this.restoreDateRangeForStatus(this.reportStatus);
     this.restoreQueuePage();
     this.pendingSummarySelected.clear();
+    this.persistPageState();
     void this.loadReports();
   }
 
@@ -2351,6 +1394,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     this.restoreQueuePage();
     this.queueExpanded.clear();
     this.pendingSummarySelected.clear();
+    this.persistPageState();
     if (this.quickReporting) void this.loadReports();
     else this.ensureQueuePageInRange();
   }
@@ -2391,7 +1435,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       // or over-specific collection workflow key filters everything out, fall
       // back to the full report-level status filter instead of showing a wrong
       // collection workflow error.
-      if (!this.reportableItems(vm).length && false && groupKey && ['TYPED', 'ENTERED', 'WAITING_APPROVAL', 'APPROVED'].includes(filterStatus)) {
+      if (!this.reportableItems(vm).length && groupKey && ['TYPED', 'ENTERED', 'WAITING_APPROVAL', 'APPROVED'].includes(filterStatus)) {
         const fallbackVm = this.toReportVm(raw);
         this.filterReportItemsForQueue(fallbackVm, filterStatus, '', source);
         if (this.reportableItems(fallbackVm).length) {
@@ -2422,6 +1466,8 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     const currentStatus = this.normalizeStatus(requestedStatus || report.status);
     this.workspaceMode.set(this.recheckEntryMode ? 'ENTRY' : currentStatus === 'APPROVED' ? 'APPROVED' : currentStatus === 'TYPED' ? 'APPROVE' : 'ENTRY');
     this.setCriticalNotice(report);
+    this.schedulePrefetchPreviousResults(report);
+    void this.refreshAvailableChartLinks(report);
   }
   async openFinishedReportForEdit(ref:any) {
     await this.openReport(ref, 'DRAFT');
@@ -2434,10 +1480,14 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
 
   closeReport() {
     this.recheckEntryMode = false;
+    this.cancelPrefetchPreviousResults();
+    this.previousByTestId.set({});
+    this.historyPagesNamesOpen.set(false);
+    this.availableChartLinks.set([]);
+    this.closeHistoryModal();
     this.selectedReport.set(null);
     this.criticalNotice.set('');
     this.errorMessage.set('');
-    this.historyState.set(null);
     this.pdfPreview.set(null);
     this.reopenState.set(null);
     this.rejectState.set(null);
@@ -2508,18 +1558,24 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       const info = this.analyzeSingleTestPlacement(items, printDefaults.singleTestPlacement);
       if (!info.hasBoth) return printDefaults.singleTestPlacement;
       if (info.customAvailable) {
-        const keepCustom = window.confirm(
-          'Single-test order was customized in report typing.\n\n' +
-          'Press OK to print with Custom typing order.\n' +
-          'Press Cancel to choose Beginning or End for this print.'
-        );
+        const keepCustom = await this.uiDialog.confirm({
+          title: 'Single-test print order',
+          message: 'Single-test order was customized in report typing.',
+          details: 'Continue to print with Custom typing order, or cancel to choose Beginning or End for this print.',
+          tone: 'info',
+          confirmText: 'Use custom order',
+          cancelText: 'Choose position'
+        });
         if (keepCustom) return 'CUSTOM';
       }
-      const below = window.confirm(
-        'Single tests position inside each department.\n\n' +
-        'Press OK to print single tests at the END.\n' +
-        'Press Cancel to print single tests at the BEGINNING.'
-      );
+      const below = await this.uiDialog.confirm({
+        title: 'Single tests position',
+        message: 'Where should single tests print inside each department?',
+        details: 'Choose End or Beginning for this print.',
+        tone: 'info',
+        confirmText: 'Print at end',
+        cancelText: 'Print at beginning'
+      });
       return below ? 'DEPARTMENT' : 'TOP';
     } catch {}
     return 'DEPARTMENT';
@@ -2857,7 +1913,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     return (items || []).filter((x:any)=>x?.test_id && this.isPendingResultItem(x)).map((x:any)=>({label:`${x.source_profile_name ? x.source_profile_name + ': ' : ''}${x.test_name || 'Pending test'}`}));
   }
   approvedActionTitle(action: ApprovedAction): string { return action==='PDF' ? 'Export PDF' : action==='PRINT' ? 'Print' : action==='EMAIL' ? 'Email' : action==='WHATSAPP' ? 'WhatsApp' : action==='SMS' ? 'SMS' : 'View'; }
-  approvedActionButton(action: ApprovedAction): string { return action==='PDF' ? 'Export selected reports' : action==='PRINT' ? 'Print selected reports' : action==='EMAIL' ? 'Email selected' : action==='WHATSAPP' ? 'Send via WhatsApp' : action==='SMS' ? 'Send SMS' : 'View selected'; }
+  approvedActionButton(action: ApprovedAction): string { return action==='PDF' ? 'Export selected reports' : action==='PRINT' ? 'Print selected reports' : action==='EMAIL' ? 'Continue to email' : action==='WHATSAPP' ? 'Send via WhatsApp' : action==='SMS' ? 'Send SMS' : 'View selected'; }
   async startApprovedAction(id:number, action: ApprovedAction) {
     const source = await this.runAction(async()=>this.toReportVm(await window.limsApi.getReport(id)), 'Unable to prepare approved report action.');
     if (!source) return;
@@ -2873,15 +1929,19 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       const settings:any = await window.limsApi.getSettings();
       const parsed = JSON.parse(String(settings?.['report.simple.signatureRowsJson'] || '[]'));
       const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.signatures) ? parsed.signatures : [];
-      signatures = rows.filter((x:any)=>x && x.enabled !== false).map((x:any,index:number)=>{
-        const idValue = String(x.id ?? index);
-        const saved = printDefaults.signatures?.[idValue];
+      signatures = rows
+        .map((x:any, index:number) => ({ row: x, index }))
+        .filter((entry:any) => entry.row && entry.row.enabled !== false)
+        .map((entry:any) => {
+        const x = entry.row;
+        const idValue = String(x.uid || x.id || entry.index);
+        const saved = printDefaults.signatures?.[idValue] || printDefaults.signatures?.[String(x.id ?? '')] || printDefaults.signatures?.[String(entry.index)];
         return {
           id: idValue,
-          sourceIndex: index,
+          sourceIndex: entry.index,
           selected: saved?.selected !== false,
           contentMode: this.normalizeSignContentMode(saved?.contentMode),
-          label: String(x.label || x.name || (Array.isArray(x.lines) ? x.lines.map((line:any)=>String(line?.text || '').trim()).filter(Boolean)[0] : '') || `Signature ${index + 1}`),
+          label: String(x.label || x.name || (Array.isArray(x.lines) ? x.lines.map((line:any)=>String(line?.text || '').trim()).filter(Boolean)[0] : '') || `Signature ${entry.index + 1}`),
           hasImage: !!String(x.imagePath || x.signatureImagePath || '').trim()
         };
       });
@@ -3150,7 +2210,11 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       }
       return;
     }
-    if (state.action === 'EMAIL') { this.approvedActionState.set(null); await this.runDeliveryAction(async()=> (window.limsApi as any).approvedReportEmail(+selected[0].id, opts), 'Email handoff opened. Report email status updated.'); return; }
+    if (state.action === 'EMAIL') {
+      this.approvedActionState.set(null);
+      await this.openEmailCompose(+selected[0].id, opts, selected[0]);
+      return;
+    }
     if (state.action === 'WHATSAPP') {
       this.approvedActionState.set(null);
       const report = selected[0];
@@ -3167,6 +2231,80 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       return;
     }
     if (state.action === 'SMS') { this.approvedActionState.set(null); await this.runDeliveryAction(async()=> (window.limsApi as any).approvedReportSms(+selected[0].id, opts), 'SMS handoff opened. Report SMS status updated.'); return; }
+  }
+
+  async openEmailCompose(reportId: number, opts: any, reportRow?: any) {
+    const drafted = await this.runAction(async () => {
+      const api = window.limsApi as any;
+      if (typeof api.emailComposeDefaults === 'function') return api.emailComposeDefaults(reportId);
+      const report = await window.limsApi.getReport(reportId);
+      return {
+        to: String(report?.patient_email || report?.email || '').trim(),
+        subject: `Lab report ${report?.bill_no || ''}`.trim(),
+        body: '',
+        fromAddress: '',
+        fromName: '',
+        configured: false
+      };
+    }, 'Unable to prepare email.');
+    if (!drafted) return;
+    const patientName = String(reportRow?.patient_name || drafted.patientName || '').trim();
+    const recipients = Array.isArray(drafted.recipients) ? drafted.recipients : [];
+    this.emailComposeState.set({
+      reportId,
+      billNo: String(reportRow?.bill_no || drafted.billNo || '').trim(),
+      patientName,
+      fromAddress: String(drafted.fromAddress || '').trim(),
+      configured: !!drafted.configured,
+      to: String(drafted.to || '').trim(),
+      subject: String(drafted.subject || '').trim(),
+      body: String(drafted.body || ''),
+      opts,
+      error: drafted.configured ? '' : 'Gmail is not configured. Open Settings & Backup, enter the Gmail address and App Password, then Save.',
+      askWho: !!drafted.askWho,
+      recipients,
+      chosenRecipient: recipients.length === 1 ? recipients[0].key : '',
+      recipientDefault: drafted.recipientDefault === 'consultant_institution' ? 'consultant_institution' : 'patient',
+      consultantName: String(drafted.consultantName || '').trim(),
+      consultantEmail: String(drafted.consultantEmail || '').trim(),
+      institutionName: String(drafted.institutionName || '').trim(),
+      institutionEmail: String(drafted.institutionEmail || '').trim()
+    });
+  }
+
+  onEmailRecipientChoice(state: NonNullable<EmailComposeState>, recipient: EmailRecipientChoice) {
+    state.chosenRecipient = recipient.key;
+    state.to = recipient.email;
+    this.fieldControl(state, 'to').setValue(recipient.email);
+  }
+
+  async confirmEmailCompose() {
+    const state = this.emailComposeState();
+    if (!state) return;
+    const to = String(state.to || '').trim();
+    const subject = String(state.subject || '').trim();
+    if (!state.configured) {
+      this.emailComposeState.set({ ...state, error: 'Gmail is not configured. Open Settings & Backup, enter the Gmail address and App Password, then Save.' });
+      return;
+    }
+    if (!to || !to.includes('@')) {
+      this.emailComposeState.set({
+        ...state,
+        error: state.askWho
+          ? 'Choose consultant or clinic, or type a recipient email address.'
+          : 'Enter a valid recipient email address.'
+      });
+      return;
+    }
+    if (!subject) {
+      this.emailComposeState.set({ ...state, error: 'Enter a subject.' });
+      return;
+    }
+    this.emailComposeState.set(null);
+    await this.runDeliveryAction(
+      async () => (window.limsApi as any).approvedReportEmail(+state.reportId, { ...state.opts, to, subject, body: String(state.body || '') }),
+      `Report emailed to ${to}.`
+    );
   }
 
   private beginWhatsAppHandoff(billNo: string, options?: { subscribe?: boolean }) {
@@ -3340,7 +2478,14 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     const report: ReportVm = {...(raw || {})} as ReportVm;
     report.status = this.normalizeStatus(report.status);
     report.profile_remarks = this.parseProfileRemarksMap(raw?.profile_remarks ?? raw?.profile_remarks_json);
+    report.history_pages_on_report = (raw?.history_pages_on_report === 0 || raw?.history_pages_on_report === '0' || raw?.history_pages_on_report === false) ? 0 : 1;
+    report.history_chart_links_json = this.normalizeHistoryChartLinksJson(raw?.history_chart_links_json ?? raw?.historyChartLinksJson);
     report.safeItems = this.cleanItems(raw?.items || [], report);
+    // Sync Auto flags on open (analyzer-filled / seeded rows may have value but empty flag_status).
+    for (const item of report.safeItems) {
+      if (item?._isHeading || !item?.test_id) continue;
+      this.applyClientFlag(item);
+    }
     this.prepareEntrySelection(report);
     this.refreshSelectedState(report);
     return report;
@@ -3427,11 +2572,17 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     if (this.quickReporting) this.ensureQuickOrderDefaults(cleaned);
     return cleaned.sort((a,b) => this.itemSortKey(a, b));
   }
-  /** Card-within-department order. Legacy dept*10000+within → within only. */
+  /**
+   * Card-within-department order.
+   * Masters profile report_order uses safe gaps (1000, 2000, … 19000, 21000).
+   * Do NOT apply legacy dept*10000+% — that turned 21000→1000 and 19000→9000
+   * and reversed Microscopic vs Urine Examination in typing.
+   * Department sort uses department_priority separately.
+   */
   private cardWithinOrder(value:any): number {
     const n = +value;
     if (!Number.isFinite(n)) return 0;
-    return Math.abs(n) >= 10000 ? Math.round((Math.abs(n) % 10000) * 1000) / 1000 : n;
+    return n;
   }
   /** Effective department print order (typing override wins over Masters). */
   private effectiveDepartmentOrder(item:any): number {
@@ -3490,7 +2641,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
         // Card-within-department only. Singles default after profiles (5000).
         x.group_order_override = isSingle ? 5000 : (+(x.report_order_override ?? masterRo ?? x.priority ?? 0) || 0);
       } else {
-        // Normalize legacy dept*10000 encoding down to within-card value.
+        // Keep stored card order as Masters report_order / typing value (no %10000 strip).
         x.group_order_override = this.cardWithinOrder(x.group_order_override);
       }
       if (x.report_order_override === null || x.report_order_override === undefined || x.report_order_override === '') {
@@ -3950,9 +3101,17 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     let normalized = String(value ?? '');
     if (this.isOptionInput(item) || this.isSearchSelectInput(item)) return normalized;
     if (String(item.result_data_type || 'NUMBER').toUpperCase() === 'NUMBER') {
-      normalized = normalized.replace(/[^0-9+\-.]/g, '');
-      const parts = normalized.split('.');
-      if (parts.length > 2) normalized = parts.shift() + '.' + parts.join('');
+      const trimmed = normalized.trim();
+      let prefix = '';
+      let body = trimmed;
+      if (/^[<>]/.test(trimmed)) {
+        prefix = trimmed.charAt(0);
+        body = trimmed.slice(1);
+      }
+      body = body.replace(/[^0-9+\-.]/g, '');
+      const parts = body.split('.');
+      if (parts.length > 2) body = parts.shift() + '.' + parts.join('');
+      normalized = prefix + body;
     }
     return normalized;
   }
@@ -4046,24 +3205,6 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       this.searchControls.set(item,control);
     }
     return this.setControlDisabled(control,this.isResultLocked(item)) as FormControl<string>;
-  }
-  quickSpecimenControl(item:any): FormControl<any> {
-    return this.reactiveControl(item,'_quickSpecimenModel',value=>this.onQuickBarcodeItemSpecimenChange(item,value));
-  }
-  quickFieldControl(qb:any,key:string,behavior=''): FormControl<any> {
-    return this.reactiveControl(qb,key,value=>{
-      if (behavior==='dateTime') this.onQuickBarcodeDefaultDateTimeChange();
-      if (behavior==='collectionType') {
-        qb.manualCollectionType=value==='Other' ? qb.manualCollectionType : '';
-        const manual=this.reactiveGroups.get(qb)?.get('manualCollectionType');
-        if (manual && value!=='Other') manual.setValue('',{emitEvent:false});
-      }
-    });
-  }
-  quickEventControl(event:any,key:'collection_date'|'collection_time'): FormControl<any> {
-    return this.reactiveControl(event,key,value=>key==='collection_date'
-      ? this.onQuickBarcodeItemCollectionDateChange(event.item,value)
-      : this.onQuickBarcodeItemCollectionTimeChange(event.item,value));
   }
   approvedReportControl(report:any): FormControl<any> {
     return this.setControlDisabled(this.reactiveControl(report,'selected'),report.status!=='APPROVED');
@@ -4242,8 +3383,63 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
   isOutsourceItem(item:any): boolean { const mode = String(item.collection_mode || '').toUpperCase(); const source = String(item.final_result_source || '').toUpperCase(); return mode.includes('OUTSOURCE') || source === 'OUTSOURCE' || source === 'VENDOR_REPORT' || !!item.outsource_result_value; }
   outsourceMismatch(item:any): boolean { if(!this.truthy(item.internal_check_required)) return false; const a = String(item.outsource_result_value || '').trim(); const b = String(item.internal_check_value || '').trim(); return !!a && !!b && a !== b; }
   flagText(item:any): string { return String(item?.flag_status || '').toUpperCase(); }
-  flagIcon(item:any): string { return this.flagStatusIcon(item?.flag_status, item?.is_critical); }
-  flagTitle(item:any): string { return this.flagStatusTitle(item?.flag_status, item?.is_critical); }
+  /** Tone class for the result value box (not the Auto dropdown). */
+  resultFlagClass(item:any): string {
+    const tone = this.resultFlagTone(item);
+    return tone ? `rt-flag-${tone}` : '';
+  }
+  resultFlagTone(item:any): ''|'normal'|'high'|'low'|'crit-high'|'crit-low' {
+    if (!String(item?.result_value ?? '').trim()) return '';
+    const source = String(item?.flag_source || 'AUTO').toUpperCase();
+    // Prefer live Auto computation so stale empty flag_status never paints green over High/Low.
+    if (source !== 'MANUAL') {
+      const computed = this.computeAutoFlag(item);
+      if (computed.autoAvailable) {
+        const status = String(computed.flag_status || '').toUpperCase();
+        const critical = !!computed.is_critical;
+        if (status === 'HIGH') return critical ? 'crit-high' : 'high';
+        if (status === 'LOW') return critical ? 'crit-low' : 'low';
+        return 'normal';
+      }
+    }
+    const status = this.flagText(item);
+    const critical = this.truthy(item?.is_critical);
+    if (status === 'HIGH') return critical ? 'crit-high' : 'high';
+    if (status === 'LOW') return critical ? 'crit-low' : 'low';
+    if (source === 'MANUAL' && !status) return 'normal';
+    return '';
+  }
+  resultFlagMark(item:any): string {
+    const tone = this.resultFlagTone(item);
+    if (!tone) return '';
+    if (tone === 'normal') return '✓';
+    // Color-only mode: no arrows — a soft dot is enough.
+    if (String(item?.flag_display || '').toUpperCase() === 'COLOR') return '●';
+    if (tone === 'crit-high') return '↑↑';
+    if (tone === 'high') return '↑';
+    if (tone === 'crit-low') return '↓↓';
+    if (tone === 'low') return '↓';
+    return '';
+  }
+  resultFlagTitle(item:any): string {
+    const tone = this.resultFlagTone(item);
+    if (!tone) return '';
+    if (tone === 'normal') return 'Within reference range';
+    if (tone === 'crit-high') return 'Critical high';
+    if (tone === 'crit-low') return 'Critical low';
+    if (tone === 'high') return 'High';
+    if (tone === 'low') return 'Low';
+    return '';
+  }
+  flagIcon(item:any): string {
+    if (String(item?.flag_display || '').toUpperCase() === 'COLOR') return '';
+    return this.flagStatusIcon(item?.flag_status, item?.is_critical);
+  }
+  flagTitle(item:any): string {
+    const base = this.flagStatusTitle(item?.flag_status, item?.is_critical);
+    if (String(item?.flag_display || '').toUpperCase() === 'COLOR' && this.flagText(item)) return `${base} (value color only)`;
+    return base;
+  }
   flagStatusIcon(status:any, critical:any = false): string {
     const flag = String(status || '').toUpperCase();
     const isCritical = this.truthy(critical);
@@ -4258,35 +3454,125 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     if (flag === 'LOW') return isCritical ? 'Critical low' : 'Low';
     return 'Normal';
   }
-  applyClientFlag(item:any) {
-    const n = Number(String(item.result_value || '').replace(/,/g,'').trim());
-    item.is_critical = 0;
-    item.critical_message = '';
-    if (!Number.isFinite(n)) { item.flag_status = ''; return; }
-
-    // Report Typing must match PDF/backend rules:
-    // reference_text / normal_range is display-only and must never be parsed for flags.
-    // Use only numeric limits attached from the backend-selected ALL / MALE / FEMALE reference row.
-    if (!this.truthy(item?.flag_enabled)) { item.flag_status = ''; return; }
-
+  flagChoiceKey(item:any): string {
+    if (String(item?.flag_source || 'AUTO').toUpperCase() !== 'MANUAL') return 'AUTO';
+    const status = this.flagText(item);
+    if (!status) return 'NONE';
+    const color = String(item?.flag_display || '').toUpperCase() === 'COLOR';
+    const crit = this.truthy(item?.is_critical);
+    if (status === 'LOW') return color ? 'LOW_COLOR' : (crit ? 'LOW_CRIT' : 'LOW_ARROW');
+    if (status === 'HIGH') return color ? 'HIGH_COLOR' : (crit ? 'HIGH_CRIT' : 'HIGH_ARROW');
+    return 'NONE';
+  }
+  setFlagChoice(report: ReportVm, item:any, key:any) {
+    const choice = String(key || 'AUTO').toUpperCase();
+    if (choice === 'AUTO') {
+      item.flag_source = 'AUTO';
+      item.flag_display = 'ARROW';
+      item.critical_message = '';
+      this.applyClientFlag(item);
+    } else if (choice === 'NONE') {
+      item.flag_source = 'MANUAL';
+      item.flag_status = '';
+      item.is_critical = 0;
+      item.critical_message = '';
+      item.flag_display = 'ARROW';
+    } else {
+      item.flag_source = 'MANUAL';
+      item.flag_status = choice.startsWith('LOW') ? 'LOW' : 'HIGH';
+      item.is_critical = choice.includes('CRIT') ? 1 : 0;
+      item.flag_display = choice.endsWith('_COLOR') ? 'COLOR' : 'ARROW';
+      item.critical_message = item.is_critical
+        ? (item.flag_status === 'LOW' ? 'Critical low (manual)' : 'Critical high (manual)')
+        : '';
+    }
+    this.refreshSelectedState(report);
+    this.setCriticalNotice(report);
+  }
+  /** Live hint: what Auto would set for the current value vs selected reference. */
+  flagAutoHint(item:any): string {
+    if (!this.quickReporting) return '';
+    const computed = this.computeAutoFlag(item);
+    const range = this.selectedReferenceRangeLabel(item);
+    const source = String(item?.flag_source || 'AUTO').toUpperCase();
+    if (!computed.autoAvailable) {
+      return range ? `Auto off · ${range}` : 'Auto off — set flag manually';
+    }
+    const label = computed.is_critical
+      ? (computed.flag_status === 'LOW' ? 'Crit low' : 'Crit high')
+      : (computed.flag_status === 'LOW' ? 'Low' : computed.flag_status === 'HIGH' ? 'High' : '—');
+    const suffix = range ? ` · ${range}` : '';
+    if (source === 'MANUAL') return `Auto would → ${label}${suffix}`;
+    return `Auto → ${label}${suffix}`;
+  }
+  selectedReferenceRangeLabel(item:any): string {
+    const low = this.selectedReferenceNumber(item, 'low');
+    const high = this.selectedReferenceNumber(item, 'high');
+    if (low !== null && high !== null) return `${low}–${high}`;
+    if (low !== null) return `≥${low}`;
+    if (high !== null) return `≤${high}`;
+    return '';
+  }
+  parseResultNumeric(value:any): { mode:'EQ'|'LT'|'GT'|null; n:number|null } {
+    const raw = String(value ?? '').replace(/,/g,'').trim();
+    if (!raw) return { mode:null, n:null };
+    const ineq = raw.match(/^([<>])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))$/);
+    if (ineq) {
+      const n = Number(ineq[2]);
+      if (!Number.isFinite(n)) return { mode:null, n:null };
+      return { mode: ineq[1] === '<' ? 'LT' : 'GT', n };
+    }
+    const eq = raw.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))$/);
+    if (eq) {
+      const n = Number(eq[1]);
+      if (!Number.isFinite(n)) return { mode:null, n:null };
+      return { mode:'EQ', n };
+    }
+    return { mode:null, n:null };
+  }
+  computeAutoFlag(item:any): { autoAvailable:boolean; flag_status:string; is_critical:number; critical_message:string } {
+    const empty = { autoAvailable:false, flag_status:'', is_critical:0, critical_message:'' };
+    // Only block when Masters explicitly disabled flags. Missing flag_enabled (older payloads) still allows Auto.
+    const flagGate = item?.flag_enabled;
+    if (flagGate !== undefined && flagGate !== null && flagGate !== '' && !this.truthy(flagGate)) return empty;
     const low = this.selectedReferenceNumber(item, 'low');
     const high = this.selectedReferenceNumber(item, 'high');
     const cLow = this.selectedReferenceNumber(item, 'critical_low');
     const cHigh = this.selectedReferenceNumber(item, 'critical_high');
-
-    // If no selected reference-row numeric limits are available, do not fall back to
-    // reference_low / critical_low / normal_range because those can be derived from display text.
-    if (low === null && high === null && cLow === null && cHigh === null) {
-      item.flag_status = '';
+    if (low === null && high === null && cLow === null && cHigh === null) return empty;
+    if (low !== null && high !== null && low > high) return empty;
+    const parsed = this.parseResultNumeric(item?.result_value);
+    if (!parsed.mode || parsed.n === null) return { autoAvailable:true, flag_status:'', is_critical:0, critical_message:'' };
+    const value = parsed.n;
+    const mode = parsed.mode;
+    if (cLow !== null && (mode === 'EQ' || mode === 'LT') && value <= cLow) {
+      return { autoAvailable:true, flag_status:'LOW', is_critical:1, critical_message:`Critical low: ${mode === 'LT' ? '<' : ''}${value} <= ${cLow}` };
+    }
+    if (cHigh !== null && (mode === 'EQ' || mode === 'GT') && value >= cHigh) {
+      return { autoAvailable:true, flag_status:'HIGH', is_critical:1, critical_message:`Critical high: ${mode === 'GT' ? '>' : ''}${value} >= ${cHigh}` };
+    }
+    let flag = '';
+    if (low !== null) {
+      if (mode === 'EQ' && value < low) flag = 'LOW';
+      else if (mode === 'LT' && value <= low) flag = 'LOW';
+    }
+    if (high !== null) {
+      if (mode === 'EQ' && value > high) flag = 'HIGH';
+      else if (mode === 'GT' && value >= high) flag = 'HIGH';
+    }
+    return { autoAvailable:true, flag_status:flag, is_critical:0, critical_message:'' };
+  }
+  applyClientFlag(item:any) {
+    if (String(item?.flag_source || 'AUTO').toUpperCase() === 'MANUAL') {
+      if (!item.flag_display) item.flag_display = 'ARROW';
       return;
     }
-
-    if (cLow !== null && n <= cLow) { item.flag_status = 'LOW'; item.is_critical = 1; item.critical_message = `Critical low: ${n} <= ${cLow}`; return; }
-    if (cHigh !== null && n >= cHigh) { item.flag_status = 'HIGH'; item.is_critical = 1; item.critical_message = `Critical high: ${n} >= ${cHigh}`; return; }
-    let flag = '';
-    if (low !== null && n < low) flag = 'LOW';
-    if (high !== null && n > high) flag = 'HIGH';
-    item.flag_status = flag;
+    item.flag_source = 'AUTO';
+    item.flag_display = 'ARROW';
+    const computed = this.computeAutoFlag(item);
+    item.flag_status = computed.flag_status;
+    item.is_critical = computed.is_critical;
+    item.critical_message = computed.critical_message;
   }
   selectedReferenceNumber(item:any, key:'low'|'high'|'critical_low'|'critical_high'): number|null {
     const candidates: any[] = key === 'low'
@@ -4699,20 +3985,610 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     });
     this.refreshSelectedState(report);
   }
-  async openHistory(report: ReportVm, item:any) {
-    this.historyState.set({item, rows:[], loading:true, error:''});
+  private setReportingModalOpen(open: boolean) {
+    document.body.classList.toggle('reporting-modal-open', !!open);
+  }
+  closeHistoryModal() {
+    this.historyState.set(null);
+    this.setReportingModalOpen(false);
+  }
+  private cancelPrefetchPreviousResults() {
+    this.prefetchGen++;
+    const handle = this.prefetchIdleHandle;
+    this.prefetchIdleHandle = null;
+    if (handle == null) return;
+    const cancelIdle = (window as any).cancelIdleCallback as ((id: number) => void) | undefined;
+    if (typeof cancelIdle === 'function') cancelIdle(handle);
+    else window.clearTimeout(handle);
+  }
+  private schedulePrefetchPreviousResults(report: ReportVm) {
+    this.cancelPrefetchPreviousResults();
+    this.previousByTestId.set({});
+    if (!report) return;
+    const gen = this.prefetchGen;
+    const run = () => {
+      this.prefetchIdleHandle = null;
+      if (gen !== this.prefetchGen) return;
+      void this.prefetchPreviousResults(report, gen);
+    };
+    const requestIdle = (window as any).requestIdleCallback as ((cb: () => void, opts?: { timeout: number }) => number) | undefined;
+    this.prefetchIdleHandle = typeof requestIdle === 'function'
+      ? requestIdle(run, { timeout: 1200 })
+      : window.setTimeout(run, 80);
+  }
+  async prefetchPreviousResults(report: ReportVm, gen = this.prefetchGen) {
+    if (!report) return;
+    const patientId = +report.patient_id || 0;
     const currentReportId = +report.id || 0;
-    const result = await this.runAction(async()=>{
-      const api:any = window.limsApi as any;
-      if (!api.reportItemHistory) return [];
-      return await api.reportItemHistory(+report.patient_id, +item.test_id, currentReportId);
-    }, 'Unable to load result history.');
-    const current = this.historyState();
-    if (!current) return;
-    const rows = (Array.isArray(result) ? result : []).filter((row:any)=>!currentReportId || +row.report_id !== currentReportId);
-    this.historyState.set({item, rows, loading:false, error: result === null ? 'Unable to load history.' : ''});
+    const testIds = [...new Set(
+      (report.safeItems || report.items || [])
+        .map((x:any) => +x?.test_id || 0)
+        .filter((id:number) => id > 0)
+    )];
+    if (!patientId || !testIds.length) return;
+    const api:any = window.limsApi as any;
+    if (!api?.reportItemsLastPrevious) return;
+    try {
+      const scope = String(report.report_scope || '').toUpperCase() === 'QUICK' || this.quickReporting ? 'QUICK' : 'REGULAR';
+      const rows = await api.reportItemsLastPrevious(patientId, testIds, currentReportId, scope);
+      if (gen !== this.prefetchGen || this.selectedReport()?.id !== report.id) return;
+      const map: Record<string, any> = {};
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const tid = +row?.test_id || 0;
+        if (!tid) continue;
+        // Prefer source-aware exclude from API; keep abs guard only for same-source rows.
+        const rowSource = String(row?.report_source || '').toUpperCase();
+        const rid = Math.abs(+row.report_id || 0);
+        if (currentReportId && rid === Math.abs(currentReportId) && (!rowSource || rowSource === scope)) continue;
+        map[String(tid)] = row;
+      }
+      this.previousByTestId.set(map);
+    } catch {
+      if (gen === this.prefetchGen && this.selectedReport()?.id === report.id) {
+        this.previousByTestId.set({});
+      }
+    }
+  }
+  previousResultFor(_report: ReportVm, item:any): any | null {
+    const tid = +item?.test_id || 0;
+    if (!tid) return null;
+    return this.previousByTestId()[String(tid)] || null;
+  }
+  previousResultTooltip(prev:any): string {
+    if (!prev) return '';
+    const flag = this.flagStatusTitle(prev.flag_status, prev.is_critical);
+    return `Previous: ${prev.result_value || '—'}${prev.unit ? ' ' + prev.unit : ''} · ${prev.bill_no || '—'} · ${this.dateOnly(prev.bill_date || prev.created_at)} · ${flag}`;
+  }
+  shortHistoryDate(value:any): string {
+    const raw = String(value || '').trim();
+    if (!raw) return '—';
+    const d = new Date(raw.includes('T') || raw.includes(' ') ? raw : raw + 'T00:00:00');
+    if (Number.isNaN(d.getTime())) return this.dateOnly(raw);
+    return d.toLocaleDateString(undefined, { day: '2-digit', month: 'short' });
+  }
+  openCompare(report: ReportVm, item:any) {
+    const previous = this.previousResultFor(report, item);
+    this.historyState.set({
+      item, report, previous, rows: [], loading: false, error: '',
+      showAll: false, mode: 'COMPARE', page: 1, pageSize: 25, historyLoaded: false,
+      onReport: this.buildHistoryOnReportDraft(item),
+      linkedChartGroup: null
+    });
+    this.setReportingModalOpen(true);
+    void this.attachLinkedChartGroupHint(item);
+  }
+  async openHistory(report: ReportVm, item:any, mode:'HISTORY'|'COMPARE'='HISTORY') {
+    if (mode === 'COMPARE') {
+      this.openCompare(report, item);
+      return;
+    }
+    const previous = this.previousResultFor(report, item);
+    this.historyState.set({
+      item, report, previous, rows: [], loading: true, error: '',
+      showAll: true, mode: 'HISTORY', page: 1, pageSize: 25, historyLoaded: false,
+      onReport: this.buildHistoryOnReportDraft(item),
+      linkedChartGroup: null
+    });
+    this.setReportingModalOpen(true);
+    void this.attachLinkedChartGroupHint(item);
+    await this.loadHistoryRows(25);
   }
 
+  private async attachLinkedChartGroupHint(item: any) {
+    const testId = +item?.test_id || 0;
+    if (!testId || !window.limsApi.findHistoryChartGroupForTest) return;
+    try {
+      const group = await window.limsApi.findHistoryChartGroupForTest(testId);
+      const still = this.historyState();
+      if (!still || still.item !== item) return;
+      if (!group?.id) {
+        this.historyState.set({ ...still, linkedChartGroup: null });
+        return;
+      }
+      const primaryId = +(group.items || []).find((x: any) => x.is_primary)?.test_id
+        || +(group.items || [])[0]?.test_id
+        || 0;
+      this.historyState.set({
+        ...still,
+        linkedChartGroup: {
+          id: +group.id,
+          name: String(group.name || 'Linked chart'),
+          isPrimary: primaryId === testId,
+          memberNames: (group.items || []).map((x: any) => String(x.series_label || x.test_name || x.test_code || '').trim()).filter(Boolean)
+        }
+      });
+    } catch {
+      /* optional master feature */
+    }
+  }
+  private async loadHistoryRows(limit: number) {
+    const current = this.historyState();
+    if (!current?.report || !current?.item) return;
+    const report = current.report;
+    const item = current.item;
+    const currentReportId = +report.id || 0;
+    const pageSize = [25, 50, 100].includes(+limit) ? +limit : 25;
+    let result: any[] | null = null;
+    let loadError = '';
+    try {
+      const api:any = window.limsApi as any;
+      const scope = String(report.report_scope || '').toUpperCase() === 'QUICK' || this.quickReporting ? 'QUICK' : 'REGULAR';
+      result = api.reportItemHistory
+        ? await api.reportItemHistory(+report.patient_id, +item.test_id, currentReportId, pageSize, scope)
+        : [];
+    } catch (err: any) {
+      console.error('[Reporting] history', err);
+      loadError = err?.message || 'Unable to load history.';
+      result = null;
+    }
+    const still = this.historyState();
+    if (!still || still.item !== item) return;
+    const scope = String(report.report_scope || '').toUpperCase() === 'QUICK' || this.quickReporting ? 'QUICK' : 'REGULAR';
+    const rows = (Array.isArray(result) ? result : []).filter((row:any)=>{
+      if (!currentReportId) return true;
+      const rid = Math.abs(+row.report_id || 0);
+      const rowSource = String(row?.report_source || '').toUpperCase();
+      if (rid !== Math.abs(currentReportId)) return true;
+      return !!(rowSource && rowSource !== scope);
+    });
+    const nextPrevious = still.previous || rows[0] || null;
+    this.historyState.set({
+      ...still,
+      previous: nextPrevious,
+      rows,
+      loading: false,
+      error: loadError || (result === null ? 'Unable to load history.' : ''),
+      pageSize,
+      page: 1,
+      historyLoaded: true
+    });
+  }
+  async toggleHistoryShowAll() {
+    const h = this.historyState();
+    if (!h) return;
+    if (!h.showAll && !h.historyLoaded) {
+      this.historyState.set({ ...h, showAll: true, loading: true });
+      await this.loadHistoryRows(h.pageSize || 25);
+      return;
+    }
+    this.historyState.set({ ...h, showAll: !h.showAll });
+  }
+  setHistoryPage(page: number) {
+    const h = this.historyState();
+    if (!h) return;
+    const total = this.historyTotalPages(h);
+    const next = Math.min(Math.max(1, +page || 1), total);
+    if (next === (h.page || 1)) return;
+    this.historyState.set({ ...h, page: next });
+  }
+  async setHistoryPageSize(size: number) {
+    const h = this.historyState();
+    if (!h) return;
+    const next = [25, 50, 100].includes(+size) ? +size : 25;
+    if (next === (h.pageSize || 25) && h.historyLoaded) return;
+    this.historyState.set({ ...h, pageSize: next, page: 1, loading: true });
+    await this.loadHistoryRows(next);
+  }
+  historyTotalPages(h: NonNullable<HistoryState>): number {
+    const size = h.pageSize || 25;
+    return Math.max(1, Math.ceil((h.rows?.length || 0) / size));
+  }
+  historyPageRangeLabel(h: NonNullable<HistoryState>): string {
+    const total = h.rows?.length || 0;
+    if (!total) return '0–0';
+    const size = h.pageSize || 25;
+    const page = Math.max(1, h.page || 1);
+    const start = (page - 1) * size + 1;
+    const end = Math.min(total, page * size);
+    return `${start}–${end}`;
+  }
+  historyRowsVisible(h: NonNullable<HistoryState>): any[] {
+    if (!h?.rows?.length) return [];
+    if (h.mode === 'COMPARE' && !h.showAll) return [];
+    const size = h.pageSize || 25;
+    const page = Math.max(1, h.page || 1);
+    const start = (page - 1) * size;
+    return h.rows.slice(start, start + size);
+  }
+  compareDeltaTone(h: NonNullable<HistoryState>): 'up'|'down'|'same'|'na' {
+    if (!h?.previous) return 'na';
+    const prev = this.parseResultNumeric(h.previous?.result_value);
+    const curr = this.parseResultNumeric(h.item?.result_value);
+    if (!prev.mode || prev.n === null || !curr.mode || curr.n === null) {
+      const a = String(h.previous?.result_value || '').trim();
+      const b = String(h.item?.result_value || '').trim();
+      if (!a || !b) return 'na';
+      return a === b ? 'same' : 'up';
+    }
+    if (curr.n === prev.n) return 'same';
+    return curr.n > prev.n ? 'up' : 'down';
+  }
+  compareDeltaLabel(h: NonNullable<HistoryState>): string {
+    if (!h?.previous) return '—';
+    const prev = this.parseResultNumeric(h.previous?.result_value);
+    const curr = this.parseResultNumeric(h.item?.result_value);
+    if (!String(h.item?.result_value || '').trim()) return '—';
+    if (!prev.mode || prev.n === null || !curr.mode || curr.n === null) {
+      const a = String(h.previous?.result_value || '').trim();
+      const b = String(h.item?.result_value || '').trim();
+      if (!a || !b) return 'n/a';
+      return a === b ? 'Same' : 'Changed';
+    }
+    if (curr.n === prev.n) return 'Same';
+    const delta = curr.n - prev.n;
+    const sign = delta > 0 ? '+' : '';
+    const abs = Math.abs(delta);
+    const rounded = abs >= 100 ? delta.toFixed(0) : abs >= 10 ? delta.toFixed(1) : abs >= 1 ? delta.toFixed(2) : delta.toFixed(3);
+    return `${sign}${rounded}`;
+  }
+  compareDeltaDetail(h: NonNullable<HistoryState>): string {
+    if (!h?.previous) return 'No prior visit';
+    const prev = this.parseResultNumeric(h.previous?.result_value);
+    const curr = this.parseResultNumeric(h.item?.result_value);
+    if (!prev.mode || prev.n === null || !curr.mode || curr.n === null || prev.n === 0) {
+      const tone = this.compareDeltaTone(h);
+      if (tone === 'same') return 'No change';
+      if (tone === 'na') return 'n/a';
+      return tone === 'up' ? '↑ Higher' : '↓ Lower';
+    }
+    if (curr.n === prev.n) return 'No change';
+    const pct = ((curr.n - prev.n) / Math.abs(prev.n)) * 100;
+    const arrow = pct > 0 ? '↑' : '↓';
+    return `${arrow} ${Math.abs(pct).toFixed(0)}%`;
+  }
+
+
+
+  private parseHistoryOnReportConfig(raw: any): HistoryOnReportDraft | null {
+    return parseHistoryOnReportConfigUtil(raw);
+  }
+  buildHistoryOnReportDraft(item: any): HistoryOnReportDraft {
+    const parsed = this.parseHistoryOnReportConfig(item?.history_on_report_json);
+    if (parsed) return { ...parsed, saving: false, saveError: '' };
+    return {
+      enabled: false,
+      displayMode: 'CHART',
+      mode: 'CURRENT',
+      count: 5,
+      months: 6,
+      selectedReportIds: [],
+      saving: false,
+      saveError: ''
+    };
+  }
+  historyOnReportEnabled(item: any): boolean {
+    return !!this.parseHistoryOnReportConfig(item?.history_on_report_json)?.enabled;
+  }
+  historyOnReportConfiguredCount(report: ReportVm | null | undefined): number {
+    return this.historyOnReportConfiguredItems(report).length;
+  }
+  toggleHistoryPagesNamesOpen() {
+    this.historyPagesNamesOpen.update((open) => !open);
+  }
+  /** Items with Include-on-PDF history enabled (printable selection only). */
+  historyOnReportConfiguredItems(report: ReportVm | null | undefined): any[] {
+    if (!report) return [];
+    return this.reportableItems(report).filter((item: any) =>
+      this.historyOnReportEnabled(item) && item?.selected_for_entry !== false
+    );
+  }
+  /** Unique display names for the master bar expand list (null when none — hides the bar). */
+  historyOnReportConfiguredNames(report: ReportVm | null | undefined): string[] | null {
+    const items = this.historyOnReportConfiguredItems(report);
+    if (!items.length) return null;
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      const name = String(item?.test_name || item?.name || '').trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      names.push(name);
+    }
+    return names.length ? names : ['History'];
+  }
+  historyPagesOnReportEnabled(report: ReportVm | null | undefined): boolean {
+    return +(report?.history_pages_on_report ?? 1) !== 0;
+  }
+  async setHistoryPagesOnReport(report: ReportVm, enabled: boolean) {
+    if (!report) return;
+    const next = enabled ? 1 : 0;
+    report.history_pages_on_report = next;
+    const reportId = +report.id || 0;
+    // Pending Quick reports use synthetic negative report ids — keep in memory until Finish/save.
+    if (reportId > 0) {
+      try {
+        const api: any = window.limsApi as any;
+        if (api?.setReportHistoryPagesOnReport) {
+          await api.setReportHistoryPagesOnReport({ reportId, enabled: next === 1 });
+        }
+      } catch (err: any) {
+        report.history_pages_on_report = next === 1 ? 0 : 1;
+        this.showError(err?.message || 'Unable to save history pages setting.');
+        return;
+      }
+    }
+    this.showSuccess(next === 1
+      ? 'History pages will display on this PDF.'
+      : 'History pages will not display on this PDF (per-test settings kept).');
+  }
+
+  parseHistoryChartLinkSelections(raw: any): Array<{ id: number; visitScope: 'HISTORY' | 'CURRENT' }> {
+    return parseHistoryChartLinkSelectionsUtil(raw);
+  }
+  parseHistoryChartLinkIds(raw: any): number[] {
+    return parseHistoryChartLinkIdsUtil(raw);
+  }
+  normalizeHistoryChartLinksJson(raw: any): string {
+    return normalizeHistoryChartLinksJsonUtil(raw);
+  }
+  availableChartLinksForReport(_report: ReportVm | null | undefined): Array<{ id: number; name: string; memberNames: string[] }> | null {
+    const links = this.availableChartLinks();
+    return links.length ? links : null;
+  }
+  enabledChartLinkCount(report: ReportVm | null | undefined): number {
+    return this.parseHistoryChartLinkSelections(report?.history_chart_links_json).length;
+  }
+  isChartLinkEnabled(report: ReportVm | null | undefined, groupId: number): boolean {
+    return this.parseHistoryChartLinkSelections(report?.history_chart_links_json).some((x) => x.id === (+groupId || 0));
+  }
+  chartLinkVisitScope(report: ReportVm | null | undefined, groupId: number): 'HISTORY' | 'CURRENT' {
+    const hit = this.parseHistoryChartLinkSelections(report?.history_chart_links_json).find((x) => x.id === (+groupId || 0));
+    return hit?.visitScope === 'HISTORY' ? 'HISTORY' : 'CURRENT';
+  }
+  async refreshAvailableChartLinks(report: ReportVm | null | undefined) {
+    if (!report || !window.limsApi.listHistoryChartGroups) {
+      this.availableChartLinks.set([]);
+      return;
+    }
+    try {
+      const groups = await window.limsApi.listHistoryChartGroups(true) || [];
+      const testIds = new Set(
+        this.reportableItems(report)
+          .map((x: any) => +x?.test_id || 0)
+          .filter((id: number) => id > 0)
+      );
+      const links = (groups || [])
+        .filter((g: any) => +g?.id > 0 && +g?.active !== 0)
+        .map((g: any) => {
+          const members = (g.items || []).filter((it: any) => testIds.has(+it.test_id || 0));
+          if (members.length < 2) return null;
+          return {
+            id: +g.id,
+            name: String(g.name || g.code || 'Chart link').trim() || 'Chart link',
+            memberNames: members.map((it: any) =>
+              String(it.series_label || it.test_name || it.test_code || '').trim()
+            ).filter(Boolean)
+          };
+        })
+        .filter(Boolean) as Array<{ id: number; name: string; memberNames: string[] }>;
+      this.availableChartLinks.set(links);
+      const allowed = new Set(links.map((x) => x.id));
+      const kept = this.parseHistoryChartLinkSelections(report.history_chart_links_json).filter((x) => allowed.has(x.id));
+      const nextJson = JSON.stringify(kept);
+      if (nextJson !== this.normalizeHistoryChartLinksJson(report.history_chart_links_json)) {
+        report.history_chart_links_json = nextJson;
+      }
+    } catch {
+      this.availableChartLinks.set([]);
+    }
+  }
+  private async persistChartLinkSelections(report: ReportVm, next: Array<{ id: number; visitScope: 'HISTORY' | 'CURRENT' }>, previousJson: string) {
+    const json = JSON.stringify(next);
+    report.history_chart_links_json = json;
+    const reportId = +report.id || 0;
+    if (reportId > 0) {
+      try {
+        const api: any = window.limsApi as any;
+        if (api?.setReportHistoryChartLinks) {
+          await api.setReportHistoryChartLinks({ reportId, history_chart_links_json: json });
+        }
+      } catch (err: any) {
+        report.history_chart_links_json = previousJson;
+        this.showError(err?.message || 'Unable to save chart link setting.');
+        return false;
+      }
+    }
+    return true;
+  }
+  async setChartLinkEnabled(report: ReportVm, groupId: number, enabled: boolean) {
+    if (!report || !(+groupId > 0)) return;
+    const previousJson = this.normalizeHistoryChartLinksJson(report.history_chart_links_json);
+    const current = this.parseHistoryChartLinkSelections(report.history_chart_links_json);
+    const id = +groupId;
+    const next = enabled
+      ? (current.some((x) => x.id === id) ? current : [...current, { id, visitScope: 'CURRENT' as const }])
+      : current.filter((x) => x.id !== id);
+    const ok = await this.persistChartLinkSelections(report, next, previousJson);
+    if (!ok) return;
+    this.showSuccess(enabled
+      ? 'Chart link on (This visit). Switch to Previous visits if you want history.'
+      : 'Chart link will not print on this PDF.');
+  }
+  async setChartLinkVisitScope(report: ReportVm, groupId: number, visitScope: 'HISTORY' | 'CURRENT') {
+    if (!report || !(+groupId > 0)) return;
+    const previousJson = this.normalizeHistoryChartLinksJson(report.history_chart_links_json);
+    const current = this.parseHistoryChartLinkSelections(report.history_chart_links_json);
+    const id = +groupId;
+    if (!current.some((x) => x.id === id)) return;
+    const next = current.map((x) => x.id === id ? { ...x, visitScope } : x);
+    const ok = await this.persistChartLinkSelections(report, next, previousJson);
+    if (!ok) return;
+    this.showSuccess(visitScope === 'CURRENT'
+      ? 'Chart link: this visit only.'
+      : 'Chart link: previous visits + current.');
+  }
+
+  historyOnReportChipLabel(item: any): string {
+    const cfg = this.parseHistoryOnReportConfig(item?.history_on_report_json);
+    if (!cfg) return '';
+    const style = cfg.displayMode === 'TABLE' ? 'Table' : 'Chart';
+    const range = cfg.mode === 'CURRENT'
+      ? 'This visit'
+      : (cfg.mode === 'MONTHS' ? (cfg.months + ' mo') : (cfg.count + ' visits'));
+    return style + ' · ' + range;
+  }
+  private patchHistoryOnReport(patch: Partial<HistoryOnReportDraft>) {
+    const h = this.historyState();
+    if (!h?.onReport) return;
+    this.historyState.set({
+      ...h,
+      onReport: { ...h.onReport, ...patch, saveError: patch.saveError ?? '' }
+    });
+  }
+  historyOnReportAtSafeLimit(h?: HistoryState | null): boolean {
+    const report = h?.report || this.selectedReport();
+    if (!report) return false;
+    const count = this.historyOnReportConfiguredCount(report);
+    if (count < this.maxHistoryOnReportTests) return false;
+    // Current item already counted — turning it on again is fine.
+    if (h?.item && this.historyOnReportEnabled(h.item)) return false;
+    return true;
+  }
+  setHistoryOnReportEnabled(enabled: boolean) {
+    if (enabled && this.historyOnReportAtSafeLimit(this.historyState())) {
+      this.patchHistoryOnReport({
+        saveError: `Safe count: at most ${this.maxHistoryOnReportTests} tests can include a history chart/table.`
+      });
+      return;
+    }
+    this.patchHistoryOnReport({ enabled: !!enabled, saveError: '' });
+  }
+  setHistoryOnReportDisplayMode(mode: 'CHART' | 'TABLE') {
+    this.patchHistoryOnReport({ displayMode: mode === 'TABLE' ? 'TABLE' : 'CHART' });
+  }
+  setHistoryOnReportPreset(mode: 'COUNT' | 'MONTHS' | 'CURRENT', value: number) {
+    if (mode === 'CURRENT') {
+      this.patchHistoryOnReport({ mode: 'CURRENT' });
+      return;
+    }
+    if (mode === 'MONTHS') {
+      const months = [3, 6, 12].includes(+value) ? +value : 6;
+      this.patchHistoryOnReport({ mode: 'MONTHS', months });
+      return;
+    }
+    const count = Math.min(10, Math.max(1, +value || 5));
+    this.patchHistoryOnReport({ mode: 'COUNT', count });
+  }
+  setHistoryOnReportMode(mode: any) {
+    const raw = String(mode || '').toUpperCase();
+    if (raw === 'CURRENT' || raw === 'THIS_VISIT' || raw === 'SAMPLE') {
+      this.patchHistoryOnReport({ mode: 'CURRENT' });
+      return;
+    }
+    this.patchHistoryOnReport({ mode: raw === 'MONTHS' ? 'MONTHS' : 'COUNT' });
+  }
+  setHistoryOnReportCount(count: number) {
+    this.patchHistoryOnReport({ count: Math.min(10, Math.max(1, +count || 5)), mode: 'COUNT' });
+  }
+  setHistoryOnReportMonths(months: number) {
+    this.patchHistoryOnReport({ months: [3, 6, 12].includes(+months) ? +months : 6, mode: 'MONTHS' });
+  }
+  historyOnReportCanChart(h: NonNullable<HistoryState>): boolean {
+    const curr = this.parseResultNumeric(h.item?.result_value);
+    if (curr.mode && curr.n != null) return true;
+    const rows = h.rows?.length ? h.rows : (h.previous ? [h.previous] : []);
+    return rows.some((row: any) => {
+      const n = this.parseResultNumeric(row?.result_value);
+      return !!(n.mode && n.n != null);
+    });
+  }
+  historyOnReportPreviewTitle(h: NonNullable<HistoryState>): string {
+    const or = h.onReport;
+    if (!or?.enabled) return 'Not included on PDF';
+    const style = or.displayMode === 'TABLE' ? 'Table page' : 'Chart page';
+    return style + ' · ' + (h.item?.test_name || 'Test');
+  }
+  historyOnReportPreviewDetail(h: NonNullable<HistoryState>): string {
+    const or = h.onReport;
+    if (!or?.enabled) return '';
+    if (or.mode === 'CURRENT') {
+      return 'This visit only — no prior visits. Prints after the main results table.';
+    }
+    const range = or.mode === 'MONTHS'
+      ? ('last ' + or.months + ' months of prior results')
+      : ('last ' + or.count + ' prior visit' + (or.count === 1 ? '' : 's'));
+    return 'Current result + ' + range + '. Prints after the main results table.';
+  }
+  async saveHistoryOnReportAndClose() {
+    const h = this.historyState();
+    if (!h?.item || !h.onReport) {
+      this.closeHistoryModal();
+      return;
+    }
+    const draft = h.onReport;
+    if (draft.enabled && !this.historyOnReportEnabled(h.item) && this.historyOnReportAtSafeLimit(h)) {
+      this.patchHistoryOnReport({
+        saving: false,
+        saveError: `Safe count: at most ${this.maxHistoryOnReportTests} tests can include a history chart/table. Turn one off first.`
+      });
+      return;
+    }
+    const config = draft.enabled
+      ? {
+          enabled: true,
+          displayMode: draft.displayMode === 'TABLE' ? 'TABLE' : 'CHART',
+          mode: draft.mode === 'CURRENT' ? 'CURRENT' : (draft.mode === 'MONTHS' ? 'MONTHS' : 'COUNT'),
+          count: draft.count,
+          months: draft.months,
+          selectedReportIds: draft.selectedReportIds || []
+        }
+      : { enabled: false };
+    const json = draft.enabled ? JSON.stringify(config) : '';
+    this.patchHistoryOnReport({ saving: true, saveError: '' });
+    try {
+      const api: any = window.limsApi as any;
+      const itemId = +h.item.id || 0;
+      const reportId = +h.report?.id || 0;
+      // Pending Quick uses synthetic positive item ids that are NOT DB rows. Only persist when the
+      // report itself is already saved (finished/edit). Pending keeps config in memory until Finish.
+      const canPersistNow = reportId > 0 && itemId > 0 && !!api?.setReportItemHistoryOnReport;
+      if (canPersistNow) {
+        await api.setReportItemHistoryOnReport({
+          reportId,
+          itemId,
+          config: draft.enabled ? config : { enabled: false }
+        });
+      }
+      h.item.history_on_report_json = json;
+      const report = this.selectedReport();
+      if (report?.safeItems?.length) {
+        const match = report.safeItems.find((x: any) => +x.id === +h.item.id);
+        if (match) match.history_on_report_json = json;
+      }
+      if (report?.items?.length) {
+        const match = report.items.find((x: any) => +x.id === +h.item.id);
+        if (match) match.history_on_report_json = json;
+      }
+      this.closeHistoryModal();
+      if (draft.enabled) {
+        this.showSuccess(canPersistNow
+          ? 'History chart/table enabled for this test on the PDF.'
+          : 'History chart/table will print on this PDF when you finish/save.');
+      }
+    } catch (err: any) {
+      this.patchHistoryOnReport({ saving: false, saveError: err?.message || 'Unable to save history setting.' });
+    }
+  }
 
   normalizeResultStatus(item:any): string { return String(item?.result_status || 'PENDING').toUpperCase(); }
   hasRealResultValue(item:any): boolean {
@@ -5046,6 +4922,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       case 'BILL_NO': return 'Search by bill no...';
       case 'MOBILE': return 'Search by mobile no...';
       case 'PATIENT_ID': return 'Search by patient ID...';
+      case 'CONSULTANT': return 'Search by referrer...';
       default: return 'Search by patient name...';
     }
   }
@@ -5065,6 +4942,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       case 'BILL_NO': return 'bill no';
       case 'MOBILE': return 'mobile no';
       case 'PATIENT_ID': return 'patient ID';
+      case 'CONSULTANT': return 'referrer';
       default: return 'patient name';
     }
   }
@@ -5136,6 +5014,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       case 'BILL_NO': return String(r?.bill_no || r?.report_no || '').trim();
       case 'MOBILE': return String(r?.patient_mobile || r?.mobile || '').trim();
       case 'PATIENT_ID': return String(r?.patient_no || '').trim();
+      case 'CONSULTANT': return String(r?.consultant_name || 'Self').trim();
       case 'NAME':
       default: return String(r?.patient_name || '').trim();
     }
@@ -5151,6 +5030,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       case 'BILL_NO': value = String(l?.bill_no || '').trim(); break;
       case 'MOBILE': value = String(l?.patient_mobile || l?.mobile || '').trim(); break;
       case 'PATIENT_ID': value = String(l?.patient_no || '').trim(); break;
+      case 'CONSULTANT': value = String(l?.consultant_name || 'Self').trim(); break;
       case 'NAME':
       default: value = String(l?.patient_name || '').trim(); break;
     }
@@ -5185,6 +5065,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
         this.reportSearchField === 'NAME' ? '' : String(r?.patient_name || '').trim(),
         this.reportSearchField === 'PATIENT_ID' ? '' : String(r?.patient_no || '').trim(),
         this.reportSearchField === 'MOBILE' ? '' : String(r?.patient_mobile || r?.mobile || '').trim(),
+        this.reportSearchField === 'CONSULTANT' ? '' : String(r?.consultant_name || 'Self').trim(),
       ].filter(Boolean);
       out.push({ value, label: value, meta: metaParts.join(' · ') });
       if (out.length >= 12) break;
@@ -5234,7 +5115,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
 
   inDateRange(r:any): boolean {
     const d = this.inputDateOnly(this.queueFilterDateValue(r));
-    if (!d) return true;
+    if (!d) return !(this.fromDate || this.toDate);
     if (this.fromDate && d < this.fromDate) return false;
     if (this.toDate && d > this.toDate) return false;
     return true;
@@ -5330,14 +5211,14 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
   workspaceStatusTitle(): string { return this.recheckEntryMode ? 'Pending recheck' : this.workspaceMode()==='APPROVED' ? 'Approved report' : this.workspaceMode()==='APPROVE' ? 'Verify / Approve' : 'Result entry'; }
   workspaceStatusText(report:ReportVm): string { if (this.quickReporting && this.workspaceMode()==='ENTRY') return `${report.selectedCount} selected · save as one finished report`; if (this.quickReporting && this.workspaceMode()==='APPROVED') return 'Finished · print/export with or without background, edit, or delete.'; if(this.recheckEntryMode) return `${report.selectedCount} recheck item(s) selected · enter recheck values and submit back for approval`; if(this.workspaceMode()==='ENTRY') return `${report.selectedCount} selected · save draft or submit for approval`; if(this.workspaceMode()==='APPROVE') return `${report.completionPercent}% completed · view PDF, edit, or verify & approve`; return 'Approved · view, PDF export, print, email, SMS, or use correction flow for changes.'; }
   deliverySummary(r:any): string { const parts:string[]=[]; if(r?.pdf_exported_at) parts.push('PDF exported'); if(r?.printed_at) parts.push('Printed'); if(r?.emailed_at) parts.push('Email sent/opened'); if(r?.smsed_at) parts.push('SMS sent/opened'); return parts.length ? 'Delivery status: ' + parts.join(' · ') : 'Delivery status: not exported, printed, emailed, or SMS shared yet.'; }
-  sectionSelectedCount(section: ReportSection): number { return (section.items || []).filter((x:any)=>!this.isInnerHeading(x) && x.selected_for_entry !== false).length; }
+  sectionSelectedCount(section: ReportSection): number { return (section.items || []).filter((x:any)=>!this.isInnerHeading(x) && x.selected_for_entry === true).length; }
   sectionAllSelected(section: ReportSection): boolean {
     const items = (section.items || []).filter((x:any)=>!this.isInnerHeading(x));
-    return !!items.length && items.every((x:any)=>x.selected_for_entry !== false);
+    return !!items.length && items.every((x:any)=>x.selected_for_entry === true);
   }
   sectionPartiallySelected(section: ReportSection): boolean {
     const items = (section.items || []).filter((x:any)=>!this.isInnerHeading(x));
-    const selected = items.filter((x:any)=>x.selected_for_entry !== false).length;
+    const selected = items.filter((x:any)=>x.selected_for_entry === true).length;
     return selected > 0 && selected < items.length;
   }
   toggleSectionSelection(report:ReportVm, section:ReportSection, checked:boolean) {

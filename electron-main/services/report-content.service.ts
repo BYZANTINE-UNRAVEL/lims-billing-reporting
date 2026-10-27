@@ -43,9 +43,9 @@ export abstract class ReportContentService extends ReportLayoutService {  protec
       const existingGroups = rows
         .map((x:any) => +(x.group_order_override ?? Number.NaN))
         .filter((n:number) => Number.isFinite(n));
-      // Shared card-within value for singles in this department (legacy *10000 → within).
+      // Shared card-within value for singles in this department.
       const shared = existingGroups.length
-        ? Math.min(...existingGroups.map((n) => (Math.abs(n) >= 10000 ? Math.abs(n) % 10000 : n)))
+        ? Math.min(...existingGroups)
         : 5000;
       for (const item of rows) item.group_order_override = shared;
     }
@@ -237,37 +237,11 @@ export abstract class ReportContentService extends ReportLayoutService {  protec
   }
 
   /**
-   * Mixed package titles: print once at the start of the PDF body (before departments).
-   * PDF-only — does not change report typing / saved item order.
+   * Legacy: used to inject a lone mixed-package title at the top of the PDF.
+   * Titles now print under each department with that package's tests — always [].
    */
-  protected collectMixedPackageHeaders(items: any[], showProfileName: boolean): any[] {
-    if (!showProfileName || !Array.isArray(items)) return [];
-    const seen = new Set<number>();
-    const out: any[] = [];
-    for (const item of items) {
-      const id = +(item?.source_profile_id || 0) || 0;
-      if (!id || seen.has(id)) continue;
-      if (!this.isMixedProfileMaster(id)) continue;
-      if (!this.mixedProfileMasterShowsName(id)) continue;
-      // Need at least one printable test for this package (or a PROFILE heading row).
-      const hasTest = items.some((x:any) => +x?.test_id && +(x.source_profile_id || 0) === id
-        && !(x.selected_for_reporting === false || +x.selected_for_reporting === 0));
-      const isHeading = !item?.test_id && String(item?.heading_kind || '').toUpperCase() === 'PROFILE'
-        && +(item?.source_profile_id || 0) === id;
-      if (!hasTest && !isHeading) continue;
-      seen.add(id);
-      const name = this.mixedProfilePrintName(id, String(item?.source_profile_name || item?.test_name || '').trim());
-      out.push({
-        test_id: null,
-        test_name: name,
-        heading_kind: 'PROFILE',
-        source_profile_id: id,
-        source_profile_name: name,
-        department_name: '',
-        mixed_package_header: 1
-      });
-    }
-    return out;
+  protected collectMixedPackageHeaders(_items: any[], _showProfileName: boolean): any[] {
+    return [];
   }
 
   protected profileIdFromKeyOrItems(profile: { key?: string; items?: any[]; name?: string }): number {
@@ -509,8 +483,8 @@ export abstract class ReportContentService extends ReportLayoutService {  protec
     sortedSingleDepartments.forEach((g:any) => g.items.sort(byOrder));
 
     const out:any[] = [];
-    // Mixed package name once, before any department — PDF only.
-    out.push(...this.collectMixedPackageHeaders(rows, showProfileName));
+    // Mixed packages (no Masters department) print their PROFILE title under each
+    // department slice with their tests — not once orphaned at the top.
     const pushDepartment = (dept:string) => {
       const name = String(dept || '').trim();
       if (!name) return;
@@ -540,14 +514,17 @@ export abstract class ReportContentService extends ReportLayoutService {  protec
         if (!isMixed && g.department !== dept) continue;
         const items = profileItemsForDepartment(g, dept, isMixed);
         if (!items.some((i:any) => i?.test_id)) continue;
-        // Mixed package title is already printed once at the top — do not repeat under a department.
-        if (showProfileName && !isMixed) {
+        const showTitle = showProfileName && (!isMixed || this.mixedProfileMasterShowsName(profileId));
+        if (showTitle) {
+          const title = isMixed
+            ? this.mixedProfilePrintName(profileId, g.name)
+            : g.name;
           out.push({
             test_id:null,
-            test_name:g.name,
+            test_name:title,
             heading_kind:'PROFILE',
             source_profile_id: profileId || null,
-            source_profile_name:g.name,
+            source_profile_name:title,
             department_name: dept,
             profile_interpretation_enabled:g.profile_interpretation_enabled,
             profile_interpretation_text:g.profile_interpretation_text
@@ -695,10 +672,11 @@ export abstract class ReportContentService extends ReportLayoutService {  protec
     const working = (Array.isArray(items) ? items : []).map((x:any) => ({ ...x }));
     this.remapDenseSingleOverridesForPdf(working);
     // Department = Masters / typing department_order_override. Card = group_order within dept only.
-    // Legacy dept*10000+within → extract within for card key.
+    // Keep Masters report_order values as-is (19000, 21000, …). Do not %10000 —
+    // that reversed profiles whose Masters order is already above 10000.
     const cardWithin = (go:number) => {
       if (!Number.isFinite(go)) return 0;
-      return Math.abs(go) >= 10000 ? Math.round((Math.abs(go) % 10000) * 1000) / 1000 : go;
+      return go;
     };
     // Always department first, then card-within. Card overrides never jump across departments.
     const typedDeptKey = (x:any) => {
@@ -716,8 +694,6 @@ export abstract class ReportContentService extends ReportLayoutService {  protec
           }
         } catch { /* ignore */ }
       }
-      const go = +(x.group_order_override ?? Number.NaN);
-      if (Number.isFinite(go) && Math.abs(go) >= 10000) return Math.floor(Math.abs(go) / 10000);
       return 9999;
     };
     const typedCardKey = (x:any) => cardWithin(+(x.group_order_override ?? x.priority ?? 0));
@@ -825,8 +801,7 @@ export abstract class ReportContentService extends ReportLayoutService {  protec
     }
 
     const out:any[] = [];
-    // Mixed package name once, before any department — PDF only (no typing-order impact).
-    out.push(...this.collectMixedPackageHeaders(working, showProfileName));
+    // Mixed packages get a PROFILE title under each department that holds their tests.
     const sortedDepartments = Array.from(departments.values())
       .filter((d) => d.singles.length || Array.from(d.profiles.values()).some((p) => p.items.length))
       .sort((a, b) => (a.order - b.order) || String(a.name || '').localeCompare(String(b.name || '')));
@@ -874,22 +849,35 @@ export abstract class ReportContentService extends ReportLayoutService {  protec
           });
         }
       };
+      // Mixed packages often store INNER rows with blank department_name while tests keep real depts.
+      // Fall back to the empty-dept bucket so sub-headers still merge under the test department.
+      const innersForProfile = (profileKey: string) => {
+        if (!showSubHeader || !profileKey) return [] as any[];
+        const local = dept.innerByProfile.get(profileKey) || [];
+        if (local.length || !dept.name) return local;
+        return departments.get('')?.innerByProfile.get(profileKey) || [];
+      };
       const pushProfiles = () => {
         for (const profile of profiles) {
           const profileId = this.profileIdFromKeyOrItems(profile);
-          if (showProfileName && !this.isMixedProfileMaster(profileId)) {
+          const isMixed = this.isMixedProfileMaster(profileId);
+          const showTitle = showProfileName && (!isMixed || this.mixedProfileMasterShowsName(profileId));
+          if (showTitle) {
+            const title = isMixed
+              ? this.mixedProfilePrintName(profileId, profile.name)
+              : profile.name;
             out.push({
               test_id: null,
-              test_name: profile.name,
+              test_name: title,
               heading_kind: 'PROFILE',
               source_profile_id: profileId || null,
-              source_profile_name: profile.name,
+              source_profile_name: title,
               department_name: dept.name,
               profile_interpretation_enabled: profile.profile_interpretation_enabled,
               profile_interpretation_text: profile.profile_interpretation_text
             });
           }
-          const inners = showSubHeader ? (dept.innerByProfile.get(profile.key) || []) : [];
+          const inners = innersForProfile(profile.key);
           // Interleave INNER side-headers with tests by stored report order (not dump all headers first).
           if (inners.length) {
             const merged = [...inners, ...profile.items].sort((a:any, b:any) => {
@@ -926,19 +914,24 @@ export abstract class ReportContentService extends ReportLayoutService {  protec
           } else if (unit.profile) {
             const profile = unit.profile;
             const profileId = this.profileIdFromKeyOrItems(profile);
-            if (showProfileName && !this.isMixedProfileMaster(profileId)) {
+            const isMixed = this.isMixedProfileMaster(profileId);
+            const showTitle = showProfileName && (!isMixed || this.mixedProfileMasterShowsName(profileId));
+            if (showTitle) {
+              const title = isMixed
+                ? this.mixedProfilePrintName(profileId, profile.name)
+                : profile.name;
               out.push({
                 test_id: null,
-                test_name: profile.name,
+                test_name: title,
                 heading_kind: 'PROFILE',
                 source_profile_id: profileId || null,
-                source_profile_name: profile.name,
+                source_profile_name: title,
                 department_name: dept.name,
                 profile_interpretation_enabled: profile.profile_interpretation_enabled,
                 profile_interpretation_text: profile.profile_interpretation_text
               });
             }
-            const inners = showSubHeader ? (dept.innerByProfile.get(profile.key) || []) : [];
+            const inners = innersForProfile(profile.key);
             if (inners.length) {
               const merged = [...inners, ...profile.items].sort((a:any, b:any) => {
                 const ar = +(a.report_order_override ?? a.priority ?? a._report_source_order ?? 0);

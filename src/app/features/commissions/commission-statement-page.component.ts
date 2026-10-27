@@ -1,7 +1,9 @@
 import { CommonModule } from '@angular/common';
-import { Component, OnInit, computed, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { dateRangeFilterError, dateRangePresets, matchesDateRange, openNativeDatePicker, DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
+import { loadPageListState, savePageListState } from '../../shared/page-list-memory';
+import { UiDialogService } from '../../shared/ui-dialog.service';
 
 type Step = 1 | 2 | 3;
 
@@ -367,7 +369,9 @@ type Step = 1 | 2 | 3;
     ${DATE_RANGE_FILTER_STYLES}
   `]
 })
-export class CommissionStatementPageComponent implements OnInit {
+export class CommissionStatementPageComponent implements OnInit, OnDestroy {
+  private readonly uiDialog = inject(UiDialogService);
+  private static readonly PAGE_STATE_KEY = 'commission-statement';
   consultants = signal<any[]>([]);
   bills = signal<any[]>([]);
   totals = signal<any>({});
@@ -376,6 +380,7 @@ export class CommissionStatementPageComponent implements OnInit {
   settling = signal(false);
   loaded = signal(false);
   message = signal('');
+  private loadSeq = 0;
   page = signal(1);
   pageSize = 50;
   billListTotal = 0;
@@ -408,14 +413,49 @@ export class CommissionStatementPageComponent implements OnInit {
   pageEnd = computed(() => Math.min(this.page() * this.pageSize, this.billListTotal));
 
   async ngOnInit() {
-    const range = dateRangePresets().currentMonth;
-    this.filters.from = range.from;
-    this.filters.to = range.to;
+    this.restorePageState();
+    if (!this.filters.from || !this.filters.to) {
+      const range = dateRangePresets().currentMonth;
+      this.filters.from = range.from;
+      this.filters.to = range.to;
+    }
     this.consultants.set(await this.loadActiveConsultants());
     try {
       const saved = JSON.parse(localStorage.getItem('lims-commission-statement-fields') || '[]');
       if (Array.isArray(saved) && saved.length) this.exportFields = new Set(saved);
     } catch {}
+    if (this.step() >= 2) {
+      try { await this.fetchStatement({ keepSelection: true, skipGenerate: true }); } catch { /* leave empty until user reloads */ }
+    }
+  }
+
+  ngOnDestroy() { this.persistPageState(); }
+
+  private persistPageState() {
+    savePageListState(CommissionStatementPageComponent.PAGE_STATE_KEY, {
+      page: this.page(),
+      pageSize: this.pageSize,
+      step: this.step(),
+      filters: { ...this.filters }
+    });
+  }
+  private restorePageState() {
+    const saved = loadPageListState<{ page?: number; pageSize?: number; step?: Step; filters?: any }>(CommissionStatementPageComponent.PAGE_STATE_KEY);
+    if (!saved) return;
+    if ([25, 50, 100].includes(Number(saved.pageSize))) this.pageSize = Number(saved.pageSize);
+    if (saved.step === 1 || saved.step === 2 || saved.step === 3) this.step.set(saved.step);
+    if (saved.filters && typeof saved.filters === 'object') {
+      this.filters = {
+        consultant_id: Number(saved.filters.consultant_id || 0),
+        from: String(saved.filters.from || ''),
+        to: String(saved.filters.to || ''),
+        status: String(saved.filters.status || 'ALL'),
+        payment_status: String(saved.filters.payment_status || 'PAID'),
+        bill_status: String(saved.filters.bill_status || 'ACTIVE'),
+        search: String(saved.filters.search || '')
+      };
+    }
+    this.page.set(Math.max(1, Math.floor(Number(saved.page) || 1)));
   }
 
   private async loadActiveConsultants() {
@@ -509,9 +549,14 @@ export class CommissionStatementPageComponent implements OnInit {
       this.message.set('Paid commission for this period cannot be reset here.');
       return;
     }
-    const ok = window.confirm(
-      `Reset unsettled commission for ${this.consultantName()} (${this.filters.from} → ${this.filters.to}) and regenerate with current rules?\n\nPaid lines stay locked.\n\nYou can keep viewing the existing statement without resetting if you only need to review or settle.`
-    );
+    const ok = await this.uiDialog.confirm({
+      title: 'Reset and regenerate?',
+      message: `Reset unsettled commission for ${this.consultantName()} (${this.filters.from} → ${this.filters.to}) and regenerate with current rules?`,
+      details: 'Paid lines stay locked. You can keep viewing the existing statement without resetting if you only need to review or settle.',
+      tone: 'warning',
+      confirmText: 'Reset & regenerate',
+      cancelText: 'Cancel'
+    });
     if (!ok) return;
     this.loading.set(true);
     this.message.set('');
@@ -533,6 +578,7 @@ export class CommissionStatementPageComponent implements OnInit {
 
   private async fetchStatement(opts: { regenerate?: boolean; skipGenerate?: boolean; keepSelection?: boolean } = {}) {
     if (!opts.keepSelection) this.page.set(1);
+    const seq = ++this.loadSeq;
     const data = await window.limsApi.listCommissionStatement?.({
       ...this.filters,
       regenerate: !!opts.regenerate,
@@ -540,6 +586,7 @@ export class CommissionStatementPageComponent implements OnInit {
       page: this.page(),
       pageSize: this.pageSize
     });
+    if (seq !== this.loadSeq) return;
     const bills = (data?.bills || []).map((b: any) => ({
       ...b,
       items: (b.items || []).map((it: any) => ({ ...it, engine_commission: +Number(it.commission_amount || 0).toFixed(2) }))
@@ -558,12 +605,20 @@ export class CommissionStatementPageComponent implements OnInit {
     this.expanded.set(new Set());
     this.loaded.set(true);
     this.step.set(3);
+    const maxPage = Math.max(1, Math.ceil(this.billListTotal / Math.max(1, this.pageSize)));
+    if (this.page() > maxPage) {
+      this.page.set(maxPage);
+      await this.fetchStatement({ regenerate: !!opts.regenerate, skipGenerate: true, keepSelection: true });
+      return;
+    }
+    this.persistPageState();
   }
 
   setPage(p: number) {
     const next = Math.max(1, Math.min(this.totalPages(), Math.floor(+p || 1)));
     if (next === this.page()) return;
     this.page.set(next);
+    this.persistPageState();
     void this.fetchStatement({ skipGenerate: true, keepSelection: true });
   }
 
@@ -711,7 +766,13 @@ export class CommissionStatementPageComponent implements OnInit {
       });
       this.settleModal.set(false);
       if (result?.settlementId) {
-        const openPdf = window.confirm(`Settled ${result.settlementNo} for ${this.money(result.amount)}. Open settlement PDF?`);
+        const openPdf = await this.uiDialog.confirm({
+          title: 'Settlement saved',
+          message: `Settled ${result.settlementNo} for ${this.money(result.amount)}. Open settlement PDF?`,
+          tone: 'success',
+          confirmText: 'Open PDF',
+          cancelText: 'Not now'
+        });
         if (openPdf) await window.limsApi.commissionSettlementPdf?.(result.settlementId, true);
       }
       await this.loadStatement();

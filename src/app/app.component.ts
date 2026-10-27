@@ -1,6 +1,6 @@
 import { DateTimeSettingsService } from './shared/date-time-settings.service';
 import { CommonModule } from '@angular/common';
-import { Component, HostListener, OnDestroy, OnInit, ViewChild, computed, signal } from '@angular/core';
+import { Component, HostListener, OnDestroy, OnInit, ViewChild, computed, inject, signal } from '@angular/core';
 import { AppShellComponent, NavItem } from './layout/app-shell.component';
 import { BillingStepperComponent } from './features/billing/billing-stepper.component';
 import { DashboardPageComponent } from './features/dashboard/dashboard-page.component';
@@ -17,6 +17,7 @@ import { SettingsBackupPageComponent } from './features/settings/settings-backup
 import { ReportSettingsComponent } from './features/report-settings/report-settings.component';
 import { BillingSettingsComponent } from './features/billing/billing-settings.component';
 import { ConfirmDialogComponent, ConfirmDialogTone } from './shared/confirm-dialog.component';
+import { UiDialogService, UiDialogRequest } from './shared/ui-dialog.service';
 
 type ShutdownSheetItem = { icon: string; title: string; detail: string; status: string; active: boolean; warn?: boolean };
 type ShutdownSheetState = {
@@ -210,7 +211,10 @@ type ExitProgressState = {
       [confirmText]="dialogState().confirmText"
       [cancelText]="dialogState().cancelText"
       [showCancel]="dialogState().showCancel"
-      (confirm)="resolveDialog(true)"
+      [promptLabel]="dialogState().promptLabel || ''"
+      [promptPlaceholder]="dialogState().promptPlaceholder || ''"
+      [promptValue]="dialogState().promptValue || ''"
+      (confirm)="resolveDialog($event)"
       (cancel)="resolveDialog(false)">
     </app-confirm-dialog>
 
@@ -395,12 +399,35 @@ type ExitProgressState = {
     :host-context(body.dark-theme) .shutdown-foot-copy span,
     :host-context(body.dark-theme) .shutdown-warning p { color: #94a3b8; }
     :host-context(body.dark-theme) .shutdown-body { background: #101827; }
+    :host-context(body.dark-theme) .shutdown-warning {
+      border-color: rgba(239,68,68,.35); background: rgba(239,68,68,.10);
+    }
+    :host-context(body.dark-theme) .shutdown-warning strong { color: #f87171; }
+    :host-context(body.dark-theme) .shutdown-warning.backup-note {
+      border-color: rgba(59,130,246,.40); background: rgba(59,130,246,.12);
+    }
+    :host-context(body.dark-theme) .shutdown-warning.backup-note strong { color: #93c5fd; }
     :host-context(body.dark-theme) .shutdown-item {
       background: #0b1220; border-color: rgba(148,163,184,.18); color: #f8fafc;
+    }
+    :host-context(body.dark-theme) .shutdown-item.active {
+      border-color: rgba(59,130,246,.45); background: rgba(59,130,246,.12);
+    }
+    :host-context(body.dark-theme) .shutdown-item.warn {
+      border-color: rgba(239,68,68,.40); background: rgba(239,68,68,.10);
     }
     :host-context(body.dark-theme) .shutdown-item-icon,
     :host-context(body.dark-theme) .shutdown-pill,
     :host-context(body.dark-theme) .shutdown-x { background: #101827; border-color: rgba(148,163,184,.22); color: #e2e8f0; }
+    :host-context(body.dark-theme) .shutdown-item.active .shutdown-pill {
+      color: #93c5fd; border-color: rgba(59,130,246,.45); background: rgba(59,130,246,.18);
+    }
+    :host-context(body.dark-theme) .shutdown-item.warn .shutdown-pill {
+      color: #fca5a5; border-color: rgba(239,68,68,.40); background: rgba(239,68,68,.14);
+    }
+    :host-context(body.dark-theme) .shutdown-x:hover {
+      background: rgba(239,68,68,.12); border-color: rgba(239,68,68,.40); color: #f87171;
+    }
 
     @media (max-width: 720px) {
       .shutdown-meta { grid-template-columns: 1fr 1fr; }
@@ -422,6 +449,8 @@ type ExitProgressState = {
   `]
 })
 export class AppComponent implements OnInit, OnDestroy {
+  private readonly uiDialog = inject(UiDialogService);
+
   nav: NavItem[] = [
     { id: 'dashboard', label: 'Dashboard', icon: '▣' },
     { id: 'billing', label: 'Billing', icon: '₹' },
@@ -487,7 +516,19 @@ export class AppComponent implements OnInit, OnDestroy {
     const idx = this.activeBillIndex();
     return idx > 0 ? this.bills()[idx - 1]?.bill_no || '' : '';
   });
-  dialogState = signal({ open: false, title: '', message: '', details: '', tone: 'warning' as ConfirmDialogTone, confirmText: 'Continue', cancelText: 'Cancel', showCancel: true });
+  dialogState = signal({
+    open: false,
+    title: '',
+    message: '',
+    details: '',
+    tone: 'warning' as ConfirmDialogTone,
+    confirmText: 'Continue',
+    cancelText: 'Cancel',
+    showCancel: true,
+    promptLabel: '',
+    promptPlaceholder: '',
+    promptValue: ''
+  });
   shutdownSheet = signal<ShutdownSheetState | null>(null);
   backupLifecycle = signal<BackupLifecycleState | null>(null);
   exitProgress = signal<ExitProgressState | null>(null);
@@ -497,7 +538,7 @@ export class AppComponent implements OnInit, OnDestroy {
   @ViewChild(ReportTypingPageComponent) reportComponent?: ReportTypingPageComponent;
   private pendingQuickReportNav: PatientQuickReportNav | null = null;
 
-  private dialogResolver?: (value: boolean) => void;
+  private dialogResolver?: (value: boolean | string | null) => void;
   private shutdownResolver?: (value: boolean) => void;
   private startupBackupHandled = false;
   private closeBackupInFlight = false;
@@ -559,6 +600,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async ngOnInit(){
+    this.uiDialog.register((options) => this.confirm(options));
     this.applyTheme();
     this.installE2eHooks();
     this.lockBrowserBackNavigation();
@@ -1152,7 +1194,20 @@ export class AppComponent implements OnInit, OnDestroy {
     this.billSearchQuery.set(full.bill_no || '');
     // Upsert in place — never move the opened bill to index 0, or Next stays disabled.
     this.upsertBillInNav(full);
-    setTimeout(() => this.billingComponent?.loadExistingBill(full));
+    this.applyPendingBillLoad(full, 0);
+  }
+
+  /** Retry until Billing ViewChild exists (*ngIf mount), same pattern as Quick report nav. */
+  private applyPendingBillLoad(full: any, attempt = 0) {
+    if (this.billingComponent) {
+      this.billingComponent.loadExistingBill(full);
+      return;
+    }
+    if (attempt >= 20) {
+      this.showError('Billing screen did not open in time. Open Billing and try again.');
+      return;
+    }
+    setTimeout(() => this.applyPendingBillLoad(full, attempt + 1), 0);
   }
 
   async onBillCreated(bill:any){
@@ -1237,7 +1292,7 @@ export class AppComponent implements OnInit, OnDestroy {
     localStorage.setItem('lims-side-collapsed', String(this.sideCollapsed()));
   }
 
-  private confirm(options: { title: string; message: string; details?: string; tone?: ConfirmDialogTone; confirmText?: string; cancelText?: string; showCancel?: boolean }){
+  private confirm(options: UiDialogRequest){
     this.dialogResolver?.(false);
     this.dialogState.set({
       open: true,
@@ -1247,16 +1302,34 @@ export class AppComponent implements OnInit, OnDestroy {
       tone: options.tone || 'warning',
       confirmText: options.confirmText || 'Continue',
       cancelText: options.cancelText || 'Cancel',
-      showCancel: options.showCancel !== false
+      showCancel: options.showCancel !== false,
+      promptLabel: options.promptLabel || '',
+      promptPlaceholder: options.promptPlaceholder || '',
+      promptValue: options.promptValue || ''
     });
-    return new Promise<boolean>(resolve => { this.dialogResolver = resolve; });
+    return new Promise<boolean | string | null>(resolve => { this.dialogResolver = resolve; });
   }
 
-  resolveDialog(value: boolean){
+  resolveDialog(value: boolean | string | void){
     const resolver = this.dialogResolver;
     this.dialogResolver = undefined;
-    this.dialogState.set({ open: false, title: '', message: '', details: '', tone: 'warning', confirmText: 'Continue', cancelText: 'Cancel', showCancel: true });
-    resolver?.(value);
+    const promptMode = !!this.dialogState().promptLabel;
+    this.dialogState.set({
+      open: false, title: '', message: '', details: '', tone: 'warning',
+      confirmText: 'Continue', cancelText: 'Cancel', showCancel: true,
+      promptLabel: '', promptPlaceholder: '', promptValue: ''
+    });
+    // Cancel button / backdrop always passes false.
+    if (value === false) {
+      resolver?.(promptMode ? null : false);
+      return;
+    }
+    if (promptMode) {
+      resolver?.(typeof value === 'string' ? value : '');
+      return;
+    }
+    // Confirm button may emit void — treat as true.
+    resolver?.(true);
   }
 
   private installAccidentalNavigationGuards(){

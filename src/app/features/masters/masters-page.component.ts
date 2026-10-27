@@ -1,15 +1,17 @@
 import { CommonModule } from '@angular/common';
-import { AfterViewChecked, Component, ElementRef, EventEmitter, HostListener, OnInit, Output, ViewChild, signal } from '@angular/core';
+import { AfterViewChecked, Component, ElementRef, EventEmitter, HostListener, OnDestroy, OnInit, Output, ViewChild, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { DateTimeSettingsService } from '../../shared/date-time-settings.service';
+import { loadPageListState, savePageListState } from '../../shared/page-list-memory';
 import { EquipmentMasterComponent } from '../equipment/equipment-master.component';
+import { HistoryChartLinksMasterComponent } from './history-chart-links-master.component';
 import { MatCardModule } from '@angular/material/card';
 import { MatTabsModule } from '@angular/material/tabs';
 
 @Component({
   selector: 'app-masters-page',
   standalone: true,
-  imports: [CommonModule, FormsModule, MatCardModule, MatTabsModule, EquipmentMasterComponent],
+  imports: [CommonModule, FormsModule, MatCardModule, MatTabsModule, EquipmentMasterComponent, HistoryChartLinksMasterComponent],
   template: `
     <section class="masters-shell">
       <nav class="masters-tabs" aria-label="Masters sections">
@@ -28,6 +30,10 @@ import { MatTabsModule } from '@angular/material/tabs';
         <button type="button" [class.active]="activeTab==='profiles'" (click)="setActiveTab('profiles')">
           <span class="tab-ico">◎</span>
           Profiles
+        </button>
+        <button type="button" [class.active]="activeTab==='chartLinks'" (click)="setActiveTab('chartLinks')">
+          <span class="tab-ico">⛓</span>
+          Chart Links
         </button>
         <button type="button" [class.active]="activeTab==='equipment'" (click)="setActiveTab('equipment')">
           <span class="tab-ico">⌁</span>
@@ -657,6 +663,10 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
         </ng-template>
       </section>
 
+      <section class="master-panel" *ngIf="activeTab==='chartLinks'">
+        <app-history-chart-links-master (changed)="changed.emit()"></app-history-chart-links-master>
+      </section>
+
       <section class="master-panel" *ngIf="activeTab==='equipment'">
         <app-equipment-master (changed)="changed.emit()"></app-equipment-master>
       </section>
@@ -1105,10 +1115,11 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
     @keyframes mastersSpin{to{transform:rotate(360deg)}}
 `]
 })
-export class MastersPageComponent implements OnInit, AfterViewChecked {
+export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy {
+  private static readonly PAGE_STATE_KEY = 'masters';
   @ViewChild('interpretationEditor') interpretationEditor?: ElementRef<HTMLElement>;
   @ViewChild('profileInterpretationEditor') profileInterpretationEditor?: ElementRef<HTMLElement>;
-  activeTab: 'departments' | 'units' | 'tests' | 'profiles' | 'equipment' = 'departments';
+  activeTab: 'departments' | 'units' | 'tests' | 'profiles' | 'chartLinks' | 'equipment' = 'departments';
   testMasterView: 'list' | 'form' = 'list';
   testFormMode: 'create' | 'edit' = 'create';
   testListSearch = '';
@@ -1259,8 +1270,55 @@ export class MastersPageComponent implements OnInit, AfterViewChecked {
     { value: 'SQRT', label: 'Square root' }, { value: 'ABS', label: 'Absolute value' }
   ];
   profile:any = { break_page_after:false, active:true, billable:true, active_for_reporting:true, show_profile_name:true, ordering_mode:'MANUAL', price:0, running_cost:0, running_cost_mode:'AUTO', priority:0, billing_order:0, report_order:0, search_keywords:'', display_name:'', department_id:0, interpretation_enabled:false, interpretation_text:'', items:[] };
-  async ngOnInit(){ await this.reload(); }
+  async ngOnInit(){
+    this.restorePageState();
+    await this.reload();
+  }
+  ngOnDestroy() {
+    if (this.testListSearchTimer) clearTimeout(this.testListSearchTimer);
+    if (this.profileListSearchTimer) clearTimeout(this.profileListSearchTimer);
+    this.persistPageState();
+  }
   ngAfterViewChecked(){ this.syncInterpretationEditorIfNeeded(); this.syncProfileInterpretationEditorIfNeeded(); }
+
+  private persistPageState() {
+    savePageListState(MastersPageComponent.PAGE_STATE_KEY, {
+      activeTab: this.activeTab,
+      testPage: this.testPage,
+      testPageSize: this.testPageSize,
+      testListSearch: this.testListSearch,
+      testListDepartment: this.testListDepartment,
+      testListState: this.testListState,
+      testListStatus: this.testListStatus,
+      testListGroupMode: this.testListGroupMode,
+      profilePage: this.profilePage,
+      profilePageSize: this.profilePageSize,
+      profileListSearch: this.profileListSearch,
+      profileListStatus: this.profileListStatus
+    });
+  }
+  private restorePageState() {
+    const saved = loadPageListState(MastersPageComponent.PAGE_STATE_KEY);
+    if (!saved) return;
+    if (['departments', 'units', 'tests', 'profiles', 'chartLinks', 'equipment'].includes(String(saved.activeTab || ''))) {
+      this.activeTab = saved.activeTab as any;
+    }
+    if ([25, 50, 100].includes(Number(saved.testPageSize))) this.testPageSize = Number(saved.testPageSize);
+    if ([25, 50, 100].includes(Number(saved.profilePageSize))) this.profilePageSize = Number(saved.profilePageSize);
+    this.testListSearch = String(saved.testListSearch || '');
+    this.testListDepartment = String(saved.testListDepartment || '');
+    if (['ACTIVE', 'DEACTIVATED'].includes(String(saved.testListState || ''))) this.testListState = saved.testListState as any;
+    if (['ALL', 'ACTIVE', 'INACTIVE', 'BILLABLE', 'NON_BILLABLE'].includes(String(saved.testListStatus || ''))) {
+      this.testListStatus = saved.testListStatus as any;
+    }
+    if (saved.testListGroupMode === 'DEPARTMENT' || saved.testListGroupMode === 'NONE') this.testListGroupMode = saved.testListGroupMode;
+    this.profileListSearch = String(saved.profileListSearch || '');
+    if (['ALL', 'ACTIVE', 'INACTIVE', 'BILLABLE', 'NON_BILLABLE', 'REPORTING'].includes(String(saved.profileListStatus || ''))) {
+      this.profileListStatus = saved.profileListStatus as any;
+    }
+    this.testPage = Math.max(1, Math.floor(Number(saved.testPage) || 1));
+    this.profilePage = Math.max(1, Math.floor(Number(saved.profilePage) || 1));
+  }
   async reload(){
     const api = window.limsApi;
     this.departments.set(await api.listDepartments());
@@ -1357,27 +1415,31 @@ export class MastersPageComponent implements OnInit, AfterViewChecked {
     if (this.testListSearchTimer) clearTimeout(this.testListSearchTimer);
     this.testListSearchTimer = setTimeout(() => {
       this.testPage = 1;
+      this.persistPageState();
       void this.loadTestsPage();
     }, 180);
   }
-  onTestListFilterChange(){ this.testPage = 1; void this.loadTestsPage(); }
+  onTestListFilterChange(){ this.testPage = 1; this.persistPageState(); void this.loadTestsPage(); }
   onProfileListSearchChange(){
     if (this.profileListSearchTimer) clearTimeout(this.profileListSearchTimer);
     this.profileListSearchTimer = setTimeout(() => {
       this.profilePage = 1;
+      this.persistPageState();
       void this.loadProfilesPage();
     }, 180);
   }
-  onProfileListFilterChange(){ this.profilePage = 1; void this.loadProfilesPage(); }
+  onProfileListFilterChange(){ this.profilePage = 1; this.persistPageState(); void this.loadProfilesPage(); }
   setTestPage(page: number){
     const next = Math.max(1, Math.min(this.testTotalPages(), Math.floor(+page || 1)));
     if (next === this.testPage) return;
     this.testPage = next;
+    this.persistPageState();
     void this.loadTestsPage();
   }
   setTestPageSize(size: number){
     this.testPageSize = [25, 50, 100].includes(+size) ? +size : 50;
     this.testPage = 1;
+    this.persistPageState();
     void this.loadTestsPage();
   }
   testTotalPages(){ return Math.max(1, Math.ceil(this.testListTotal / Math.max(1, this.testPageSize))); }
@@ -1385,11 +1447,13 @@ export class MastersPageComponent implements OnInit, AfterViewChecked {
     const next = Math.max(1, Math.min(this.profileTotalPages(), Math.floor(+page || 1)));
     if (next === this.profilePage) return;
     this.profilePage = next;
+    this.persistPageState();
     void this.loadProfilesPage();
   }
   setProfilePageSize(size: number){
     this.profilePageSize = [25, 50, 100].includes(+size) ? +size : 50;
     this.profilePage = 1;
+    this.persistPageState();
     void this.loadProfilesPage();
   }
   profileTotalPages(){ return Math.max(1, Math.ceil(this.profileListTotal / Math.max(1, this.profilePageSize))); }
@@ -1492,7 +1556,14 @@ export class MastersPageComponent implements OnInit, AfterViewChecked {
       await this.showMasterAlert('Department in use', String(err?.message || err || 'This department could not be deleted.').replace(/^Error:\s*/i, ''));
     }
   }
-  async saveUnit(){ await window.limsApi.saveUnit(this.unit); this.unit={name:'',active:true}; await this.reload(); this.changed.emit(); }
+  async saveUnit(){
+    const name = String(this.unit?.name || '').trim();
+    if (!name) { await this.showMasterAlert('Unit name required', 'Enter a unit name before saving.'); return; }
+    await window.limsApi.saveUnit({ ...this.unit, name });
+    this.unit={name:'',active:true};
+    await this.reload();
+    this.changed.emit();
+  }
   onTestCodeChange(value:string){ this.testCodeTouched = true; this.test.code = String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12); }
   onDisplayNameChange(value:string){ this.testDisplayNameTouched = true; this.test.display_name = value || ''; }
   onTestNameChange(value:string){
@@ -2093,7 +2164,7 @@ export class MastersPageComponent implements OnInit, AfterViewChecked {
   displayResultType(t:any){ return `${t.result_data_type || 'NUMBER'}`; }
 
 
-  async setActiveTab(tab:'departments' | 'units' | 'tests' | 'profiles' | 'equipment'){
+  async setActiveTab(tab:'departments' | 'units' | 'tests' | 'profiles' | 'chartLinks' | 'equipment'){
     if(this.activeTab === tab) return;
     if(this.activeTab === 'tests' && this.testMasterView === 'form' && this.isTestFormDirty()){
       const ok = await this.showMasterConfirm('Discard Test Master changes?', ['You have unsaved Test Master configuration changes.', 'Leave this screen and discard the changes?'], 'Discard');
@@ -2104,6 +2175,7 @@ export class MastersPageComponent implements OnInit, AfterViewChecked {
       if(!ok) return;
     }
     this.activeTab = tab;
+    this.persistPageState();
     if(tab !== 'tests' && this.testMasterView === 'form') await this.backToTestList(true);
     if(tab !== 'profiles' && this.profileMasterView === 'form') await this.backToProfileList(true);
   }
@@ -2589,18 +2661,38 @@ export class MastersPageComponent implements OnInit, AfterViewChecked {
   profileItems(): any[]{
     if(!this.profile.items) this.profile.items = [];
     if((!this.profile.items.length) && Array.isArray(this.profile.tests) && this.profile.tests.length){
-      this.profile.items = this.profile.tests.map((x:any, i:number) => ({ item_type:'TEST', test_id:x.test_id, priority:+x.priority || i+1, side_header:'' }));
+      this.profile.items = this.profile.tests.map((x:any, i:number) => ({
+        item_type:'TEST',
+        test_id:x.test_id,
+        priority:+x.priority || i+1,
+        side_header:'',
+        test_name:x.test_name || x.name || ''
+      }));
     }
     return this.profile.items;
   }
   addProfileTest(t:any){
     const items = this.profileItems();
-    if(!items.some((x:any)=>x.item_type==='TEST' && +x.test_id===+t.id)) items.push({ item_type:'TEST', test_id:t.id, priority:+t.report_order || +t.priority || items.length+1, side_header:'' });
+    if(!items.some((x:any)=>x.item_type==='TEST' && +x.test_id===+t.id)) items.push({
+      item_type:'TEST',
+      test_id:t.id,
+      priority:+t.report_order || +t.priority || items.length+1,
+      side_header:'',
+      test_name:t.display_name || t.name || ''
+    });
   }
   addProfileProfile(p:any){
     const items = this.profileItems();
     if(+p.id === +this.profile.id) return;
-    if(!items.some((x:any)=>x.item_type==='PROFILE' && +x.profile_id===+p.id)) items.push({ item_type:'PROFILE', profile_id:p.id, priority:+p.report_order || +p.priority || items.length+1, side_header:'', display_profile_name:true });
+    if(!items.some((x:any)=>x.item_type==='PROFILE' && +x.profile_id===+p.id)) items.push({
+      item_type:'PROFILE',
+      profile_id:p.id,
+      priority:+p.report_order || +p.priority || items.length+1,
+      side_header:'',
+      display_profile_name:true,
+      profile_name:p.display_name || p.name || '',
+      profile_display_name:p.display_name || p.name || ''
+    });
   }
   addProfileHeader(){ const items = this.profileItems(); items.push({ item_type:'HEADER', priority:items.length+1, side_header:'New Header', display_profile_name:false }); }
   removeProfileItem(i:number){ this.profileItems().splice(i,1); this.reindexProfileItems(); }
@@ -2609,7 +2701,14 @@ export class MastersPageComponent implements OnInit, AfterViewChecked {
   addableProfiles(){ return this.profiles().filter((p:any)=>+p.id !== +this.profile.id); }
   profileItemLabel(item:any): string | number{
     if(item.item_type==='HEADER') return item.side_header || 'Header';
-    if(item.item_type==='PROFILE') { const p = this.profiles().find((p:any)=>+p.id===+item.profile_id); return p?.display_name || p?.name || item.profile_name || item.profile_id; }
+    if(item.item_type==='PROFILE') {
+      const p = this.profiles().find((p:any)=>+p.id===+item.profile_id);
+      return p?.display_name || p?.name || item.profile_display_name || item.profile_name || item.profile_id;
+    }
+    // Prefer name stored on the layout row — tests() is only the current Masters page,
+    // so off-page profile members would otherwise fall back to raw ids.
+    const stored = String(item.test_name || item.display_name || item.name || '').trim();
+    if (stored) return stored;
     return this.testName(item.test_id);
   }
   profileAutoRunningCost(items:any[] = this.profileItems(), seen: Set<number> = new Set<number>()): number{
@@ -2652,9 +2751,19 @@ export class MastersPageComponent implements OnInit, AfterViewChecked {
     return [`${tests} tests`, profiles ? `${profiles} profiles` : '', headers ? `${headers} headers` : ''].filter(Boolean).join(' · ');
   }
   editProfile(p:any){
-    const items = (p.items && p.items.length ? p.items : (p.tests||[]).map((x:any)=>({ item_type:'TEST', test_id:x.test_id, priority:x.priority, side_header:'' }))).map((x:any)=>{
+    const items = (p.items && p.items.length ? p.items : (p.tests||[]).map((x:any)=>({ item_type:'TEST', test_id:x.test_id, priority:x.priority, side_header:'', test_name:x.test_name || '' }))).map((x:any)=>{
       const type = String(x.item_type || 'TEST').toUpperCase();
-      return { item_type:type, test_id:x.test_id || null, profile_id:x.profile_id || x.child_profile_id || null, priority:x.priority, side_header:type === 'HEADER' ? (x.side_header || x.header_text || '') : '', display_profile_name:x.display_profile_name !== false && x.display_profile_name !== 0 };
+      return {
+        item_type:type,
+        test_id:x.test_id || null,
+        profile_id:x.profile_id || x.child_profile_id || null,
+        priority:x.priority,
+        side_header:type === 'HEADER' ? (x.side_header || x.header_text || '') : '',
+        display_profile_name:x.display_profile_name !== false && x.display_profile_name !== 0,
+        test_name:x.test_name || '',
+        profile_name:x.profile_name || '',
+        profile_display_name:x.profile_display_name || ''
+      };
     });
     this.profile={...p, display_name:p.display_name || p.name || '', running_cost_mode:String(p.running_cost_mode || 'AUTO').toUpperCase() === 'MANUAL' ? 'MANUAL' : 'AUTO', running_cost:+(p.manual_running_cost ?? p.running_cost ?? 0) || 0, active_for_reporting:p.active_for_reporting !== false && p.active_for_reporting !== 0, show_profile_name:p.show_profile_name !== false && p.show_profile_name !== 0, ordering_mode:p.ordering_mode || 'MANUAL', billing_order:p.billing_order || p.priority || 0, report_order:p.report_order || p.priority || 0, search_keywords:p.search_keywords || '', department_id:+p.department_id || 0, interpretation_enabled:!!p.interpretation_enabled, interpretation_text:p.interpretation_text || '', items};
     this.profileCodeTouched = true;
@@ -2662,7 +2771,10 @@ export class MastersPageComponent implements OnInit, AfterViewChecked {
     this.profileMasterStep = 0;
     this.profileInterpretationEditorNeedsSync = true;
   }
-  testName(id:number){ return this.tests().find(t=>+t.id===+id)?.name || id; }
+  testName(id:number){
+    const t = this.tests().find(t=>+t.id===+id);
+    return t?.display_name || t?.name || id;
+  }
   async saveProfile(){
     // Always pull the current profile editor HTML before validation and save.
     // Keep interpretation_enabled controlled only by the Profile Master checkbox.

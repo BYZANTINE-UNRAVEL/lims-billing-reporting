@@ -135,7 +135,7 @@ CREATE TABLE IF NOT EXISTS profiles(id INTEGER PRIMARY KEY AUTOINCREMENT, code T
 CREATE TABLE IF NOT EXISTS profile_tests(profile_id INTEGER NOT NULL, test_id INTEGER NOT NULL, priority INTEGER NOT NULL DEFAULT 0, side_header TEXT, PRIMARY KEY(profile_id,test_id), FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE, FOREIGN KEY(test_id) REFERENCES tests(id));
 CREATE TABLE IF NOT EXISTS profile_items(id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id INTEGER NOT NULL, item_type TEXT NOT NULL DEFAULT 'TEST', test_id INTEGER, child_profile_id INTEGER, header_text TEXT, priority INTEGER NOT NULL DEFAULT 0, side_header TEXT, display_profile_name INTEGER NOT NULL DEFAULT 1, FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE, FOREIGN KEY(test_id) REFERENCES tests(id), FOREIGN KEY(child_profile_id) REFERENCES profiles(id));
 CREATE TABLE IF NOT EXISTS patients(id INTEGER PRIMARY KEY AUTOINCREMENT, patient_no TEXT NOT NULL UNIQUE, title TEXT, name TEXT NOT NULL, dob TEXT, age TEXT, age_value INTEGER, age_unit TEXT NOT NULL DEFAULT 'YEARS', gender TEXT, relation_type TEXT, guardian_name TEXT, guardian_mobile TEXT, age_split INTEGER NOT NULL DEFAULT 1, mobile TEXT, email TEXT, address TEXT, history TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now','+330 minutes')), updated_at TEXT NOT NULL DEFAULT (datetime('now','+330 minutes')));
-CREATE TABLE IF NOT EXISTS consultants(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT, clinic TEXT, active INTEGER NOT NULL DEFAULT 1, default_commission_type TEXT NOT NULL DEFAULT 'PERCENT', default_commission_value REAL NOT NULL DEFAULT 0, default_commission_profile_id INTEGER);
+CREATE TABLE IF NOT EXISTS consultants(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT, email TEXT, clinic TEXT, active INTEGER NOT NULL DEFAULT 1, default_commission_type TEXT NOT NULL DEFAULT 'PERCENT', default_commission_value REAL NOT NULL DEFAULT 0, default_commission_profile_id INTEGER);
 CREATE TABLE IF NOT EXISTS consultant_commissions(id INTEGER PRIMARY KEY AUTOINCREMENT, consultant_id INTEGER NOT NULL, item_type TEXT NOT NULL, item_id INTEGER NOT NULL, commission_type TEXT NOT NULL, commission_value REAL NOT NULL DEFAULT 0, FOREIGN KEY(consultant_id) REFERENCES consultants(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS consultant_commission_profiles(id INTEGER PRIMARY KEY AUTOINCREMENT, consultant_id INTEGER NOT NULL, profile_name TEXT NOT NULL, description TEXT, commission_type TEXT NOT NULL DEFAULT 'PERCENT', commission_value REAL NOT NULL DEFAULT 0, calculation_base TEXT NOT NULL DEFAULT 'GROSS', extra_deduction_type TEXT NOT NULL DEFAULT 'NONE', extra_deduction_value REAL NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, is_default INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(consultant_id) REFERENCES consultants(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS consultant_commission_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, consultant_id INTEGER NOT NULL, item_type TEXT NOT NULL, item_id INTEGER NOT NULL, action TEXT NOT NULL DEFAULT 'USE_PROFILE', commission_profile_id INTEGER, FOREIGN KEY(consultant_id) REFERENCES consultants(id) ON DELETE CASCADE, FOREIGN KEY(commission_profile_id) REFERENCES consultant_commission_profiles(id) ON DELETE SET NULL);
@@ -163,6 +163,7 @@ CREATE INDEX IF NOT EXISTS idx_report_status ON reports(status);
     this.ensureReportDeliverySchema();
     this.ensureNumberSequenceSchema();
     this.ensureAdvancedTestMasterSchema();
+    this.ensureHistoryChartGroupSchema();
     this.ensureCommissionSchema();
     this.ensureOperationsSchema();
     this.ensureCollectionSchema();
@@ -248,7 +249,14 @@ CREATE INDEX IF NOT EXISTS idx_quick_report_items_bill_test ON quick_report_item
     this.ensureColumn('quick_report_items', 'recheck_remarks', 'TEXT');
     // 1 = include in finished PDF; 0 = keep values on the finished report but hide from print.
     this.ensureColumn('quick_report_items', 'selected_for_reporting', 'INTEGER NOT NULL DEFAULT 1');
+    this.ensureColumn('quick_report_items', 'history_on_report_json', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('quick_report_items', 'flag_source', "TEXT NOT NULL DEFAULT 'AUTO'");
+    this.ensureColumn('quick_report_items', 'flag_display', "TEXT NOT NULL DEFAULT 'ARROW'");
     this.ensureColumn('quick_reports', 'profile_remarks_json', "TEXT NOT NULL DEFAULT '{}'");
+    // 1 = print history-on-report pages for configured tests; 0 = suppress for whole report.
+    this.ensureColumn('quick_reports', 'history_pages_on_report', 'INTEGER NOT NULL DEFAULT 1');
+    // JSON array of Masters Chart Link group ids enabled for this report's PDF (empty = none).
+    this.ensureColumn('quick_reports', 'history_chart_links_json', "TEXT NOT NULL DEFAULT '[]'");
     this.quickBarcode?.ensureSchema();
   }
 
@@ -340,6 +348,7 @@ CREATE INDEX IF NOT EXISTS idx_quick_report_items_bill_test ON quick_report_item
     this.ensureColumn('tests', 'vendor_cost', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('tests', 'commission_allowed', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureColumn('consultants', 'default_commission_profile_id', 'INTEGER');
+    this.ensureColumn('consultants', 'email', 'TEXT');
     this.db.exec(`CREATE TABLE IF NOT EXISTS consultant_commission_profiles(id INTEGER PRIMARY KEY AUTOINCREMENT, consultant_id INTEGER NOT NULL, profile_name TEXT NOT NULL, description TEXT, commission_type TEXT NOT NULL DEFAULT 'PERCENT', commission_value REAL NOT NULL DEFAULT 0, calculation_base TEXT NOT NULL DEFAULT 'GROSS', extra_deduction_type TEXT NOT NULL DEFAULT 'NONE', extra_deduction_value REAL NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, is_default INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(consultant_id) REFERENCES consultants(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS consultant_commission_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, consultant_id INTEGER NOT NULL, item_type TEXT NOT NULL, item_id INTEGER NOT NULL, action TEXT NOT NULL DEFAULT 'USE_PROFILE', commission_profile_id INTEGER, FOREIGN KEY(consultant_id) REFERENCES consultants(id) ON DELETE CASCADE, FOREIGN KEY(commission_profile_id) REFERENCES consultant_commission_profiles(id) ON DELETE SET NULL);`);
     this.ensureColumn('bill_items', 'running_cost', 'REAL NOT NULL DEFAULT 0');
@@ -683,6 +692,7 @@ CREATE TABLE IF NOT EXISTS outsource_cases(id INTEGER PRIMARY KEY AUTOINCREMENT,
     this.ensureColumn('report_items', 'selected_for_reporting', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureColumn('report_items', 'report_order_override', 'REAL');
     this.ensureColumn('report_items', 'group_order_override', 'REAL');
+    this.ensureColumn('report_items', 'history_on_report_json', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('report_items', 'recheck_mode', "TEXT NOT NULL DEFAULT 'NONE'");
     this.ensureColumn('report_items', 'recheck_status', "TEXT NOT NULL DEFAULT 'NONE'");
     this.ensureColumn('report_items', 'recheck_requested_at', 'TEXT');
@@ -746,6 +756,178 @@ CREATE INDEX IF NOT EXISTS idx_tests_billing_order ON tests(department_id, billi
     const row = this.db.prepare(`SELECT MAX(${column}) max_order FROM tests WHERE COALESCE(department_id,0)=COALESCE(?,0)`).get(departmentId || null) as any;
     const current = +row?.max_order || 0;
     return current > 0 ? current + 1000 : 1000;
+  }
+
+  protected ensureHistoryChartGroupSchema() {
+    this.db.exec(`
+CREATE TABLE IF NOT EXISTS test_history_chart_groups(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','+330 minutes')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','+330 minutes'))
+);
+CREATE TABLE IF NOT EXISTS test_history_chart_group_items(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_id INTEGER NOT NULL,
+  test_id INTEGER NOT NULL,
+  display_order INTEGER NOT NULL DEFAULT 1000,
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  series_label TEXT,
+  UNIQUE(group_id, test_id),
+  FOREIGN KEY(group_id) REFERENCES test_history_chart_groups(id) ON DELETE CASCADE,
+  FOREIGN KEY(test_id) REFERENCES tests(id)
+);
+CREATE INDEX IF NOT EXISTS idx_thcgi_test ON test_history_chart_group_items(test_id);
+CREATE INDEX IF NOT EXISTS idx_thcgi_group_order ON test_history_chart_group_items(group_id, display_order);
+`);
+  }
+
+  listHistoryChartGroups(activeOnly = false) {
+    this.ensureHistoryChartGroupSchema();
+    const where = activeOnly ? 'WHERE COALESCE(g.active,1)=1' : '';
+    const groups = this.db.prepare(`SELECT g.* FROM test_history_chart_groups g ${where} ORDER BY lower(g.name), g.id`).all() as any[];
+    return groups.map((g: any) => this.hydrateHistoryChartGroup(g));
+  }
+
+  getHistoryChartGroup(id: number) {
+    this.ensureHistoryChartGroupSchema();
+    const gid = +id || 0;
+    if (!gid) return null;
+    const g = this.db.prepare('SELECT * FROM test_history_chart_groups WHERE id=?').get(gid) as any;
+    return g ? this.hydrateHistoryChartGroup(g) : null;
+  }
+
+  /** Active group that includes this test, if any (prefer primary membership). */
+  findHistoryChartGroupForTest(testId: number) {
+    this.ensureHistoryChartGroupSchema();
+    const tid = +testId || 0;
+    if (!tid) return null;
+    const row = this.db.prepare(`
+      SELECT g.* FROM test_history_chart_group_items i
+      JOIN test_history_chart_groups g ON g.id=i.group_id
+      WHERE i.test_id=? AND COALESCE(g.active,1)=1
+      ORDER BY COALESCE(i.is_primary,0) DESC, g.id
+      LIMIT 1`).get(tid) as any;
+    return row ? this.hydrateHistoryChartGroup(row) : null;
+  }
+
+  protected hydrateHistoryChartGroup(g: any) {
+    const items = this.db.prepare(`
+      SELECT i.id, i.group_id, i.test_id, i.display_order, i.is_primary, i.series_label,
+        t.code test_code, t.name test_name, t.display_name test_display_name,
+        u.name unit_name, COALESCE(t.active,1) test_active
+      FROM test_history_chart_group_items i
+      JOIN tests t ON t.id=i.test_id
+      LEFT JOIN units u ON u.id=t.unit_id
+      WHERE i.group_id=?
+      ORDER BY i.display_order, i.id`).all(+g.id) as any[];
+    return {
+      ...g,
+      active: +g.active !== 0,
+      items: items.map((x: any) => ({
+        id: +x.id,
+        group_id: +x.group_id,
+        test_id: +x.test_id,
+        display_order: +x.display_order || 0,
+        is_primary: +x.is_primary === 1,
+        series_label: String(x.series_label || '').trim(),
+        test_code: x.test_code || '',
+        test_name: x.test_display_name || x.test_name || '',
+        unit_name: x.unit_name || '',
+        test_active: +x.test_active !== 0
+      }))
+    };
+  }
+
+  saveHistoryChartGroup(payload: any = {}) {
+    this.ensureHistoryChartGroupSchema();
+    const name = this.normalizeName(payload.name || '');
+    if (!name) throw new Error('Chart link group name is required.');
+    let code = this.normalizeName(payload.code || '').toUpperCase().replace(/[^A-Z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+    if (!code) {
+      code = name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || 'CHART_GROUP';
+    }
+    const active = payload.active === false || payload.active === 0 ? 0 : 1;
+    const rawItems = Array.isArray(payload.items) ? payload.items : [];
+    const seen = new Set<number>();
+    const items: any[] = [];
+    for (const raw of rawItems) {
+      const testId = +raw.test_id || +raw.id || 0;
+      if (!testId || seen.has(testId)) continue;
+      const test = this.db.prepare('SELECT id, active FROM tests WHERE id=?').get(testId) as any;
+      if (!test?.id) throw new Error(`Test #${testId} was not found.`);
+      if (+test.active === 0) throw new Error('All selected tests must be active.');
+      seen.add(testId);
+      items.push({
+        test_id: testId,
+        display_order: +raw.display_order || (items.length + 1) * 1000,
+        is_primary: !!raw.is_primary,
+        series_label: this.normalizeName(raw.series_label || '')
+      });
+    }
+    if (items.length < 2) throw new Error('Select at least two tests for a linked chart group.');
+    const primaryCount = items.filter((x) => x.is_primary).length;
+    if (primaryCount === 0) items[0].is_primary = true;
+    else if (primaryCount > 1) {
+      let kept = false;
+      for (const it of items) {
+        if (it.is_primary && !kept) { kept = true; continue; }
+        it.is_primary = false;
+      }
+    }
+    const id = +payload.id || 0;
+    const dup = this.db.prepare('SELECT id FROM test_history_chart_groups WHERE lower(code)=lower(?) AND id<>? LIMIT 1').get(code, id || 0) as any;
+    if (dup?.id) throw new Error(`Chart link code ${code} already exists.`);
+    const now = this.nowIst();
+    const tx = this.db.transaction(() => {
+      let groupId = id;
+      if (groupId) {
+        const existing = this.db.prepare('SELECT id FROM test_history_chart_groups WHERE id=?').get(groupId) as any;
+        if (!existing?.id) throw new Error('Chart link group not found.');
+        this.db.prepare('UPDATE test_history_chart_groups SET code=?, name=?, active=?, updated_at=? WHERE id=?')
+          .run(code, name, active, now, groupId);
+        this.db.prepare('DELETE FROM test_history_chart_group_items WHERE group_id=?').run(groupId);
+      } else {
+        groupId = Number(this.db.prepare(
+          'INSERT INTO test_history_chart_groups(code,name,active,created_at,updated_at) VALUES(?,?,?,?,?)'
+        ).run(code, name, active, now, now).lastInsertRowid);
+      }
+      const insert = this.db.prepare(
+        'INSERT INTO test_history_chart_group_items(group_id,test_id,display_order,is_primary,series_label) VALUES(?,?,?,?,?)'
+      );
+      items.forEach((it, idx) => {
+        insert.run(groupId, it.test_id, it.display_order || (idx + 1) * 1000, it.is_primary ? 1 : 0, it.series_label || null);
+      });
+      this.audit('masters.history_chart_group.save', `${groupId}:${code}`);
+      return groupId;
+    });
+    return this.getHistoryChartGroup(tx());
+  }
+
+  deleteHistoryChartGroup(id: number) {
+    this.ensureHistoryChartGroupSchema();
+    const gid = +id || 0;
+    if (!gid) throw new Error('Group id is required.');
+    const row = this.db.prepare('SELECT id, code FROM test_history_chart_groups WHERE id=?').get(gid) as any;
+    if (!row?.id) throw new Error('Chart link group not found.');
+    this.db.prepare('DELETE FROM test_history_chart_group_items WHERE group_id=?').run(gid);
+    this.db.prepare('DELETE FROM test_history_chart_groups WHERE id=?').run(gid);
+    this.audit('masters.history_chart_group.delete', `${gid}:${row.code || ''}`);
+    return { deleted: true, id: gid };
+  }
+
+  /** Soft-deactivate (preferred for lab config that may be referenced). */
+  setHistoryChartGroupActive(id: number, active: boolean) {
+    this.ensureHistoryChartGroupSchema();
+    const gid = +id || 0;
+    if (!gid) throw new Error('Group id is required.');
+    const now = this.nowIst();
+    const info = this.db.prepare('UPDATE test_history_chart_groups SET active=?, updated_at=? WHERE id=?')
+      .run(active ? 1 : 0, now, gid);
+    if (!info.changes) throw new Error('Chart link group not found.');
+    return this.getHistoryChartGroup(gid);
   }
 
   protected normalizeName(value: string) {
@@ -957,7 +1139,13 @@ CREATE INDEX IF NOT EXISTS idx_profiles_active_billable ON profiles(active, bill
       'analyzer.api.port': '5055',
       'analyzer.api.basePath': '/api/analyzer',
       'analyzer.api.publicUrl': 'http://127.0.0.1:5055/api/analyzer',
-      'analyzer.api.logPath': path.join(app.getPath('documents'), 'LIMS-Analyzer-API-Logs')
+      'analyzer.api.logPath': path.join(app.getPath('documents'), 'LIMS-Analyzer-API-Logs'),
+      'email.fromName': '',
+      'email.fromAddress': '',
+      'email.appPassword': '',
+      'email.subjectTemplate': 'Lab report {{bill_no}}',
+      'email.bodyTemplate': 'Dear {{patient_name}},\n\nYour lab report is ready. Please find the PDF attached.\n\nBill: {{bill_no}}\nInstitution: {{institution_name}}\n\nRegards\n{{lab_name}}',
+      'email.recipientDefault': 'patient'
     };
     Object.entries(defaults).forEach(([k, v]) => { if (this.getSetting(k, '') === '') this.setSetting(k, v); });
     if (((this.db.prepare('SELECT COUNT(*) c FROM departments').get() as any).c) === 0) {
@@ -1831,8 +2019,25 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const now = this.analyzerResultTimestamp(payload?.resultDateTime || payload?.result_datetime || payload?.resultTime || payload?.result_time);
     const [datePart, timePart] = now.split(' ');
     const updateQb = this.db.prepare(`UPDATE quick_reporting_barcode_items SET result_value=?, raw_result_value=?, transformed_result_value=?, result_updated_at=?, result_updated_date=?, result_updated_time=?, result_source='ANALYZER', result_equipment_id=?, result_analyzer_code=?, updated_at=? WHERE TRIM(COALESCE(sample_id,''))=? AND test_id=?`);
-    const updateQr = this.db.prepare(`UPDATE quick_report_items SET result_value=?, raw_result_value=?, transformed_result_value=?, result_updated_at=?, result_updated_date=?, result_updated_time=?, result_source='ANALYZER', result_equipment_id=?, result_analyzer_code=?, final_result_source='ANALYZER' WHERE TRIM(COALESCE(sample_id,''))=? AND test_id=?`);
-    const updateRi = this.db.prepare(`UPDATE report_items SET result_value=?, raw_result_value=?, transformed_result_value=?, result_updated_at=?, result_updated_date=?, result_updated_time=?, result_source='ANALYZER', result_equipment_id=?, result_analyzer_code=?, final_result_source='ANALYZER', result_status='RESULT_ENTERED' WHERE TRIM(COALESCE(specimen_id,''))=? AND test_id=?`);
+    // Never overwrite finished/approved reports or manually typed values.
+    const updateQr = this.db.prepare(`UPDATE quick_report_items SET result_value=?, raw_result_value=?, transformed_result_value=?, result_updated_at=?, result_updated_date=?, result_updated_time=?, result_source='ANALYZER', result_equipment_id=?, result_analyzer_code=?, final_result_source='ANALYZER'
+      WHERE TRIM(COALESCE(sample_id,''))=? AND test_id=?
+        AND quick_report_id IN (
+          SELECT id FROM quick_reports WHERE UPPER(COALESCE(status,'FINISHED')) NOT IN ('FINISHED','APPROVED','CANCELLED')
+        )
+        AND (
+          TRIM(COALESCE(result_value,''))=''
+          OR UPPER(COALESCE(final_result_source,result_source,'')) IN ('','ANALYZER')
+        )`);
+    const updateRi = this.db.prepare(`UPDATE report_items SET result_value=?, raw_result_value=?, transformed_result_value=?, result_updated_at=?, result_updated_date=?, result_updated_time=?, result_source='ANALYZER', result_equipment_id=?, result_analyzer_code=?, final_result_source='ANALYZER', result_status='RESULT_ENTERED'
+      WHERE TRIM(COALESCE(specimen_id,''))=? AND test_id=?
+        AND report_id IN (
+          SELECT id FROM reports WHERE UPPER(COALESCE(status,'')) NOT IN ('APPROVED','APPROVED_CANCELLED','CANCELLED','FINISHED')
+        )
+        AND (
+          TRIM(COALESCE(result_value,''))=''
+          OR UPPER(COALESCE(final_result_source,result_source,'')) IN ('','ANALYZER')
+        )`);
     const details:any[] = [];
     const tx = this.db.transaction(() => {
       for (const row of incomingRows) {
@@ -1848,7 +2053,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
         const qrr:any = updateQr.run(savedValue, String(rawValue ?? ''), savedValue, resultTime, dPart || datePart, tPart || timePart, equipmentId, analyzerCode, sampleId, +mapping.test_id);
         const rir:any = updateRi.run(savedValue, String(rawValue ?? ''), savedValue, resultTime, dPart || datePart, tPart || timePart, equipmentId, analyzerCode, sampleId, +mapping.test_id);
         const changed = Number(qbr?.changes || 0) + Number(qrr?.changes || 0) + Number(rir?.changes || 0);
-        details.push({ analyzerCode, testId:+mapping.test_id, testName:mapping.test_display_name || mapping.test_name_master || mapping.test_name || '', rawValue:String(rawValue ?? ''), savedValue, resultUpdatedAt:resultTime, status: changed > 0 ? 'updated' : 'failed', reason: changed > 0 ? '' : 'Mapped test was not found for this sampleId.', updatedRows: changed });
+        details.push({ analyzerCode, testId:+mapping.test_id, testName:mapping.test_display_name || mapping.test_name_master || mapping.test_name || '', rawValue:String(rawValue ?? ''), savedValue, resultUpdatedAt:resultTime, status: changed > 0 ? 'updated' : 'failed', reason: changed > 0 ? '' : 'Mapped test was not found for this sampleId (or report is finished/manual).', updatedRows: changed });
       }
     });
     tx();
@@ -3196,13 +3401,14 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       where.push(`(
         lower(COALESCE(c.name,'')) LIKE ? ESCAPE '\\'
         OR lower(COALESCE(c.phone,'')) LIKE ? ESCAPE '\\'
+        OR lower(COALESCE(c.email,'')) LIKE ? ESCAPE '\\'
         OR lower(COALESCE(c.clinic,'')) LIKE ? ESCAPE '\\'
       )`);
-      args.push(like, like, like);
+      args.push(like, like, like, like);
     }
     const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
     const total = +((this.db.prepare(`SELECT COUNT(*) c FROM consultants c${whereSql}`).get(...args) as any)?.c || 0);
-    const rows = this.db.prepare(`SELECT c.id, c.name, c.phone, c.clinic, c.active,
+    const rows = this.db.prepare(`SELECT c.id, c.name, c.phone, c.email, c.clinic, c.active,
       c.default_commission_type, c.default_commission_value, c.default_commission_profile_id,
       (SELECT COUNT(*) FROM consultant_commission_profiles p
         WHERE p.consultant_id=c.id AND COALESCE(p.active,1)<>0
@@ -3264,11 +3470,11 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
 
   saveConsultant(c: any) {
     this.ensureCommissionSchema();
-    const vals=[c.name,c.phone||'',c.clinic||'',c.active?1:0,c.default_commission_type||'PERCENT',+c.default_commission_value||0,c.default_commission_profile_id || null];
+    const vals=[c.name,c.phone||'',c.email||'',c.clinic||'',c.active?1:0,c.default_commission_type||'PERCENT',+c.default_commission_value||0,c.default_commission_profile_id || null];
     let id=+c.id||0;
     const tx = this.db.transaction(() => {
-      if(id) this.db.prepare('UPDATE consultants SET name=?,phone=?,clinic=?,active=?,default_commission_type=?,default_commission_value=?,default_commission_profile_id=? WHERE id=?').run(...vals,id);
-      else id = Number(this.db.prepare('INSERT INTO consultants(name,phone,clinic,active,default_commission_type,default_commission_value,default_commission_profile_id) VALUES(?,?,?,?,?,?,?)').run(...vals).lastInsertRowid);
+      if(id) this.db.prepare('UPDATE consultants SET name=?,phone=?,email=?,clinic=?,active=?,default_commission_type=?,default_commission_value=?,default_commission_profile_id=? WHERE id=?').run(...vals,id);
+      else id = Number(this.db.prepare('INSERT INTO consultants(name,phone,email,clinic,active,default_commission_type,default_commission_value,default_commission_profile_id) VALUES(?,?,?,?,?,?,?,?)').run(...vals).lastInsertRowid);
       if (Array.isArray(c.commission_profiles)) {
         this.db.prepare('DELETE FROM consultant_commission_rules WHERE consultant_id=?').run(id);
         this.db.prepare('DELETE FROM consultant_commission_profiles WHERE consultant_id=?').run(id);
@@ -3997,17 +4203,15 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       running_cost=?, extra_deduction=?, commission_amount=?, profit_amount=?,
       bill_discount_share=?, commission_profile_name=?, commission_rule_source=?,
       commission_formula=?, commission_formula_values=?, commission_group_id=?, commission_rule_version=?,
-      commission_status=CASE
-        WHEN UPPER(COALESCE(commission_status,'GENERATED')) IN ('APPROVED','HELD') THEN commission_status
-        ELSE 'GENERATED'
-      END
-      WHERE id=? AND UPPER(COALESCE(commission_status,'GENERATED')) NOT IN ('PAID','CANCELLED','REVERSAL_PENDING')`);
+      commission_status='GENERATED'
+      WHERE id=? AND UPPER(COALESCE(commission_status,'GENERATED')) NOT IN ('PAID','CANCELLED','REVERSAL_PENDING','APPROVED','HELD')`);
     const tx = this.db.transaction(() => {
       let updated = 0;
       for (const bill of bills) {
         const items = this.db.prepare('SELECT * FROM bill_items WHERE bill_id=? ORDER BY id').all(bill.id) as any[];
         if (!items.length) continue;
         const prepared = this.prepareBillPayload({
+          id: bill.id,
           consultant_id: bill.consultant_id,
           bill_date: String(bill.bill_date || '').slice(0, 10),
           discount_type: bill.discount_type,
@@ -4036,6 +4240,8 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
         items.forEach((row: any, idx: number) => {
           const calc = prepared.preparedItems[idx];
           if (!calc) return;
+          // Locked lines keep prior amounts; SQL also refuses PAID / APPROVED / HELD / REVERSAL.
+          if (calc._commission_locked || this.isCommissionRecalcLockedStatus(row.commission_status)) return;
           const info = upd.run(
             +calc.running_cost || 0,
             +calc.extra_deduction || 0,
@@ -4326,7 +4532,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       let updated = 0;
       const get = this.db.prepare(`SELECT id,net_amount,bill_discount_share,running_cost,commission_status FROM bill_items WHERE id=?`);
       const upd = this.db.prepare(`UPDATE bill_items SET commission_amount=?, profit_amount=?
-        WHERE id=? AND UPPER(COALESCE(commission_status,'GENERATED')) NOT IN ('PAID','CANCELLED')`);
+        WHERE id=? AND UPPER(COALESCE(commission_status,'GENERATED')) NOT IN ('PAID','CANCELLED','REVERSAL_PENDING')`);
       for (const it of items) {
         const id = Number(it.bill_item_id || it.id || 0);
         if (!id) continue;
@@ -4420,8 +4626,10 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const placeholders = ids.map(()=>'?').join(',');
     const now = this.nowIst();
     const reason = status === 'HELD' ? String(payload.reason || '').trim() : '';
+    // Only open workflow statuses may change. Never revive PAID / REVERSAL_PENDING / CANCELLED.
     this.db.prepare(`UPDATE bill_items SET commission_status=?, commission_approved_at=?, commission_hold_reason=?
-      WHERE id IN (${placeholders}) AND COALESCE(commission_amount,0)>0 AND UPPER(COALESCE(commission_status,'GENERATED')) <> 'PAID'`)
+      WHERE id IN (${placeholders}) AND COALESCE(commission_amount,0)>0
+        AND UPPER(COALESCE(commission_status,'GENERATED')) IN ('GENERATED','APPROVED','HELD')`)
       .run(status, status === 'APPROVED' ? now : null, reason || null, ...ids);
     this.audit('commission.status', JSON.stringify({ids,status,reason}));
     return this.listCommissionEntries(payload.filters || {});
@@ -4471,7 +4679,13 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
 
   protected isProtectedCommissionStatus(status:any) {
     const v = String(status || '').toUpperCase();
-    return v === 'APPROVED' || v === 'PAID' || v === 'REVERSAL_PENDING';
+    return v === 'APPROVED' || v === 'HELD' || v === 'PAID' || v === 'REVERSAL_PENDING';
+  }
+
+  /** Statuses that must not receive a fresh commission recompute / bill-mode share. */
+  protected isCommissionRecalcLockedStatus(status:any) {
+    const v = String(status || '').toUpperCase();
+    return this.isProtectedCommissionStatus(v) || v === 'CANCELLED';
   }
 
   getCommissionSettlement(settlementId:number) {
@@ -4746,6 +4960,26 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const items = (payload.items || []);
     const computeCommission = payload.computeCommission === true;
     const consultantId = +payload.consultant_id || 0;
+    const billId = +payload.id || 0;
+    // On bill edit, consume one protected prior per matching line so paid/held/approved
+    // rows are not reallocated and duplicate catalog keys do not clone one lock onto many lines.
+    const lockQueues = new Map<string, any[]>();
+    if (billId && computeCommission) {
+      try {
+        const priorRows = this.db.prepare(`SELECT id, item_type, item_id, running_cost, extra_deduction,
+          commission_amount, profit_amount, commission_profile_name, commission_rule_source, commission_status,
+          commission_approved_at, commission_paid_at, commission_hold_reason, commission_settlement_id,
+          commission_formula, commission_formula_values, commission_group_id, commission_rule_version
+          FROM bill_items WHERE bill_id=? ORDER BY id`).all(billId) as any[];
+        for (const row of priorRows) {
+          if (!this.isProtectedCommissionStatus(row.commission_status)) continue;
+          const key = `${String(row.item_type || '').toUpperCase()}:${Number(row.item_id || 0)}`;
+          const list = lockQueues.get(key) || [];
+          list.push(row);
+          lockQueues.set(key, list);
+        }
+      } catch { /* bill_items may be unavailable during early schema boots */ }
+    }
     const preparedItems = items.map((i:any) => {
       const qty = +i.quantity || 1;
       let price = +i.price || 0;
@@ -4793,6 +5027,29 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
         i.commission_status = i.commission_status || 'GENERATED';
         return;
       }
+      const key = `${String(i.item_type || '').toUpperCase()}:${Number(i.item_id || 0)}`;
+      const lock = lockQueues.get(key)?.shift() || null;
+      if (lock) {
+        i.running_cost = +lock.running_cost || 0;
+        i.extra_deduction = +lock.extra_deduction || 0;
+        i.commission_amount = +lock.commission_amount || 0;
+        i.profit_amount = +(commissionNetAmount - (+i.running_cost || 0) - (+i.extra_deduction || 0) - (+i.commission_amount || 0)).toFixed(2);
+        i.commission_profile_name = lock.commission_profile_name || '';
+        i.commission_rule_source = lock.commission_rule_source || '';
+        i.commission_status = lock.commission_status || 'APPROVED';
+        i.commission_approved_at = lock.commission_approved_at || null;
+        i.commission_paid_at = lock.commission_paid_at || null;
+        i.commission_hold_reason = lock.commission_hold_reason || null;
+        i.commission_settlement_id = lock.commission_settlement_id || null;
+        i.commission_formula = lock.commission_formula || '';
+        i.commission_formula_values = lock.commission_formula_values || '';
+        i.commission_group_id = lock.commission_group_id || null;
+        i.commission_rule_version = lock.commission_rule_version || 1;
+        i._commission_locked = true;
+        i._prior_bill_item_id = +lock.id || 0;
+        i._alloc_bill = false;
+        return;
+      }
       const calc = this.computeItemCommission(consultantId, i, commissionNetAmount, runningCost, +i.gross || itemNet, billDate, itemNet);
       Object.assign(i, calc);
       i._alloc_bill = !!(calc as any)._bill_mode_profile;
@@ -4800,7 +5057,11 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     });
     if (computeCommission && useBillMode && billModeProfile) {
       const billTech = this.deriveCommissionTechnique(billModeProfile);
-      const allocItems = preparedItems.filter((i:any) => i._alloc_bill && String(i.commission_status || '') !== 'CANCELLED');
+      const allocItems = preparedItems.filter((i:any) =>
+        i._alloc_bill
+        && !i._commission_locked
+        && !this.isCommissionRecalcLockedStatus(i.commission_status)
+      );
       const useBeforeBillDisc = billTech === 'PERCENT_BILL_BEFORE' || this.normalizeDiscountBasis(billModeProfile.discount_basis) === 'BEFORE_DISCOUNT';
       const allocBase = +allocItems.reduce((s:number,i:any)=>{
         const line = useBeforeBillDisc
@@ -4817,12 +5078,29 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       if (billCommission > 0 && min > 0) billCommission = Math.max(billCommission, min);
       if (max > 0) billCommission = Math.min(billCommission, max);
       billCommission = this.applyCommissionRounding(billCommission, billModeProfile.round_mode);
-      allocItems.forEach((i:any) => {
+      let allocated = 0;
+      allocItems.forEach((i:any, idx:number) => {
         const lineNet = useBeforeBillDisc
           ? Math.max(0, +i.net_amount || 0)
           : Math.max(0, (+i.net_amount || 0) - (+i.bill_discount_share || 0));
-        const share = allocBase > 0 ? billCommission * (lineNet / allocBase) : 0;
-        i.commission_amount = +share.toFixed(2);
+        let share = 0;
+        if (allocBase > 0) {
+          if (idx === allocItems.length - 1) {
+            share = Math.max(0, +(billCommission - allocated).toFixed(2));
+          } else {
+            share = +(billCommission * (lineNet / allocBase)).toFixed(2);
+            allocated = +(allocated + share).toFixed(2);
+          }
+        } else if (billCommission > 0 && allocItems.length) {
+          // FIXED (or any) with all-zero nets: split evenly; remainder on last line.
+          if (idx === allocItems.length - 1) {
+            share = Math.max(0, +(billCommission - allocated).toFixed(2));
+          } else {
+            share = +(billCommission / allocItems.length).toFixed(2);
+            allocated = +(allocated + share).toFixed(2);
+          }
+        }
+        i.commission_amount = share;
         i.commission_profile_name = billModeProfile.profile_name || 'Bill commission';
         i.commission_rule_source = billTech === 'PERCENT_BILL_BEFORE' ? 'Bill before discount (excl. exceptions)' : 'Bill default (excl. exceptions)';
         i.profit_amount = +(lineNet - (+i.running_cost || 0) - (+i.commission_amount || 0)).toFixed(2);

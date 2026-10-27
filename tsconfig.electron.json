@@ -16,6 +16,7 @@
     "electron-main/main.ts",
     "electron-main/preload.ts",
     "electron-main/services/**/*.ts",
+    "electron-main/shared/**/*.ts",
     "electron-main/types/**/*.d.ts"
   ]
 }

@@ -1546,6 +1546,11 @@ body.operations-modal-open .side { z-index: 0 !important; box-shadow: none !impo
 body.operations-modal-open .pro-main { position: relative; z-index: 2147483000 !important; }
 body.operations-modal-open .side-collapsed .side:hover { width: 84px; box-shadow: none !important; }
 
+/* Reporting print / history / compare modals — same stacking as print confirmation */
+body.reporting-modal-open .side { z-index: 0 !important; box-shadow: none !important; }
+body.reporting-modal-open .pro-main { position: relative; z-index: 2147483000 !important; }
+body.reporting-modal-open .side-collapsed .side:hover { width: 84px; box-shadow: none !important; }
+
 /* LIMS action mat-menu: used by Collection and Reporting three-dot menus. Rendered in CDK overlay so it cannot be clipped by tables/cards/steppers. */
 .cdk-overlay-container, .cdk-global-overlay-wrapper, .cdk-overlay-pane {
   z-index: 10000000 !important;

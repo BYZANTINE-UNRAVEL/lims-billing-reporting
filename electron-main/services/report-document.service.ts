@@ -32,6 +32,36 @@ export class ReportDocumentService extends ReportContentService {  async createR
       r.items = this.finalReportItemsForApprovedOutput(reports, options);
       r.status = reports.some((x:any)=>String(x.status || '').toUpperCase().includes('CANCEL')) ? 'CANCELLED' : 'APPROVED';
       r.report_no = reports.map((x:any)=>x.report_no || `RPT${String(x.id).padStart(4,'0')}`).join(', ');
+      // History pages only when every selected report still has the master switch on.
+      r.history_pages_on_report = reports.every((x:any) => !(x?.history_pages_on_report === 0 || x?.history_pages_on_report === '0' || x?.history_pages_on_report === false)) ? 1 : 0;
+      // Union of Chart Links enabled on any selected report (Masters alone never implies print).
+      // HISTORY wins over CURRENT when the same link is enabled on multiple reports.
+      const linkMap = new Map<number, 'HISTORY' | 'CURRENT'>();
+      for (const x of reports) {
+        const raw = x?.history_chart_links_json ?? x?.historyChartLinksJson;
+        let list: any[] = [];
+        if (Array.isArray(raw)) list = raw;
+        else if (typeof raw === 'string' && raw.trim()) {
+          try {
+            const parsed = JSON.parse(raw);
+            list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.enabledGroupIds) ? parsed.enabledGroupIds : (Array.isArray(parsed?.links) ? parsed.links : []));
+          } catch { list = []; }
+        }
+        for (const entry of list) {
+          const id = typeof entry === 'object' && entry != null ? (+entry.id || +entry.groupId || 0) : (+entry || 0);
+          if (id <= 0) continue;
+          const scopeRaw = typeof entry === 'object' && entry != null
+            ? String(entry.visitScope || entry.scope || entry.mode || '').toUpperCase()
+            : '';
+          const visitScope: 'HISTORY' | 'CURRENT' =
+            scopeRaw === 'HISTORY' || scopeRaw === 'PREVIOUS' || scopeRaw === 'COUNT' || scopeRaw === 'MONTHS'
+              ? 'HISTORY'
+              : 'CURRENT';
+          const prev = linkMap.get(id);
+          if (!prev || visitScope === 'HISTORY') linkMap.set(id, visitScope);
+        }
+      }
+      r.history_chart_links_json = JSON.stringify([...linkMap.entries()].map(([id, visitScope]) => ({ id, visitScope })));
     }
 
     const showProfileName = options?.show_profile_name !== false && r.show_profile_name_on_report !== 0;
@@ -236,10 +266,15 @@ export class ReportDocumentService extends ReportContentService {  async createR
       }
 
       const itemFlagsEnabled = Number(item?.flag_enabled ?? 1) !== 0;
+      const manualFlag = String(item?.flag_source || '').toUpperCase() === 'MANUAL'
+        && !!String(item?.flag_status || '').trim();
       const rawResultValue = String(item?.result_value ?? '').trim();
       const hasRealResult = rawResultValue !== '' && rawResultValue !== '-' && rawResultValue !== '—';
-      const rawFlag = itemFlagsEnabled && hasRealResult ? this.resultFlag(item, criticalEnabled) : '';
-      const flag = flagsEnabled && itemFlagsEnabled && hasRealResult ? rawFlag : '';
+      const allowFlags = hasRealResult && (manualFlag || (flagsEnabled && itemFlagsEnabled));
+      const rawFlag = allowFlags ? this.resultFlag(item, criticalEnabled) : '';
+      const flag = allowFlags ? rawFlag : '';
+      const colorOnlyFlag = String(item?.flag_display || '').toUpperCase() === 'COLOR';
+      const arrowFlag = colorOnlyFlag ? '' : flag;
       const specimen = this.reportItemSpecimenText(item);
       const specimenText = specimenPrefix && specimen ? `${specimenPrefix} ${specimen}` : specimen;
       const testNameText = this.safeText(item.test_name || item.name, '-');
@@ -273,7 +308,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
       const hasSeparateFlagColumn = tableColumns.includes('flag');
       
       const cellFor = (key:string): any => {
-        const resultStyle = flagStylesEnabled ? this.resultStyleForReport(flag) : 'resultNormal';
+        const resultStyle = flag && (flagStylesEnabled || manualFlag) ? this.resultStyleForReport(flag) : 'resultNormal';
         let cell:any;
         switch (key) {
           case 'test_specimen': cell = { stack:testStack }; if(testNameCellFill) cell.fillColor = testNameCellFill; break;
@@ -283,9 +318,9 @@ export class ReportDocumentService extends ReportContentService {  async createR
           // arrangement uses result_flag without a Flag column.
           case 'result_flag': cell = hasSeparateFlagColumn
             ? { text:resultText, style:resultStyle }
-            : this.buildResultFlagCell(resultText, flag, resultStyle); break;
+            : (arrowFlag ? this.buildResultFlagCell(resultText, arrowFlag, resultStyle) : { text:resultText, style:resultStyle }); break;
           case 'result': cell = { text:resultText, style:resultStyle }; break;
-          case 'flag': cell = hasSeparateFlagColumn ? this.buildReportFlagCell(flag) : { text:'' }; break;
+          case 'flag': cell = hasSeparateFlagColumn && arrowFlag ? this.buildReportFlagCell(arrowFlag) : { text:'' }; break;
           case 'unit': cell = { text:this.safeText(item.unit, ''), style:'tableData' }; break;
           case 'reference_method': cell = { stack:refStack.length ? refStack : [{text:''}] }; break;
           case 'reference': cell = this.buildReferencePdfNode(referenceOnly, [0,0,0,0], this.reportTableColumnBodyAlign('reference')); break;
@@ -361,12 +396,20 @@ export class ReportDocumentService extends ReportContentService {  async createR
       }
     });
 
+    // Opt-in history/chart pages — after main results table, before end-of-report.
+    // Tests stay in the main table so existing layouts are unchanged when this is off.
+    try {
+      content.push(...this.buildHistoryOnReportPages(r, printableItems));
+    } catch (err) {
+      console.error('[ReportPDF] history-on-report pages failed', err);
+    }
+
     content.push(...this.reportHrBlocks('end'));
     const endText = this.reportSetting('report.simple.endReportText', '-------------------------- END OF REPORT --------------------------');
     if (this.reportBool('report.simple.endReportEnabled', true) && endText.trim()) {
       content.push({ text:endText, style:'endReport', margin:[0,this.mmToPt(this.reportNumber('report.simple.endReportMarginTopMm', 7), 22),0,this.mmToPt(this.reportNumber('report.simple.endReportMarginBottomMm', 7), 40)] });
     }
-    content.push(...this.buildReportLabSignatureBlock(options));
+    content.push(...this.buildReportLabSignatureBlock({ ...options, withBackground: withBackground === true }));
     content.push(...this.buildReportDisclaimerBlock('body'));
 
 
@@ -394,6 +437,12 @@ export class ReportDocumentService extends ReportContentService {  async createR
         analyzedText:this.reportStyle('subtitleStyle',{fontSize:9,alignment:'center',color:'#444444',italics:true}),
         endReport:this.reportStyle('endReportStyle',{bold:true,fontSize:10,alignment:'center',color:'#c00'}),
         continuedNotice:{ italics:true, fontSize:8, color:'#64748b' },
+        historyPageEyebrow:{ bold:true, fontSize:9, color:'#64748b', characterSpacing:0.6 },
+        historyPageTitle:{ bold:true, fontSize:16, color:'#0f172a' },
+        historyPageMeta:{ fontSize:9, color:'#64748b' },
+        historyPageCurrent:{ bold:true, fontSize:28, color:'#0f172a' },
+        historyPageRef:{ bold:true, fontSize:12, color:'#334155' },
+        historyStatValue:{ bold:true, fontSize:13, color:'#0f172a' },
         tableData:this.reportStyle('tableDataStyle',{fontSize:10,color:'#111111'}),
         arrowHigh:{...this.reportStyle('flagStyle',{bold:true,fontSize:11,color:'#111111',fontFamily:'NotoSansSymbols'}), color:this.reportColor('report.simple.highColor','#c00')},
         arrowLow:{...this.reportStyle('flagStyle',{bold:true,fontSize:11,color:'#111111',fontFamily:'NotoSansSymbols'}), color:this.reportColor('report.simple.lowColor','#00c')},
@@ -427,11 +476,16 @@ export class ReportDocumentService extends ReportContentService {  async createR
       .toLowerCase()
       .replace(/[\s-]+/g, '_');
     const backgroundArea = rawBackgroundArea === 'body_watermark' ? 'body_watermark' : 'full_page';
+    // Classic letterheads (header art + white body, e.g. ASP Clinical Laboratory)
+    // must use pdfMake's normal background. The Multiply flatten path rasterises
+    // the page and washes out signature stamps (they still show without BG).
+    // Opt in only when a lab explicitly needs Multiply for patterned letterheads.
     const useFlattenedMultiply = withBackground === true
       && !isReportCancelled
       && !!backgroundImagePath
       && backgroundArea === 'full_page'
-      && this.reportBool('report.simple.backgroundEnabled', this.org().background);
+      && this.reportBool('report.simple.backgroundEnabled', this.org().background)
+      && this.reportBool('report.simple.backgroundImageMultiplyFlatten', false);
 
     if (useFlattenedMultiply) {
       try {
@@ -540,21 +594,25 @@ export class ReportDocumentService extends ReportContentService {  async createR
   }
 
   protected resultFlag(i:any, criticalEnabled = false): string {
-    if (Number(i?.flag_enabled ?? 1) === 0) return '';
+    const manual = String(i?.flag_source || '').toUpperCase() === 'MANUAL';
+    if (!manual && Number(i?.flag_enabled ?? 1) === 0) return '';
     const explicit = String(i?.flag || i?.result_flag || i?.flag_status || '').trim().toUpperCase();
-    const value = Number(String(i?.result_value ?? '').replace(/[^0-9.+-]/g, ''));
-    if (criticalEnabled && Number.isFinite(value)) {
-      const cLow = i?.critical_low === null || i?.critical_low === undefined || i?.critical_low === '' ? null : Number(i.critical_low);
-      const cHigh = i?.critical_high === null || i?.critical_high === undefined || i?.critical_high === '' ? null : Number(i.critical_high);
-      if (cHigh !== null && Number.isFinite(cHigh) && value >= cHigh) return 'CH';
-      if (cLow !== null && Number.isFinite(cLow) && value <= cLow) return 'CL';
-      if (+i?.is_critical && ['H','HIGH'].includes(explicit)) return 'CH';
-      if (+i?.is_critical && ['L','LOW'].includes(explicit)) return 'CL';
+    // Prefer stored flags (incl. inequality Auto / manual). Do not re-strip <N/>N here —
+    // that would mis-classify critical (e.g. <5 with cL=5).
+    if (explicit) {
+      if (criticalEnabled && +i?.is_critical) {
+        if (['H','HIGH'].includes(explicit)) return 'CH';
+        if (['L','LOW'].includes(explicit)) return 'CL';
+      }
+      return explicit;
     }
-    if (explicit) return explicit;
-    // Do not derive H/L from printed normal_range text here. Multiline reference
-    // text is display-only and may contain many ranges. Flags must come from
-    // database-selected reference row limits and be stored as flag_status before PDF rendering.
+    if (!criticalEnabled) return '';
+    const value = Number(String(i?.result_value ?? '').replace(/[^0-9.+-]/g, ''));
+    if (!Number.isFinite(value)) return '';
+    const cLow = i?.critical_low === null || i?.critical_low === undefined || i?.critical_low === '' ? null : Number(i.critical_low);
+    const cHigh = i?.critical_high === null || i?.critical_high === undefined || i?.critical_high === '' ? null : Number(i.critical_high);
+    if (cHigh !== null && Number.isFinite(cHigh) && value >= cHigh) return 'CH';
+    if (cLow !== null && Number.isFinite(cLow) && value <= cLow) return 'CL';
     return '';
   }
 
@@ -647,5 +705,395 @@ export class ReportDocumentService extends ReportContentService {  async createR
     return 'PAID';
   }
 
+  /**
+   * Dedicated pages (after main results) for tests with history_on_report_json enabled,
+   * plus Masters Chart Links explicitly enabled on this report in Report Typing.
+   * Creating a Chart Link in Masters alone never prints it.
+   */
+  protected buildHistoryOnReportPages(report: any, printableItems: any[]): any[] {
+    const {
+      parseHistoryOnReportJson,
+      filterHistoryRowsForReport,
+      buildHistoryChartPoints,
+      buildAlignedHistorySeries,
+      renderHistoryTrendChartSvg,
+      renderHistoryMultiSeriesChartSvg,
+      renderHistoryVisitBarChartSvg,
+      historyStats,
+      historySeriesColor,
+      parseNumericResult,
+      plotNumericResult,
+      MAX_HISTORY_ON_REPORT_TESTS
+    } = require('./report-history-chart.service');
+
+    // Report-level master switch (DB): 0 = do not print any history pages.
+    if (report?.history_pages_on_report === 0 || report?.history_pages_on_report === '0' || report?.history_pages_on_report === false) {
+      return [];
+    }
+    const items = (Array.isArray(printableItems) ? printableItems : []).filter((x: any) => +x?.test_id > 0);
+    const itemsByTestId = new Map<number, any>();
+    for (const it of items) itemsByTestId.set(+it.test_id, it);
+
+    const patientId = +report?.patient_id || 0;
+    const currentReportId = +report?.id || 0;
+    const reportSource = String(report?.report_scope || '').toUpperCase() === 'QUICK' ? 'QUICK' : 'REGULAR';
+    const pages: any[] = [];
+    const emittedGroupIds = new Set<number>();
+    const skippedMemberTestIds = new Set<number>();
+    let emittedCount = 0;
+    const maxTests = Math.max(1, +MAX_HISTORY_ON_REPORT_TESTS || 50);
+    const enabledLinks = (() => {
+      const raw = report?.history_chart_links_json ?? report?.historyChartLinksJson;
+      const map = new Map<number, 'HISTORY' | 'CURRENT'>();
+      if (raw == null || raw === '') return map;
+      let list: any[] = [];
+      if (Array.isArray(raw)) list = raw;
+      else if (typeof raw === 'string') {
+        try {
+          const parsed = JSON.parse(raw.trim() || '[]');
+          list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.enabledGroupIds) ? parsed.enabledGroupIds : (Array.isArray(parsed?.links) ? parsed.links : []));
+        } catch { list = []; }
+      } else if (Array.isArray(raw?.enabledGroupIds)) {
+        list = raw.enabledGroupIds;
+      } else if (Array.isArray(raw?.links)) {
+        list = raw.links;
+      }
+      for (const x of list) {
+        const id = typeof x === 'object' && x != null ? (+x.id || +x.groupId || 0) : (+x || 0);
+        if (id <= 0 || map.has(id)) continue;
+        const scopeRaw = typeof x === 'object' && x != null
+          ? String(x.visitScope || x.scope || x.mode || '').toUpperCase()
+          : '';
+        const visitScope: 'HISTORY' | 'CURRENT' =
+          scopeRaw === 'HISTORY' || scopeRaw === 'PREVIOUS' || scopeRaw === 'COUNT' || scopeRaw === 'MONTHS'
+            ? 'HISTORY'
+            : 'CURRENT';
+        map.set(id, visitScope);
+      }
+      return map;
+    })();
+    const defaultLinkCfg = { enabled: true, displayMode: 'CHART' as const, mode: 'CURRENT' as const, count: 5, months: 6 };
+
+    const fetchPriors = (testId: number, cfg: any) => {
+      let rows: any[] = [];
+      try {
+        if (patientId && testId && typeof this.db.reportItemHistory === 'function') {
+          rows = this.db.reportItemHistory(patientId, +testId, currentReportId, 100, reportSource) || [];
+        }
+      } catch (err) {
+        console.error('[ReportPDF] history fetch failed', testId, err);
+      }
+      return filterHistoryRowsForReport(rows, cfg, currentReportId);
+    };
+
+    const pushPage = (stack: any[]) => {
+      pages.push({ pageBreak: 'before', stack, margin: [0, 8, 0, 0] });
+      emittedCount += 1;
+    };
+
+    const buildSinglePage = (item: any, cfg: any) => {
+      const priors = fetchPriors(+item.test_id, cfg);
+      const testName = this.safeText(item.test_name || item.name, 'Test');
+      const unit = this.safeText(item.unit, '');
+      const currentValue = this.safeText(this.formatReportResultForDisplay(item, item.result_value), '—');
+      const reference = this.safeText(this.reportReferenceText(item), '');
+      const specimen = this.safeText(this.reportItemSpecimenText(item), '');
+      const thisVisitOnly = cfg?.mode === 'CURRENT';
+      const numericPriors = priors.map((r: any) => parseNumericResult(r?.result_value)).filter((n: any) => n != null) as number[];
+      const currentNum = parseNumericResult(item.result_value);
+      const currentPlot = plotNumericResult(item.result_value);
+      const allNums = currentNum != null ? [...numericPriors.slice().reverse(), currentNum] : [...numericPriors].reverse();
+      const stats = thisVisitOnly ? null : historyStats(allNums);
+      const points = buildHistoryChartPoints(priors, item);
+      let chartSvg: { svg: string; width: number; height: number } | null = null;
+      let chartCaption = '';
+      if (thisVisitOnly) {
+        // Single session: always bar chart (not a trend line).
+        if (currentPlot != null) {
+          chartSvg = renderHistoryVisitBarChartSvg(
+            [{ label: testName, value: currentPlot, raw: currentValue, color: historySeriesColor(0) }],
+            { unit, title: testName }
+          );
+          chartCaption = 'Bar = this visit result';
+        }
+      } else if (cfg.displayMode === 'CHART' && points.length >= 2) {
+        chartSvg = renderHistoryTrendChartSvg(points, { unit, title: testName });
+        chartCaption = 'Blue = previous visits · Red = current';
+      }
+      const useChart = !!chartSvg?.svg;
+      const stack: any[] = [
+        { text: thisVisitOnly ? 'THIS VISIT' : 'PREVIOUS RESULTS', style: 'historyPageEyebrow', margin: [0, 0, 0, 6] },
+        { text: testName, style: 'historyPageTitle', margin: [0, 0, 0, 4] },
+        { text: [specimen, unit].filter(Boolean).join(' · ') || ' ', style: 'historyPageMeta', margin: [0, 0, 0, 12] },
+        {
+          columns: [
+            { width: '*', stack: [{ text: 'Current result', style: 'historyPageMeta', margin: [0, 0, 0, 2] }, { text: currentValue, style: 'historyPageCurrent', margin: [0, 0, 0, 2] }, { text: unit || ' ', style: 'historyPageMeta' }] },
+            { width: '*', stack: [{ text: 'Normal range', style: 'historyPageMeta', margin: [0, 0, 0, 2] }, { text: reference || '—', style: 'historyPageRef' }] }
+          ],
+          margin: [0, 0, 0, 14]
+        }
+      ];
+      if (stats) {
+        const fmt = (n: number) => {
+          const abs = Math.abs(n);
+          if (abs >= 100) return n.toFixed(0);
+          if (abs >= 10) return n.toFixed(1);
+          if (abs >= 1) return n.toFixed(2);
+          return n.toFixed(3);
+        };
+        const deltaText = stats.delta == null ? '—' : `${stats.delta > 0 ? '+' : ''}${fmt(stats.delta)}`;
+        stack.push({
+          columns: [
+            { width: '*', stack: [{ text: 'Min', style: 'historyPageMeta' }, { text: fmt(stats.min), style: 'historyStatValue' }] },
+            { width: '*', stack: [{ text: 'Max', style: 'historyPageMeta' }, { text: fmt(stats.max), style: 'historyStatValue' }] },
+            { width: '*', stack: [{ text: 'Avg', style: 'historyPageMeta' }, { text: fmt(stats.avg), style: 'historyStatValue' }] },
+            { width: '*', stack: [{ text: 'Δ vs last', style: 'historyPageMeta' }, { text: deltaText, style: 'historyStatValue' }] }
+          ],
+          columnGap: 10,
+          margin: [0, 0, 0, 14]
+        });
+      }
+      if (useChart && chartSvg) {
+        const chartWidth = 480;
+        const chartHeight = Math.round((chartWidth * chartSvg.height) / Math.max(1, chartSvg.width));
+        stack.push({ svg: chartSvg.svg, width: chartWidth, height: chartHeight, alignment: 'center', margin: [0, 0, 0, 10] });
+        if (chartCaption) {
+          stack.push({ text: chartCaption, style: 'historyPageMeta', alignment: 'center', margin: [0, 0, 0, 8] });
+        }
+      }
+      if (!useChart) {
+        if (thisVisitOnly) {
+          // Non-numeric: current + normal range already shown.
+        } else if (!priors.length) {
+          stack.push({ text: 'No previous results for the selected period.', style: 'historyPageMeta', margin: [0, 8, 0, 0] });
+        } else {
+          const body: any[][] = [[
+            { text: 'Date', style: 'columnHeader', fillColor: '#F7FAFF' },
+            { text: 'Bill', style: 'columnHeader', fillColor: '#F7FAFF' },
+            { text: 'Result', style: 'columnHeader', fillColor: '#F7FAFF' },
+            { text: 'Flag', style: 'columnHeader', fillColor: '#F7FAFF' }
+          ]];
+          for (const row of priors) {
+            body.push([
+              { text: this.fmtDateOnly(row.bill_date || row.created_at) || '—', style: 'tableData' },
+              { text: this.safeText(row.bill_no, '—'), style: 'tableData' },
+              { text: this.safeText(row.result_value, '—'), style: 'tableData', bold: true },
+              { text: this.safeText(row.flag_status, ''), style: 'tableData' }
+            ]);
+          }
+          stack.push({ table: { headerRows: 1, widths: ['*', '*', '*', 50], body }, layout: 'lightHorizontalLines', margin: [0, 4, 0, 0] });
+        }
+      } else if (!thisVisitOnly && priors.length) {
+        stack.push({
+          text: priors.slice(0, 6).map((row: any) =>
+            `${this.fmtDateOnly(row.bill_date || row.created_at) || '—'} · ${this.safeText(row.result_value, '—')}${unit ? ' ' + unit : ''}`
+          ).join('   |   '),
+          style: 'historyPageMeta',
+          margin: [0, 4, 0, 0]
+        });
+      }
+      pushPage(stack);
+    };
+
+    const buildGroupPage = (group: any, primaryItem: any, cfg: any) => {
+      const membersOnReport = (group.items || [])
+        .map((gi: any) => {
+          const item = itemsByTestId.get(+gi.test_id);
+          if (!item) return null;
+          return { gi, item };
+        })
+        .filter(Boolean);
+      if (membersOnReport.length < 2) {
+        const soloCfg = parseHistoryOnReportJson(primaryItem?.history_on_report_json);
+        if (soloCfg && primaryItem) buildSinglePage(primaryItem, soloCfg);
+        return;
+      }
+      const units = new Set(
+        membersOnReport.map((m: any) => String(m.item.unit || m.gi.unit_name || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const unitMismatch = units.size > 1;
+      const seriesInput = membersOnReport.map((m: any) => ({
+        id: String(m.gi.test_id),
+        label: String(m.gi.series_label || m.item.test_name || m.item.name || m.gi.test_name || 'Test').trim(),
+        priorRows: fetchPriors(+m.gi.test_id, cfg),
+        currentItem: m.item
+      }));
+      const aligned = buildAlignedHistorySeries(seriesInput);
+      const unit = this.safeText(primaryItem.unit || membersOnReport[0]?.gi?.unit_name, '');
+      const title = this.safeText(group.name, 'Linked tests');
+      const thisVisitOnly = cfg?.mode === 'CURRENT';
+      const stack: any[] = [
+        { text: thisVisitOnly ? 'THIS VISIT · LINKED CHART' : 'PREVIOUS RESULTS · LINKED CHART', style: 'historyPageEyebrow', margin: [0, 0, 0, 6] },
+        { text: title, style: 'historyPageTitle', margin: [0, 0, 0, 4] },
+        {
+          text: membersOnReport.map((m: any) => m.gi.series_label || m.item.test_name || m.item.name).join(' · '),
+          style: 'historyPageMeta',
+          margin: [0, 0, 0, 12]
+        }
+      ];
+
+      // This visit: compare linked current values with a bar chart; show each test's normal range (not Min/Max/Avg).
+      if (thisVisitOnly) {
+        const bars = membersOnReport.map((m: any, idx: number) => {
+          const n = plotNumericResult(m.item?.result_value);
+          const rawText = this.safeText(this.formatReportResultForDisplay(m.item, m.item.result_value), '—');
+          return {
+            id: String(m.gi.test_id),
+            label: String(m.gi.series_label || m.item.test_name || m.item.name || 'Test').trim(),
+            value: n == null ? Number.NaN : n,
+            raw: rawText,
+            color: historySeriesColor(idx)
+          };
+        }).filter((b: any) => Number.isFinite(b.value));
+        stack.push({
+          columns: membersOnReport.map((m: any) => {
+            const label = this.safeText(m.gi.series_label || m.item.test_name || m.item.name, 'Test');
+            const ref = this.safeText(this.reportReferenceText(m.item), '—');
+            return {
+              width: '*',
+              stack: [
+                { text: label, style: 'historyPageMeta', margin: [0, 0, 0, 2] },
+                { text: ref, style: 'historyPageRef' }
+              ]
+            };
+          }),
+          columnGap: 10,
+          margin: [0, 0, 0, 14]
+        });
+        let barSvg: { svg: string; width: number; height: number } | null = null;
+        // Single session always uses a bar chart (ignore Chart/Table toggle).
+        if (!unitMismatch && bars.length >= 1) {
+          barSvg = renderHistoryVisitBarChartSvg(bars, { unit, title });
+        }
+        if (barSvg?.svg) {
+          const chartWidth = 480;
+          const chartHeight = Math.round((chartWidth * barSvg.height) / Math.max(1, barSvg.width));
+          stack.push({ svg: barSvg.svg, width: chartWidth, height: chartHeight, alignment: 'center', margin: [0, 0, 0, 10] });
+          stack.push({ text: 'Bars = linked tests on this visit', style: 'historyPageMeta', alignment: 'center', margin: [0, 0, 0, 8] });
+        } else {
+          if (unitMismatch) {
+            stack.push({ text: 'Units differ across linked tests — showing values table.', style: 'historyPageMeta', margin: [0, 0, 0, 8] });
+          }
+          const body: any[][] = [[
+            { text: 'Test', style: 'columnHeader', fillColor: '#F7FAFF' },
+            { text: 'Result', style: 'columnHeader', fillColor: '#F7FAFF' },
+            { text: 'Normal range', style: 'columnHeader', fillColor: '#F7FAFF' },
+            { text: 'Unit', style: 'columnHeader', fillColor: '#F7FAFF' }
+          ]];
+          for (const m of membersOnReport) {
+            body.push([
+              { text: this.safeText(m.gi.series_label || m.item.test_name || m.item.name, 'Test'), style: 'tableData' },
+              { text: this.safeText(this.formatReportResultForDisplay(m.item, m.item.result_value), '—'), style: 'tableData', bold: true },
+              { text: this.safeText(this.reportReferenceText(m.item), '—'), style: 'tableData' },
+              { text: this.safeText(m.item.unit || m.gi.unit_name, ''), style: 'tableData' }
+            ]);
+          }
+          stack.push({ table: { headerRows: 1, widths: ['*', '*', '*', 50], body }, layout: 'lightHorizontalLines', margin: [0, 4, 0, 0] });
+        }
+        pushPage(stack);
+        for (const m of membersOnReport) {
+          skippedMemberTestIds.add(+m.item.test_id);
+        }
+        return;
+      }
+
+      let chartSvg: { svg: string; width: number; height: number } | null = null;
+      if (!unitMismatch && cfg.displayMode === 'CHART') {
+        chartSvg = renderHistoryMultiSeriesChartSvg(aligned.series, { unit, title });
+      }
+      if (chartSvg?.svg) {
+        const chartWidth = 480;
+        const chartHeight = Math.round((chartWidth * chartSvg.height) / Math.max(1, chartSvg.width));
+        stack.push({ svg: chartSvg.svg, width: chartWidth, height: chartHeight, alignment: 'center', margin: [0, 0, 0, 10] });
+        stack.push({
+          text: 'Coloured lines = linked tests · Red markers = current visit',
+          style: 'historyPageMeta',
+          alignment: 'center',
+          margin: [0, 0, 0, 8]
+        });
+      } else {
+        if (unitMismatch) {
+          stack.push({ text: 'Units differ across linked tests — showing table instead of a combined chart.', style: 'historyPageMeta', margin: [0, 0, 0, 8] });
+        }
+        const header = [
+          { text: 'Date', style: 'columnHeader', fillColor: '#F7FAFF' },
+          ...membersOnReport.map((m: any) => ({
+            text: this.safeText(m.gi.series_label || m.item.test_name || m.item.name, 'Test'),
+            style: 'columnHeader',
+            fillColor: '#F7FAFF'
+          }))
+        ];
+        const body: any[][] = [header];
+        const slotCount = aligned.labels.length;
+        for (let i = 0; i < slotCount; i++) {
+          body.push([
+            { text: aligned.labels[i] || '—', style: 'tableData' },
+            ...aligned.series.map((s: any) => {
+              const p = s.points[i];
+              const text = p && Number.isFinite(p.value) ? this.safeText(p.raw || p.value, '—') : '—';
+              return { text, style: 'tableData', bold: !!p?.isCurrent };
+            })
+          ]);
+        }
+        if (body.length <= 1) {
+          stack.push({ text: 'No previous results for the selected period.', style: 'historyPageMeta', margin: [0, 8, 0, 0] });
+        } else {
+          const widths = ['*', ...membersOnReport.map(() => '*')];
+          stack.push({ table: { headerRows: 1, widths, body }, layout: 'lightHorizontalLines', margin: [0, 4, 0, 0] });
+        }
+      }
+      pushPage(stack);
+      for (const m of membersOnReport) {
+        skippedMemberTestIds.add(+m.item.test_id);
+      }
+    };
+
+    // 1) Report Typing–enabled Chart Links only (Masters alone never prints).
+    for (const [groupId, visitScope] of enabledLinks) {
+      if (emittedCount >= maxTests) break;
+      if (emittedGroupIds.has(groupId)) continue;
+      try {
+        let group: any = null;
+        if (typeof this.db.getHistoryChartGroup === 'function') {
+          group = this.db.getHistoryChartGroup(groupId);
+        }
+        if (!group?.id || +group.active === 0) continue;
+        const primaryGi = (group.items || []).find((x: any) => x.is_primary) || (group.items || [])[0];
+        const primaryItem = itemsByTestId.get(+primaryGi?.test_id)
+          || (group.items || []).map((gi: any) => itemsByTestId.get(+gi.test_id)).find(Boolean);
+        if (!primaryItem) continue;
+        const primaryCfg = parseHistoryOnReportJson(primaryItem?.history_on_report_json);
+        const linkCfg = visitScope === 'CURRENT'
+          ? { ...(primaryCfg || defaultLinkCfg), mode: 'CURRENT' as const }
+          : (primaryCfg?.mode === 'CURRENT'
+            ? { ...primaryCfg, mode: 'COUNT' as const, count: primaryCfg.count || 5 }
+            : (primaryCfg || { ...defaultLinkCfg, mode: 'COUNT' as const }));
+        emittedGroupIds.add(+group.id);
+        buildGroupPage(group, primaryItem, linkCfg);
+      } catch (err) {
+        console.error('[ReportPDF] chart link group failed', groupId, err);
+      }
+    }
+
+    // 2) Per-test Include on PDF (single pages). Skip members covered by an enabled link.
+    const enabledCandidates = items
+      .map((item: any) => ({ item, cfg: parseHistoryOnReportJson(item?.history_on_report_json) }))
+      .filter((x: any) => !!x.cfg);
+
+    for (const { item, cfg } of enabledCandidates) {
+      if (emittedCount >= maxTests) break;
+      if (skippedMemberTestIds.has(+item.test_id)) continue;
+      try {
+        buildSinglePage(item, cfg);
+      } catch (err) {
+        console.error('[ReportPDF] history page for test failed', item?.test_id, err);
+      }
+    }
+
+    if (enabledCandidates.length + enabledLinks.size > maxTests) {
+      console.warn(`[ReportPDF] history chart/table count capped near ${maxTests} pages.`);
+    }
+    return pages;
+  }
 
 }

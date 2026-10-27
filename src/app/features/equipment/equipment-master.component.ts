@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, OnInit, Output } from '@angular/core';
+import { Component, EventEmitter, OnInit, Output, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { UiDialogService } from '../../shared/ui-dialog.service';
 
 type RoundingMode = 'NONE' | 'NEAREST' | 'UP' | 'DOWN';
 type TransformOperator = 'NONE' | '+' | '-' | '*' | '/';
@@ -162,6 +163,7 @@ type TransformOperator = 'NONE' | '+' | '-' | '*' | '/';
   `]
 })
 export class EquipmentMasterComponent implements OnInit {
+  private readonly uiDialog = inject(UiDialogService);
   @Output() changed = new EventEmitter<void>();
   equipment: any[] = [];
   /** Small cache of searched/selected tests only — never the full master catalog. */
@@ -251,7 +253,14 @@ export class EquipmentMasterComponent implements OnInit {
   async setEquipmentActive(e: any, active: boolean) {
     if (!e?.id) return;
     const msg = active ? `Activate equipment ${e.equipment_name}?` : `Make equipment ${e.equipment_name} inactive?`;
-    if (!confirm(msg)) return;
+    const ok = await this.uiDialog.confirm({
+      title: active ? 'Activate equipment?' : 'Deactivate equipment?',
+      message: msg,
+      tone: 'warning',
+      confirmText: active ? 'Activate' : 'Make inactive',
+      cancelText: 'Cancel'
+    });
+    if (!ok) return;
     const payload = { ...JSON.parse(JSON.stringify(e)), is_active: active, active };
     this.equipment = await window.limsApi.saveEquipment!(payload);
     this.changed.emit();
@@ -259,8 +268,18 @@ export class EquipmentMasterComponent implements OnInit {
 
   async deleteEquipmentRow(e: any) {
     if (!e?.id) return;
-    if (this.truthy(e.is_active)) { alert('Active equipment cannot be deleted. Make it inactive first.'); return; }
-    if (!confirm(`Delete inactive equipment ${e.equipment_name}?`)) return;
+    if (this.truthy(e.is_active)) {
+      await this.uiDialog.alert({ title: 'Cannot delete', message: 'Active equipment cannot be deleted. Make it inactive first.', tone: 'warning' });
+      return;
+    }
+    const ok = await this.uiDialog.confirm({
+      title: 'Delete equipment?',
+      message: `Delete inactive equipment ${e.equipment_name}?`,
+      tone: 'danger',
+      confirmText: 'Delete',
+      cancelText: 'Cancel'
+    });
+    if (!ok) return;
     this.equipment = await window.limsApi.deleteEquipment!(+e.id);
     this.changed.emit();
   }
@@ -343,14 +362,26 @@ export class EquipmentMasterComponent implements OnInit {
   }
 
   async save() {
-    if (!this.form.equipment_name?.trim()) { alert('Equipment name is required.'); return; }
-    if (!this.form.equipment_code?.trim()) { alert('Equipment code is required.'); return; }
+    if (!this.form.equipment_name?.trim()) {
+      await this.uiDialog.alert({ title: 'Missing name', message: 'Equipment name is required.', tone: 'warning' });
+      return;
+    }
+    if (!this.form.equipment_code?.trim()) {
+      await this.uiDialog.alert({ title: 'Missing code', message: 'Equipment code is required.', tone: 'warning' });
+      return;
+    }
     for (const m of this.form.mappings || []) {
       const analyzerCode = this.cleanCode(m.analyzer_code || '');
-      if (!analyzerCode) { alert('Analyzer code is required for every mapped test.'); return; }
+      if (!analyzerCode) {
+        await this.uiDialog.alert({ title: 'Missing analyzer code', message: 'Analyzer code is required for every mapped test.', tone: 'warning' });
+        return;
+      }
 
       const lisCode = this.cleanCode(m.lis_code || analyzerCode);
-      if (!lisCode) { alert('LIS code is required for every mapped test.'); return; }
+      if (!lisCode) {
+        await this.uiDialog.alert({ title: 'Missing LIS code', message: 'LIS code is required for every mapped test.', tone: 'warning' });
+        return;
+      }
 
       m.analyzer_code = analyzerCode;
       m.lis_code = lisCode;
@@ -363,8 +394,17 @@ export class EquipmentMasterComponent implements OnInit {
 
   async deleteCurrent() {
     if (!this.form.id) return;
-    if (this.truthy(this.form.is_active)) { alert('Active equipment cannot be deleted. Make it inactive first.'); return; }
-    const ok = confirm(`Delete inactive equipment ${this.form.equipment_name}?`);
+    if (this.truthy(this.form.is_active)) {
+      await this.uiDialog.alert({ title: 'Cannot delete', message: 'Active equipment cannot be deleted. Make it inactive first.', tone: 'warning' });
+      return;
+    }
+    const ok = await this.uiDialog.confirm({
+      title: 'Delete equipment?',
+      message: `Delete inactive equipment ${this.form.equipment_name}?`,
+      tone: 'danger',
+      confirmText: 'Delete',
+      cancelText: 'Cancel'
+    });
     if (!ok) return;
     this.equipment = await window.limsApi.deleteEquipment!(+this.form.id);
     this.newEquipment();

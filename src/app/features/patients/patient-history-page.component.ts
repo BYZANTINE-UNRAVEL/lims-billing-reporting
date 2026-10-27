@@ -1,6 +1,7 @@
 import { CommonModule, DatePipe } from '@angular/common';
 import { Component, EventEmitter, OnDestroy, OnInit, Output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { loadPageListState, savePageListState } from '../../shared/page-list-memory';
 
 export type PatientQuickReportNav = {
   billNo: string;
@@ -325,6 +326,7 @@ export type PatientQuickReportNav = {
 export class PatientHistoryPageComponent implements OnInit, OnDestroy {
   @Output() editBill = new EventEmitter<number>();
   @Output() openQuickReportNav = new EventEmitter<PatientQuickReportNav>();
+  private static readonly PAGE_STATE_KEY = 'patients';
 
   patients = signal<any[]>([]);
   history = signal<any>(null);
@@ -357,21 +359,23 @@ export class PatientHistoryPageComponent implements OnInit, OnDestroy {
   openBill(b: any) {
     const id = Number(b?.id || 0);
     if (!id) return;
+    this.persistPageState();
     this.editBill.emit(id);
   }
 
   openBillFromReport(r: any) {
     const id = Number(r?.bill_id || 0);
-    if (id) { this.editBill.emit(id); return; }
+    if (id) { this.persistPageState(); this.editBill.emit(id); return; }
     const billNo = String(r?.bill_no || '').trim();
     if (!billNo) return;
     const match = (this.history()?.bills || []).find((b: any) => String(b?.bill_no || '').trim() === billNo);
-    if (match?.id) this.editBill.emit(Number(match.id));
+    if (match?.id) { this.persistPageState(); this.editBill.emit(Number(match.id)); }
   }
 
   openQuickReport(r: any) {
     const billNo = String(r?.bill_no || '').trim();
     if (!billNo) return;
+    this.persistPageState();
     this.openQuickReportNav.emit({
       billNo,
       billId: Number(r?.bill_id || 0) || undefined,
@@ -388,8 +392,33 @@ export class PatientHistoryPageComponent implements OnInit, OnDestroy {
     return m?.[1];
   }
 
-  async ngOnInit() { await this.loadPatients(); }
-  ngOnDestroy() { if (this.searchTimer) clearTimeout(this.searchTimer); }
+  async ngOnInit() {
+    this.restorePageState();
+    await this.loadPatients();
+  }
+  ngOnDestroy() {
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.persistPageState();
+  }
+
+  private persistPageState() {
+    savePageListState(PatientHistoryPageComponent.PAGE_STATE_KEY, {
+      page: this.page,
+      pageSize: this.pageSize,
+      patientQuery: this.patientQuery,
+      searchField: this.searchField,
+      viewMode: this.viewMode
+    });
+  }
+  private restorePageState() {
+    const saved = loadPageListState(PatientHistoryPageComponent.PAGE_STATE_KEY);
+    if (!saved) return;
+    if ([25, 50, 100].includes(Number(saved.pageSize))) this.pageSize = Number(saved.pageSize);
+    this.patientQuery = String(saved.patientQuery || '');
+    this.searchField = String(saved.searchField || '');
+    if (saved.viewMode === 'list' || saved.viewMode === 'detail') this.viewMode = saved.viewMode;
+    this.page = Math.max(1, Math.floor(Number(saved.page) || 1));
+  }
 
   onSearchChange() {
     if (this.searchTimer) clearTimeout(this.searchTimer);
@@ -403,11 +432,13 @@ export class PatientHistoryPageComponent implements OnInit, OnDestroy {
     const next = Math.max(1, Math.min(this.totalPages(), Math.floor(+p || 1)));
     if (next === this.page) return;
     this.page = next;
+    this.persistPageState();
     void this.loadPatients();
   }
   setPageSize(size: number) {
     this.pageSize = Math.min(100, Math.max(1, Number(size) || 50));
     this.page = 1;
+    this.persistPageState();
     void this.loadPatients();
   }
 

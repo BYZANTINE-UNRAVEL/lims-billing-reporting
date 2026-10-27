@@ -9,6 +9,7 @@
     "src/global.d.ts"
   ],
   "include": [
-    "src/**/*.ts"
+    "src/**/*.ts",
+    "electron-main/shared/**/*.ts"
   ]
 }

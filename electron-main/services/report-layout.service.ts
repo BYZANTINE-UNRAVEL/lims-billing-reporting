@@ -385,45 +385,114 @@ export abstract class ReportLayoutService extends ReportCoreService {
       return {
         field,
         label: showLabels ? this.patientFieldLabel(field) : '',
-        value: showLabels ? `${colon} ${value}`.trim() : String(value || ''),
+        rawValue: String(value || ''),
         labelStyle: this.mergePatientStyle(labelStyle, override.label),
         valueStyle: this.mergePatientStyle(valueStyle, override.value)
       };
     }).filter(Boolean) as any[];
     if (!rows.length) return [];
     const bg = this.reportColor('report.simple.patientDetailsBgColor', '#ffffff');
-    const pct = (key: string, fallback: number) => Math.max(0, Math.min(100, this.reportNumber(key, fallback, 0, 100)));
-    const firstLabelPct = pct('report.simple.patientFirstLabelWidthPct', 16);
-    const firstValuePct = pct('report.simple.patientFirstValueWidthPct', 28);
-    const gapPct = pct('report.simple.patientColumnGapWidthPct', 14);
-    const secondLabelPct = pct('report.simple.patientSecondLabelWidthPct', 18);
-    const secondValuePct = pct('report.simple.patientSecondValueWidthPct', 24);
-    const totalPct = Math.max(1, firstLabelPct + firstValuePct + gapPct + secondLabelPct + secondValuePct);
-    const pctWidth = (n: number) => `${(n * 100 / totalPct).toFixed(3)}%`;
+
+    // Horiba-style columns: Left % | Gap % | Right % (must sum ≤ 100).
+    // Per-side label→value gap is mm (not part of the 100% budget).
+    // Migrate from old 5-way % widths when new keys are unset.
+    const legacyLeft = this.reportNumber('report.simple.patientFirstLabelWidthPct', 16, 0, 100)
+      + this.reportNumber('report.simple.patientFirstValueWidthPct', 28, 0, 100);
+    const legacyRight = this.reportNumber('report.simple.patientSecondLabelWidthPct', 18, 0, 100)
+      + this.reportNumber('report.simple.patientSecondValueWidthPct', 24, 0, 100);
+    const legacyGap = this.reportNumber('report.simple.patientColumnGapWidthPct', 14, 0, 100);
+    let leftColumnPct = Math.max(0, Math.min(100, this.reportNumber('report.simple.patientLeftColumnPercent', Math.max(1, legacyLeft || 44), 0, 100)));
+    let rightColumnPct = Math.max(0, Math.min(100, this.reportNumber('report.simple.patientRightColumnPercent', Math.max(1, legacyRight || 42), 0, 100)));
+    let columnGapPct = Math.max(0, Math.min(100, this.reportNumber(
+      'report.simple.patientColumnGapPercent',
+      this.reportNumber('report.simple.patientColumnGapWidthPct', legacyGap, 0, 100),
+      0,
+      100
+    )));
+    const allocatedPct = leftColumnPct + columnGapPct + rightColumnPct;
+    if (allocatedPct > 100 && allocatedPct > 0) {
+      const scale = 100 / allocatedPct;
+      leftColumnPct *= scale;
+      columnGapPct *= scale;
+      rightColumnPct *= scale;
+    }
+    const leftLabelValueGapMm = this.reportNumber(
+      'report.simple.patientLeftLabelValueGapMm',
+      this.reportNumber('report.simple.patientDetailsLabelWidthMm', 28, 0, 100),
+      0,
+      100
+    );
+    const rightLabelValueGapMm = this.reportNumber(
+      'report.simple.patientRightLabelValueGapMm',
+      this.reportNumber('report.simple.patientDetailsRightLabelWidthMm', 28, 0, 100),
+      0,
+      100
+    );
+    const rightAlignRaw = String(this.reportSetting('report.simple.patientRightColumnAlignment', 'right') || 'right').toLowerCase();
+    const rightColumnAlignment = rightAlignRaw === 'left' || rightAlignRaw === 'center' || rightAlignRaw === 'right' ? rightAlignRaw : 'right';
+
+    const buildSidePair = (row: any | undefined, gapMm: number) => {
+      const gapPt = Math.max(1, this.mmToPt(Math.max(0, gapMm), 1));
+      const valueText = !row
+        ? ''
+        : (showLabels ? `${colon}${colon ? ' ' : ''}${row.rawValue}`.trim() : row.rawValue);
+      return {
+        columns: [
+          {
+            width: gapPt,
+            text: row?.label || '',
+            ...(row?.labelStyle || labelStyle),
+            noWrap: true,
+            fillColor: bg
+          },
+          {
+            width: '*',
+            text: valueText,
+            ...(row?.valueStyle || valueStyle),
+            fillColor: bg
+          }
+        ],
+        columnGap: 0,
+        margin: [0, 2, 0, 2] as [number, number, number, number]
+      };
+    };
+
+    const alignInColumn = (node: any, align: 'left' | 'center' | 'right') => {
+      if (align === 'center') {
+        return { columns: [{ text: '' }, node, { text: '' }], widths: ['*', 'auto', '*'], columnGap: 0 };
+      }
+      if (align === 'right') {
+        return { columns: [{ text: '' }, node], widths: ['*', 'auto'], columnGap: 0 };
+      }
+      return node;
+    };
+
     const tableRows: any[] = [];
-    const widths: any[] = [];
+    let widths: any[] = [];
+    const leftoverPct = Math.max(0, 100 - (leftColumnPct + columnGapPct + rightColumnPct));
+
     if (columns >= 2) {
-      widths.push(pctWidth(firstLabelPct), pctWidth(firstValuePct), pctWidth(gapPct), pctWidth(secondLabelPct), pctWidth(secondValuePct));
+      widths = [
+        `${leftColumnPct.toFixed(3)}%`,
+        `${columnGapPct.toFixed(3)}%`,
+        `${rightColumnPct.toFixed(3)}%`
+      ];
+      if (leftoverPct > 0.001) widths.push(`${leftoverPct.toFixed(3)}%`);
       for (let i = 0; i < rows.length; i += 2) {
         const left = rows[i];
         const right = rows[i + 1];
-        tableRows.push([
-          { text: left?.label || '', ...(left?.labelStyle || labelStyle), noWrap: true, fillColor:bg, margin: [0, 2, 2, 2] },
-          { text: left?.value || '', ...(left?.valueStyle || valueStyle), fillColor:bg, margin: [2, 2, 2, 2] },
-          { text: '', fillColor:bg, margin: [0, 2, 0, 2] },
-          { text: right?.label || '', ...(right?.labelStyle || labelStyle), noWrap: true, fillColor:bg, margin: [0, 2, 2, 2] },
-          { text: right?.value || '', ...(right?.valueStyle || valueStyle), fillColor:bg, margin: [2, 2, 2, 2] }
-        ]);
+        const rowCells: any[] = [
+          { stack: [buildSidePair(left, leftLabelValueGapMm)], fillColor: bg },
+          { text: '', fillColor: bg },
+          { stack: [alignInColumn(buildSidePair(right, rightLabelValueGapMm), rightColumnAlignment as 'left' | 'center' | 'right')], fillColor: bg }
+        ];
+        if (leftoverPct > 0.001) rowCells.push({ text: '', fillColor: bg });
+        tableRows.push(rowCells);
       }
     } else {
-      const labelPct = Math.max(1, firstLabelPct || 25);
-      const valuePct = Math.max(1, 100 - labelPct);
-      widths.push(`${labelPct.toFixed(3)}%`, `${valuePct.toFixed(3)}%`);
+      widths = ['*'];
       for (const row of rows) {
-        tableRows.push([
-          { text: row?.label || '', ...(row?.labelStyle || labelStyle), noWrap: true, fillColor:bg, margin: [0, 2, 2, 2] },
-          { text: row?.value || '', ...(row?.valueStyle || valueStyle), fillColor:bg, margin: [2, 2, 2, 2] }
-        ]);
+        tableRows.push([{ stack: [buildSidePair(row, leftLabelValueGapMm)], fillColor: bg }]);
       }
     }
     const outside = this.reportBool('report.simple.patientDetailsOutsideBorder', this.reportBool('report.simple.patientDetailsBorderEnabled', false));
@@ -554,19 +623,22 @@ export abstract class ReportLayoutService extends ReportCoreService {
     return raw === 'left' || raw === 'right' || raw === 'center' ? raw as ReportAlignment : fallback;
   }
 
-  protected dynamicSignatureImageZone(signs: any[]): number {
-    // Manual override only when user sets Image Zone Height > 0.
+  protected dynamicSignatureImageZone(_signs: any[]): number {
+    // Only reserve blank space above text when the user explicitly sets Image Zone Height.
     const manual = this.reportNumber('report.simple.signatureImageZoneHeightMm', 0, 0, 100);
-    if (manual > 0) return this.mmToPt(manual);
-    // Otherwise size only from the configured image height — do not pre-pad
-    // with top/bottom offsets (those are nudges, not reserved blank space).
-    let maxHeightMm = 0;
-    for (const sign of signs || []) {
-      const imagePath = sign?.imageEnabled === false ? '' : this.safeImagePath(String(sign?.imagePath || sign?.signatureImagePath || '').trim());
-      if (!imagePath) continue;
-      maxHeightMm = Math.max(maxHeightMm, this.safeNumber(sign?.imageHeightMm, 12, 0, 120));
-    }
-    return this.mmToPt(maxHeightMm);
+    return manual > 0 ? this.mmToPt(manual) : 0;
+  }
+
+  protected resolveSignatureStampImage(rawSign: any): string {
+    if (rawSign?.imageEnabled === false) return '';
+    const primary = this.safeImagePath(String(rawSign?.imagePath || rawSign?.signatureImagePath || rawSign?.ImagePath || '').trim());
+    if (primary) return primary;
+
+    const legacyLab = this.safeImagePath(this.reportSetting('report.simple.labSignImagePath', ''));
+    if (legacyLab) return legacyLab;
+    const legacyOther = this.safeImagePath(this.reportSetting('report.simple.otherSignImagePath', ''));
+    if (legacyOther) return legacyOther;
+    return '';
   }
 
   protected buildDynamicSignatureBlock(rawSign: any, slotAlignment: ReportAlignment, rowImageZonePt = 0): any {
@@ -574,16 +646,15 @@ export abstract class ReportLayoutService extends ReportCoreService {
     const textAlignment = this.safeAlign(rawSign?.textAlignment || rawSign?.textAlign || 'center', 'center');
     const imageAlignment = this.safeAlign(rawSign?.imageAlignment || rawSign?.imageAlign || textAlignment, textAlignment);
     const stack: any[] = [];
-    const imagePath = rawSign?.imageEnabled === false ? '' : this.safeImagePath(String(rawSign?.imagePath || rawSign?.signatureImagePath || '').trim());
+    const imagePath = this.resolveSignatureStampImage(rawSign);
     const imageTextGapPt = this.mmToPt(this.reportNumber('report.simple.signatureImageTextGapMm', 1, 0, 40));
+    const manualZone = this.reportNumber('report.simple.signatureImageZoneHeightMm', 0, 0, 100) > 0;
     if (imagePath) {
       const imageWidthPt = this.mmToPt(this.safeNumber(rawSign?.imageWidthMm, 28, 1, 180));
       const imageHeightPt = this.mmToPt(this.safeNumber(rawSign?.imageHeightMm, 12, 1, 120));
       const xOffsetPt = this.mmToPt(this.safeNumber(rawSign?.imageLeftOffsetMm ?? rawSign?.imageOffsetXMm, 0, -200, 200) - this.safeNumber(rawSign?.imageRightOffsetMm, 0, -200, 200));
       const yOffsetPt = this.mmToPt(this.safeNumber(rawSign?.imageTopOffsetMm ?? rawSign?.imageOffsetYMm, 0, -200, 200));
       const bottomOffsetPt = this.mmToPt(this.safeNumber(rawSign?.imageBottomOffsetMm, 0, -200, 200));
-      // Height follows the image fit box only. Offsets nudge placement; they do not
-      // inflate a taller empty zone above the stamp.
       stack.push({
         image: imagePath,
         fit: [imageWidthPt, imageHeightPt],
@@ -592,9 +663,7 @@ export abstract class ReportLayoutService extends ReportCoreService {
         alignment: imageAlignment,
         margin: [xOffsetPt, yOffsetPt, -xOffsetPt, Math.max(0, bottomOffsetPt) + imageTextGapPt]
       });
-    } else if (rowImageZonePt > 0) {
-      // Sibling signs in this row have images — keep text lines aligned without
-      // inventing extra top padding beyond the shared image height.
+    } else if (manualZone && rowImageZonePt > 0) {
       stack.push({
         table: { widths: ['*'], heights: [rowImageZonePt], body: [[{ text: '' }]] },
         layout: 'noBorders',
@@ -607,7 +676,7 @@ export abstract class ReportLayoutService extends ReportCoreService {
       { text: rawSign?.qualification || '', fontSize: 8, bold: false },
       { text: rawSign?.extra || rawSign?.extraText || '', fontSize: 8, bold: false }
     ];
-    const emptyMode = String(rawSign?.emptyLineMode || this.reportSetting('report.simple.signatureEmptyLineMode', 'reserve')).toLowerCase();
+    const emptyMode = String(rawSign?.emptyLineMode || this.reportSetting('report.simple.signatureEmptyLineMode', 'compact')).toLowerCase();
     if (rawSign?.textEnabled !== false) {
       rawLines.slice(0, 12).forEach((line: any, idx: number) => {
         const text = String(line?.text || '').trim();
@@ -640,15 +709,28 @@ export abstract class ReportLayoutService extends ReportCoreService {
     } catch { signs = []; }
     const selectedSignatureIds = Array.isArray(options?.signature_ids) ? new Set(options.signature_ids.map((x:any)=>String(x))) : null;
     const signatureContent = options?.signature_content && typeof options.signature_content === 'object' ? options.signature_content : {};
+    const signatureKey = (s: any, index: number) => String(s?.uid || s?.id || index);
+    const isSelectedSign = (s: any, index: number) => {
+      if (!selectedSignatureIds) return true;
+      const keys = [signatureKey(s, index), String(s?.uid || ''), String(s?.id || ''), String(index)].filter(Boolean);
+      return keys.some((key) => selectedSignatureIds.has(key));
+    };
+    const contentModeFor = (s: any, index: number) => {
+      const keys = [signatureKey(s, index), String(s?.uid || ''), String(s?.id || ''), String(index)];
+      for (const key of keys) {
+        if (key && signatureContent?.[key] != null) return String(signatureContent[key]).toUpperCase();
+      }
+      return 'IMAGE_TEXT';
+    };
     signs = signs
-      .filter((s: any, index:number) => s && s.enabled !== false && (!selectedSignatureIds || selectedSignatureIds.has(String(s.id ?? index))))
-      .map((s: any, index: number) => {
-        const id = String(s.id ?? index);
-        const mode = String(signatureContent?.[id] || signatureContent?.[String(s.id)] || 'IMAGE_TEXT').toUpperCase();
+      .map((s: any, index: number) => ({ s, index }))
+      .filter((entry: any) => entry.s && entry.s.enabled !== false && isSelectedSign(entry.s, entry.index))
+      .map((entry: any) => {
+        const mode = contentModeFor(entry.s, entry.index);
         return {
-          ...s,
-          imageEnabled: mode === 'TEXT_ONLY' ? false : (s.imageEnabled !== false),
-          textEnabled: mode === 'IMAGE_ONLY' ? false : (s.textEnabled !== false)
+          ...entry.s,
+          imageEnabled: mode === 'TEXT_ONLY' ? false : (entry.s.imageEnabled !== false),
+          textEnabled: mode === 'IMAGE_ONLY' ? false : (entry.s.textEnabled !== false)
         };
       });
     if (!signs.length) return [];
@@ -673,7 +755,7 @@ export abstract class ReportLayoutService extends ReportCoreService {
       const rowImageZonePt = this.dynamicSignatureImageZone(rowSigns);
       const makeSlot = (items: any[], align: ReportAlignment) => ({
         width: '*',
-        stack: items.length ? items.map(sign => this.buildDynamicSignatureBlock(sign, align, rowImageZonePt)) : [{ text: ' ' }],
+        stack: items.length ? items.map(sign => this.buildDynamicSignatureBlock(sign, align, rowImageZonePt)) : [],
         alignment: align
       });
       out.push({
@@ -694,7 +776,9 @@ export abstract class ReportLayoutService extends ReportCoreService {
     const styleKey = prefix === 'labSign' ? 'labSignStyle' : 'otherSignStyle';
     const signStyle = this.reportStyle(styleKey, { fontSize: 10, bold: true, alignment: defaultAlignment, color: '#111111' });
     const alignment = this.reportAlign(key('Alignment'), (signStyle.alignment || defaultAlignment) as ReportAlignment);
-    const signImage = this.reportBool(key('ImageEnabled'), false) ? this.safeImagePath(this.reportSetting(key('ImagePath'), '')) : '';
+    const signPathRaw = String(this.reportSetting(key('ImagePath'), '') || '').trim();
+    const imageEnabledDefault = !!signPathRaw;
+    const signImage = this.reportBool(key('ImageEnabled'), imageEnabledDefault) ? this.safeImagePath(signPathRaw) : '';
     const signStack: any[] = [];
     const textStyle = { ...signStyle, alignment };
     if (signImage) signStack.push({
@@ -722,9 +806,22 @@ export abstract class ReportLayoutService extends ReportCoreService {
   }
 
   protected buildReportLabSignatureBlock(options:any = {}): any[] {
-    if (options?.show_signatures === false) return [];
-    if (!this.reportBool('report.simple.signatureAdvancedEnabled', false)) return [];
-    return this.buildAdvancedSignatureBlocks(options);
+    try { this.repairSignatureImageSettings(); } catch { /* ignore */ }
+
+    const advancedOn = this.reportBool('report.simple.signatureAdvancedEnabled', false);
+    if (options?.show_signatures === false && advancedOn) return [];
+
+    // Advanced signatures own the PDF when enabled — never also print legacy
+    // lab/other blocks (that duplicated configured names like "Lab Technician").
+    if (advancedOn) {
+      const advanced = this.buildAdvancedSignatureBlocks(options);
+      if (advanced.length) return advanced;
+    }
+
+    return [
+      ...this.buildReportSignatureBlock('labSign', 'Lab Technician Signature', 'right'),
+      ...this.buildReportSignatureBlock('otherSign', 'Authorized Signatory', 'left')
+    ];
   }
 
   protected buildReportDisclaimerBlock(area: 'footer' | 'body'): any[] {

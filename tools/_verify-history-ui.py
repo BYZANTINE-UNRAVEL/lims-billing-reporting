@@ -1,0 +1,10 @@
+from pathlib import Path
+t = Path(r'D:\lims-billing-reporting\src\app\features\reports\report-typing-page.component.ts').read_text(encoding='utf-8')
+print('rt-history-btn', t.count('rt-history-btn'))
+print('has-history-btn', t.count('has-history-btn'))
+print('result-history-modal', 'result-history-modal' in t)
+print('old standalone', 'title="View result history" (click)="openHistory' in t)
+print('3col', 'minmax(150px,1fr) minmax(92px,110px);gap:6px' in t)
+print('4col leftover', 'minmax(92px,110px) 30px' in t)
+wf = Path(r'D:\lims-billing-reporting\electron-main\services\database-workflow.service.ts').read_text(encoding='utf-8')
+print('quick exclude', 'AND (?=0 OR qr.id<>?)' in wf)
