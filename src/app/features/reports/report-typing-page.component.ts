@@ -14,6 +14,7 @@ import { useResultChips as shouldUseResultChips, useResultOverlay as shouldUseRe
 import { dateRangeFilterError, dateRangePresets, matchesDateRange, openNativeDatePicker, DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
 import { loadPageListState, savePageListState } from '../../shared/page-list-memory';
 import { UiDialogService } from '../../shared/ui-dialog.service';
+import { hasNarrativeContent } from '../../shared/narrative-html-cleanup';
 import { QuickBarcodeModalComponent } from './quick-barcode-modal.component';
 import { ReportTypingQueueComponent } from './report-typing-queue.component';
 import { ReportTypingEntryComponent } from './report-typing-entry.component';
@@ -73,6 +74,11 @@ type EmailComposeState = {
 type RejectState = { report: ReportVm; mode: 'ENTRY' | 'RECOLLECTION' | 'RECHECK'; reason: string; error: string } | null;
 type RecheckRequestState = { report: ReportVm; items: any[]; mode: 'INHOUSE' | 'OUTSOURCE' | 'BOTH'; vendor_id: number; reason: string; error: string } | null;
 type ReportSection = { key: string; name: string; items: any[]; entered: number; itemCount: number; order: number; kind: 'PROFILE' | 'SINGLE' | 'GROUP' | 'DEPARTMENT'; department?: string };
+/** One interpretation as used on one report. `text` is undefined until it is edited here. */
+export type ReportInterpretationEntry = {
+  key: string; label: string; kind: 'test' | 'profile'; enabled: boolean;
+  masterText: string; text?: string; html: string; open: boolean;
+};
 type ReportDepartmentBlock = { key: string; name: string; order: number; sections: ReportSection[] };
 type ReportVm = any & { safeItems: any[]; safeSections: ReportSection[]; safeDepartmentBlocks: ReportDepartmentBlock[]; selectedCount: number; completionPercent: number; criticalList: any[]; abnormalList: any[] };
 
@@ -729,6 +735,9 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
   @Output() changed = new EventEmitter<void>();
   reports = signal<any[]>([]);
   quickReporting = false;
+  interpretationPrinting = { test: false, profile: false };
+  interpretationFontFamily = 'Roboto';
+  interpretationFontSize = 9;
   departmentPriorityByName = new Map<string, number>();
   quickSingleTestPlacement: 'TOP' | 'DEPARTMENT' = 'DEPARTMENT';
   reportLogs = signal<any[]>([]);
@@ -1472,6 +1481,14 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       const settings = await window.limsApi.getSettings();
       if (gen !== this.queueLoadGen) return;
       const nextQuickReporting = String(settings['quickReporting.enabled'] || 'false').toLowerCase() === 'true';
+      const interpretationOn = ['true', '1', 'yes', 'on'].includes(String(settings['report.simple.interpretationEnabled'] ?? 'false').toLowerCase());
+      const interpretationSource = String(settings['report.simple.interpretationSource'] || 'both').toLowerCase();
+      this.interpretationPrinting = {
+        test: interpretationOn && ['both', 'test'].includes(interpretationSource),
+        profile: interpretationOn && ['both', 'profile'].includes(interpretationSource)
+      };
+      this.interpretationFontFamily = settings['report.simple.interpretationStyle.fontFamily'] || 'Roboto';
+      this.interpretationFontSize = Number(settings['report.simple.interpretationStyle.fontSize']) || 9;
       const quickModeChanged = nextQuickReporting !== this.quickReporting;
       this.quickReporting = nextQuickReporting;
       if (this.quickReporting && !['DRAFT','APPROVED'].includes(this.reportStatus)) this.reportStatus = 'DRAFT';
@@ -1921,7 +1938,9 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
         items: selectedItems,
         status,
         profile_remarks: profileRemarks,
-        profile_remarks_json: JSON.stringify(profileRemarks)
+        profile_remarks_json: JSON.stringify(profileRemarks),
+        interpretation_overrides: this.interpretationOverridesForSave(report),
+        _interpretations: undefined
       };
       const raw = await window.limsApi.saveReport(payload);
       return this.toReportVm(raw);
@@ -2724,6 +2743,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       if (item?._isHeading || !item?.test_id) continue;
       this.applyClientFlag(item);
     }
+    report._interpretations = this.buildInterpretationEntries(report);
     this.prepareEntrySelection(report);
     this.refreshSelectedState(report);
     return report;
@@ -2756,6 +2776,62 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
           ? DateTimeSettingsService.nowInputValue()
           : (raw?.reported_at || raw?.created_at || raw?.createdAt))
     ) || DateTimeSettingsService.nowInputValue();
+  }
+  private interpretationOverrideMap(report: ReportVm): Record<string, { enabled: boolean; text?: string }> {
+    try { return JSON.parse(String(report?.interpretation_overrides_json || '{}')) || {}; } catch { return {}; }
+  }
+  /** Interpretations enabled in Masters (or already changed on this report), keyed like the saved overrides. */
+  private buildInterpretationEntries(report: ReportVm): Record<string, ReportInterpretationEntry> {
+    const saved = this.interpretationOverrideMap(report);
+    const entries: Record<string, ReportInterpretationEntry> = {};
+    const add = (key: string, kind: 'test' | 'profile', label: string, masterOn: any, masterText: any) => {
+      if (entries[key]) return;
+      const override = saved[key];
+      const master = String(masterText || '');
+      if (!override && !(this.truthy(masterOn) && hasNarrativeContent(master))) return;
+      const text = typeof override?.text === 'string' ? override.text : undefined;
+      entries[key] = { key, kind, label, enabled: override ? override.enabled !== false : true, masterText: master, text, html: text ?? master, open: false };
+    };
+    for (const item of report.safeItems || []) {
+      if (!item?.test_id || item._isHeading) continue;
+      const profileId = +(item.source_profile_id || 0) || 0;
+      add(`test:${profileId}:${+item.test_id}`, 'test', item.test_name, item.interpretation_enabled, item.interpretation_text);
+      if (profileId) add(`profile:${profileId}`, 'profile', item.source_profile_name || 'Profile', item.profile_interpretation_enabled, item.profile_interpretation_text);
+    }
+    return entries;
+  }
+  private interpretationOverridesForSave(report: ReportVm) {
+    const map = this.interpretationOverrideMap(report);
+    for (const entry of Object.values(report?._interpretations || {}) as ReportInterpretationEntry[]) {
+      if (entry.enabled && entry.text === undefined) delete map[entry.key];
+      else map[entry.key] = { enabled: entry.enabled, ...(entry.text === undefined ? {} : { text: entry.text }) };
+    }
+    return map;
+  }
+  testInterpretation(report: ReportVm, item: any): ReportInterpretationEntry | null {
+    if (!item?.test_id || item.selected_for_entry === false) return null;
+    return report?._interpretations?.[`test:${+(item.source_profile_id || 0) || 0}:${+item.test_id}`] || null;
+  }
+  profileInterpretation(report: ReportVm, section: ReportSection): ReportInterpretationEntry | null {
+    if (section?.kind !== 'PROFILE') return null;
+    const seed = (section.items || []).find((x: any) => x?.test_id && +(x.source_profile_id || 0) && x.selected_for_entry !== false);
+    return seed ? report?._interpretations?.[`profile:${+seed.source_profile_id}`] || null : null;
+  }
+  editInterpretation(entry: ReportInterpretationEntry, html: string) {
+    entry.html = html;
+    entry.text = html === entry.masterText ? undefined : html;
+  }
+  interpretationIsEmpty(entry: ReportInterpretationEntry): boolean { return !entry.open && entry.text !== undefined && !hasNarrativeContent(entry.text); }
+  async resetInterpretation(entry: ReportInterpretationEntry) {
+    const ok = await this.askInlineConfirm({
+      title: 'Use the Masters text again?',
+      message: `The changes to "${entry.label}" made on this report will be removed.`,
+      details: 'Nothing is changed in Test Master or Profile Master.',
+      confirmText: 'Use Masters text', cancelText: 'Keep my changes'
+    });
+    if (!ok) return;
+    entry.text = undefined;
+    entry.html = entry.masterText;
   }
   private parseProfileRemarksMap(raw: any): Record<string, string> {
     if (!raw) return {};

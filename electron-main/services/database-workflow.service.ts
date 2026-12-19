@@ -440,6 +440,7 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
       row.entry_locked = row.ready_for_entry_count <= 0;
       row.is_recheck_report = meta?.is_recheck_report || 0;
       row.status = row.queue_status;
+      delete row.interpretation_overrides_json; // can hold images; lists do not need it
       visibleRows.push(this.applyPatientSnapshotToRow(row));
     }
     return { rows: visibleRows, total, page, pageSize: all ? total : pageSize, counts };
@@ -1143,6 +1144,15 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
     if (!base?.bill_id) return null;
     const items = this.quickBuildBillItems(billId, false, 0);
     this.applyMasterReportOrderToSinglesUnlessTypingOverride(items);
+    const profileInterpretation = this.db.prepare('SELECT interpretation_enabled, interpretation_text FROM profiles WHERE id=?');
+    const interpretationByProfile = new Map<number, any>();
+    for (const item of items as any[]) {
+      const profileId = +item.source_profile_id || 0;
+      if (!profileId) continue;
+      if (!interpretationByProfile.has(profileId)) interpretationByProfile.set(profileId, profileInterpretation.get(profileId) || {});
+      item.profile_interpretation_enabled = interpretationByProfile.get(profileId).interpretation_enabled;
+      item.profile_interpretation_text = interpretationByProfile.get(profileId).interpretation_text;
+    }
     return this.attachQuickReportDateTimes({ id: -billId, report_id: -billId, bill_id: billId, status: 'DRAFT', report_scope: 'QUICK', report_title: 'Quick Report Pending', history_pages_on_report: 1, history_chart_links_json: '[]', item_count: items.filter((x:any)=>x.test_id).length, pending_count: items.filter((x:any)=>x.test_id).length, approved_count: 0, entered_count: 0, ready_for_entry_count: items.filter((x:any)=>x.test_id).length, entry_locked: 0, ...base, items });
   }
 
@@ -1419,6 +1429,7 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
         quickId
       );
       this.persistQuickReportDateTimes(quickId, payload);
+      this.persistInterpretationOverrides('quick_reports', quickId, payload);
       this.audit('quick_report.finished.update', `${quickId}:${selectedRows.length}:unchecked:${uncheckedIds.length}:returnPending:${returnUncheckedToPending ? 1 : 0}`);
       return quickId;
     });
@@ -1450,6 +1461,7 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
       const chartLinksJson = this.normalizeHistoryChartLinksJson(payload.history_chart_links_json ?? payload.historyChartLinksJson);
       const quickId = Number(this.db.prepare(`INSERT INTO quick_reports(report_no,bill_id,patient_id,status,typed_by,approved_by,remarks,profile_remarks_json,show_profile_name_on_report,show_sub_header_on_report,history_pages_on_report,history_chart_links_json,created_at,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(reportNo, billId, +base.patient_id, 'FINISHED', payload.typed_by || '', payload.approved_by || '', payload.remarks || '', this.serializeProfileRemarksJson(payload), payload.show_profile_name === false ? 0 : 1, payload.show_sub_header === false ? 0 : 1, historyPages, chartLinksJson, now, now).lastInsertRowid);
+      this.persistInterpretationOverrides('quick_reports', quickId, payload);
       const allPending = this.quickBuildBillItems(billId, false, quickId);
       const selectedKeys = new Set<string>();
       const missingLabels: string[] = [];
@@ -1637,6 +1649,30 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
     return '{}';
   }
 
+  /**
+   * Interpretation choices made in report typing, for one report only. Masters are never changed.
+   * Key: "test:<profileId>:<testId>" or "profile:<profileId>". `text` is present only when it was edited.
+   */
+  protected serializeInterpretationOverrides(raw:any): string {
+    let map = raw;
+    if (typeof raw === 'string') { try { map = JSON.parse(raw || '{}'); } catch { map = {}; } }
+    const out: Record<string, { enabled: boolean; text?: string }> = {};
+    if (map && typeof map === 'object' && !Array.isArray(map)) {
+      for (const [key, value] of Object.entries(map) as Array<[string, any]>) {
+        if (!/^(test:\d+:\d+|profile:\d+)$/.test(key) || !value || typeof value !== 'object') continue;
+        out[key] = { enabled: value.enabled !== false, ...(typeof value.text === 'string' ? { text: value.text } : {}) };
+      }
+    }
+    return JSON.stringify(out);
+  }
+
+  /** Saves the overrides when the payload carries them; other callers leave the stored ones alone. */
+  protected persistInterpretationOverrides(table: 'reports' | 'quick_reports', id: number, payload: any) {
+    if (!id || payload?.interpretation_overrides === undefined) return;
+    this.db.prepare(`UPDATE ${table} SET interpretation_overrides_json=? WHERE id=?`)
+      .run(this.serializeInterpretationOverrides(payload.interpretation_overrides), id);
+  }
+
   protected attachProfileRemarks(row:any) {
     if (!row || typeof row !== 'object') return row;
     try {
@@ -1741,6 +1777,7 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
         now,
         payload.id
       );
+      this.persistInterpretationOverrides('reports', +payload.id, payload);
       this.db.prepare(`UPDATE specimen_collections
         SET internal_check_status = CASE WHEN (SELECT COUNT(*) FROM specimen_collection_tests sct JOIN report_items ri ON ri.id=sct.report_item_id WHERE sct.collection_id=specimen_collections.id AND ri.internal_check_required=1 AND COALESCE(ri.internal_check_status,'PENDING')<>'DONE')=0 THEN 'DONE' ELSE 'PENDING' END,
             internal_checked_at = CASE WHEN (SELECT COUNT(*) FROM specimen_collection_tests sct JOIN report_items ri ON ri.id=sct.report_item_id WHERE sct.collection_id=specimen_collections.id AND ri.internal_check_required=1 AND COALESCE(ri.internal_check_status,'PENDING')<>'DONE')=0 THEN COALESCE(internal_checked_at, ?) ELSE internal_checked_at END,
@@ -2223,6 +2260,7 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
     const quickReports = this.db.prepare(`SELECT qr.*,b.bill_no,b.bill_date,COUNT(qri.id) item_count
       FROM quick_reports qr JOIN bills b ON b.id=qr.bill_id LEFT JOIN quick_report_items qri ON qri.quick_report_id=qr.id AND qri.test_id IS NOT NULL
       WHERE qr.patient_id=? GROUP BY qr.id ORDER BY qr.id DESC`).all(patientId) as any[];
+    for (const row of [...reports, ...quickReports]) delete row.interpretation_overrides_json; // can hold images
     return { patient, bills, receipts, reports, quickReports };
   }
   dashboard() { return { billsToday:(this.db.prepare("SELECT COUNT(*) c, COALESCE(SUM(total),0) total, COALESCE(SUM(paid),0) paid, COALESCE(SUM(due),0) due FROM bills WHERE date(bill_date)=date('now','+330 minutes')").get() as any), pendingReports:(this.db.prepare("SELECT COUNT(*) c FROM reports WHERE status!='APPROVED'").get() as any).c, patients:(this.db.prepare('SELECT COUNT(*) c FROM patients').get() as any).c }; }

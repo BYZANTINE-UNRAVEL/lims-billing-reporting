@@ -253,6 +253,7 @@ CREATE INDEX IF NOT EXISTS idx_quick_report_items_bill_test ON quick_report_item
     this.ensureColumn('quick_report_items', 'flag_source', "TEXT NOT NULL DEFAULT 'AUTO'");
     this.ensureColumn('quick_report_items', 'flag_display', "TEXT NOT NULL DEFAULT 'ARROW'");
     this.ensureColumn('quick_reports', 'profile_remarks_json', "TEXT NOT NULL DEFAULT '{}'");
+    this.ensureColumn('quick_reports', 'interpretation_overrides_json', "TEXT NOT NULL DEFAULT '{}'");
     // 1 = print history-on-report pages for configured tests; 0 = suppress for whole report.
     this.ensureColumn('quick_reports', 'history_pages_on_report', 'INTEGER NOT NULL DEFAULT 1');
     // JSON array of Masters Chart Link group ids enabled for this report's PDF (empty = none).
@@ -339,6 +340,7 @@ CREATE INDEX IF NOT EXISTS idx_quick_report_items_bill_test ON quick_report_item
     add('recheck_sequence', 'INTEGER NOT NULL DEFAULT 0');
     add('recheck_mode', "TEXT NOT NULL DEFAULT 'NONE'");
     add('profile_remarks_json', "TEXT NOT NULL DEFAULT '{}'");
+    add('interpretation_overrides_json', "TEXT NOT NULL DEFAULT '{}'");
     this.db.exec(`CREATE INDEX IF NOT EXISTS idx_reports_bill_scope ON reports(bill_id,report_scope,status);
                   CREATE INDEX IF NOT EXISTS idx_reports_collection_scope ON reports(source_collection_id,workflow_key,queue_vendor_id);
                   CREATE INDEX IF NOT EXISTS idx_reports_parent_recheck ON reports(parent_report_id,report_kind,status);`);

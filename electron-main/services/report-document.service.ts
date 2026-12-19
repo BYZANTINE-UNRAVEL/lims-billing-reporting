@@ -24,7 +24,8 @@ export class ReportDocumentService extends ReportContentService {  async createR
     const previewMode = String(options?.previewMode || '').toLowerCase();
     const reports = previewMode
       ? [this.buildReportSettingsPreviewReport(previewMode)]
-      : ids.map((id:number)=>this.db.getReport(id)).filter(Boolean) as any[];
+      // Per report, before any merge: each report keeps its own interpretation choices.
+      : ids.map((id:number)=>this.withInterpretationOverrides(this.db.getReport(id))).filter(Boolean) as any[];
     if(!reports.length) throw new Error('Report not found');
 
     const r:any = {...reports[0]};

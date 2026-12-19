@@ -2106,6 +2106,24 @@ export class ReportCoreService {
     return mode === 'both' || mode === source;
   }
 
+  /** Applies the interpretation choices saved with this report in report typing on top of the Masters text. */
+  protected withInterpretationOverrides(report: any): any {
+    let map: any = {};
+    try { map = JSON.parse(String(report?.interpretation_overrides_json || '{}')) || {}; } catch { map = {}; }
+    if (!report || !Object.keys(map).length) return report;
+    const items = (report.items || []).map((item: any) => {
+      const profileId = Number(item?.source_profile_id || 0);
+      const test = item?.test_id ? map[`test:${profileId}:${Number(item.test_id)}`] : null;
+      const profile = profileId ? map[`profile:${profileId}`] : null;
+      return {
+        ...item,
+        ...(test ? { interpretation_enabled: test.enabled === false ? 0 : 1, interpretation_text: test.text ?? item.interpretation_text } : {}),
+        ...(profile ? { profile_interpretation_enabled: profile.enabled === false ? 0 : 1, profile_interpretation_text: profile.text ?? item.profile_interpretation_text } : {})
+      };
+    });
+    return { ...report, items };
+  }
+
   protected buildRemarksPdfNodes(text:any, kind: 'test' | 'profile' = 'test'): any[] {
     if (!this.hasPrintableHtml(text)) return [];
     const styleKey = kind === 'profile' ? 'profileRemarksStyle' : 'remarksStyle';

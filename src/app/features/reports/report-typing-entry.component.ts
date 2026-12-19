@@ -3,11 +3,12 @@ import { Component, Input } from '@angular/core';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { MatMenuModule } from '@angular/material/menu';
 import { OverlayModule } from '@angular/cdk/overlay';
+import { NarrativeReportEditorComponent } from '../../shared/narrative-report-editor.component';
 
 @Component({
   selector: 'app-report-typing-entry',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, MatMenuModule, OverlayModule],
+  imports: [CommonModule, FormsModule, ReactiveFormsModule, MatMenuModule, OverlayModule, NarrativeReportEditorComponent],
   template: `
                 <div class="tool-row">
                   <label class="plain-check"><input type="checkbox" [checked]="page.allEntrySelected(report)" (change)="page.toggleEntrySelection(report, $any($event.target).checked)"><span>Select all tests for result entry</span></label>
@@ -244,15 +245,40 @@ import { OverlayModule } from '@angular/cdk/overlay';
                       <span class="notice-inline" *ngIf="page.outsourceMismatch(x)">Mismatch: outsource and internal check values differ.</span>
                     </div>
                   </div>
+                  <ng-container *ngIf="page.testInterpretation(report,x) as interp" [ngTemplateOutlet]="interpretationRow" [ngTemplateOutletContext]="{ $implicit: interp }"></ng-container>
                   </ng-container>
                   <div class="meta-row profile-remarks-row" *ngIf="section.kind === 'PROFILE'">
                     <label class="wide">Profile remarks
                       <input [formControl]="page.profileRemarksControl(report, section)" placeholder="Remarks for this whole profile (prints after tests, before interpretation)">
                     </label>
                   </div>
+                  <ng-container *ngIf="page.profileInterpretation(report,section) as interp" [ngTemplateOutlet]="interpretationRow" [ngTemplateOutletContext]="{ $implicit: interp }"></ng-container>
                 </div>
                 </div>
                 </ng-container>
+
+                <ng-template #interpretationRow let-entry>
+                  <div class="interp-row" [class.off]="!entry.enabled">
+                    <div class="interp-head">
+                      <label class="plain-check" title="Untick to leave this interpretation out of this report only">
+                        <input type="checkbox" [checked]="entry.enabled" (change)="entry.enabled = $any($event.target).checked" [disabled]="page.busy()">
+                        <span>{{entry.kind === 'profile' ? 'Profile interpretation' : 'Interpretation'}} - {{entry.label}}</span>
+                      </label>
+                      <span class="interp-tag" *ngIf="entry.text !== undefined">Edited for this report</span>
+                      <span class="interp-note" *ngIf="!entry.enabled">Will not print on this report</span>
+                      <span class="interp-note" *ngIf="entry.enabled && page.interpretationIsEmpty(entry)">Empty, nothing will print</span>
+                      <span class="interp-note" *ngIf="entry.enabled && !page.interpretationPrinting[entry.kind]">Interpretation printing is off in Report Settings</span>
+                      <span class="interp-actions">
+                        <button type="button" class="btn tiny ghost" *ngIf="entry.text !== undefined" (click)="page.resetInterpretation(entry)" [disabled]="page.busy()">Use Masters text</button>
+                        <button type="button" class="btn tiny ghost" *ngIf="entry.enabled" (click)="entry.open = !entry.open" [attr.aria-expanded]="entry.open" [disabled]="page.busy()">{{entry.open ? 'Close editor' : 'Edit'}}</button>
+                      </span>
+                    </div>
+                    <div class="interp-editor" *ngIf="entry.enabled && entry.open">
+                      <p>Changes here apply to this report only. The Masters text stays the same.</p>
+                      <app-narrative-report-editor [ngModel]="entry.html" (ngModelChange)="page.editInterpretation(entry,$event)" [ngModelOptions]="{standalone:true}" [defaultFontFamily]="page.interpretationFontFamily" [defaultFontSize]="page.interpretationFontSize"></app-narrative-report-editor>
+                    </div>
+                  </div>
+                </ng-template>
 
                 <div class="button-row">
                   <button class="btn ghost" *ngIf="!page.quickReporting" type="button" (click)="page.saveResultDraft()" [disabled]="page.busy() || !report.selectedCount">Save Draft</button>
@@ -261,7 +287,16 @@ import { OverlayModule } from '@angular/cdk/overlay';
                 </div>
   `,
   styleUrls: ['./report-typing-page.component.scss'],
-  styles: [`:host { display: contents; }`]
+  styles: [`
+    :host { display: contents; }
+    .interp-row { margin: 2px 0 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--row); }
+    .interp-row.off { opacity: .75; }
+    .interp-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+    .interp-tag { padding: 2px 8px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 800; }
+    .interp-note, .interp-editor p { color: var(--muted); font-size: 11px; }
+    .interp-actions { display: flex; gap: 6px; margin-left: auto; }
+    .interp-editor p { margin: 8px 0; }
+  `]
 })
 export class ReportTypingEntryComponent {
   /** Parent Report Typing page (methods + signals). */
