@@ -12,11 +12,12 @@ import { MatButtonModule } from '@angular/material/button';
 import { DragDropModule, CdkDragDrop, moveItemInArray } from '@angular/cdk/drag-drop';
 import { DateTimeSettingsService } from '../../shared/date-time-settings.service';
 import { WhatsAppContactPromptComponent } from '../../shared/whatsapp-contact-prompt.component';
+import { RecordStampComponent } from '../../shared/record-stamp.component';
 
 @Component({
   selector: 'app-billing-stepper',
   standalone: true,
-  imports: [CommonModule, FormsModule, MatCardModule, MatAutocompleteModule, MatInputModule, MatFormFieldModule, MatIconModule, MatCheckboxModule, MatTableModule, MatButtonModule, DragDropModule, WhatsAppContactPromptComponent],
+  imports: [CommonModule, RecordStampComponent, FormsModule, MatCardModule, MatAutocompleteModule, MatInputModule, MatFormFieldModule, MatIconModule, MatCheckboxModule, MatTableModule, MatButtonModule, DragDropModule, WhatsAppContactPromptComponent],
   templateUrl: './billing-stepper.component.html',
   styleUrls: [
     './billing-patient-legacy.component.scss',

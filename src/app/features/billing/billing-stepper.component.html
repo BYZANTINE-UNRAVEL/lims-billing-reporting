@@ -24,6 +24,7 @@
       </div>
 
 
+      <app-record-stamp type="bill" [recordId]="editingBillId" [name]="'Bill ' + (bill.bill_no || '')" [full]="true" *ngIf="editingBillId"></app-record-stamp>
       <div class="billing-scroll">
         <div *ngIf="step() === 1" class="step-panel registration-step">
           <section class="patient-section-card registration-type-card">

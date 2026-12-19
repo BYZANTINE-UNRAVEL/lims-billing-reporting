@@ -2,6 +2,8 @@ import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, OnInit, Output, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { UiDialogService } from '../../shared/ui-dialog.service';
+import { RecordStampComponent } from '../../shared/record-stamp.component';
+import { NeedDirective } from '../../shared/login.service';
 
 type RoundingMode = 'NONE' | 'NEAREST' | 'UP' | 'DOWN';
 type TransformOperator = 'NONE' | '+' | '-' | '*' | '/';
@@ -9,7 +11,7 @@ type TransformOperator = 'NONE' | '+' | '-' | '*' | '/';
 @Component({
   selector: 'app-equipment-master',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, RecordStampComponent, NeedDirective, FormsModule],
   template: `
     <section class="equipment-shell">
       <div class="equipment-hero">
@@ -39,7 +41,7 @@ type TransformOperator = 'NONE' | '+' | '-' | '*' | '/';
                 <button type="button" [class.active]="listMode==='ACTIVE'" (click)="listMode='ACTIVE'">Active</button>
                 <button type="button" [class.active]="listMode==='INACTIVE'" (click)="listMode='INACTIVE'">Inactive</button>
               </div>
-              <button class="ux-btn primary" type="button" (click)="newEquipment()">+ Create Equipment</button>
+              <button appNeed="equipment:create" class="ux-btn primary" type="button" (click)="newEquipment()">+ Create Equipment</button>
             </div>
           </div>
 
@@ -60,7 +62,7 @@ type TransformOperator = 'NONE' | '+' | '-' | '*' | '/';
                 <tr *ngFor="let e of filteredEquipment()" [class.inactive-row]="!truthy(e.is_active)">
                   <td class="equip-name-cell">
                     <span class="equip-dot" [class.off]="!truthy(e.is_active)"></span>
-                    <div><strong>{{ e.equipment_name }}</strong><small>{{ e.manufacturer || 'No manufacturer' }}</small></div>
+                    <div><strong>{{ e.equipment_name }}</strong><small>{{ e.manufacturer || 'No manufacturer' }}</small><app-record-stamp type="equipment" [recordId]="e.id" [name]="'Equipment · ' + e.equipment_name"></app-record-stamp></div>
                   </td>
                   <td><b>{{ e.equipment_code }}</b><small>ID {{ e.id }}<ng-container *ngIf="e.equipment_identifier"> · {{ e.equipment_identifier }}</ng-container></small></td>
                   <td><b>{{ e.equipment_type || '-' }}</b><small>{{ e.model || 'No model' }}</small></td>
@@ -71,7 +73,7 @@ type TransformOperator = 'NONE' | '+' | '-' | '*' | '/';
                     <button class="ux-btn tiny" type="button" (click)="editEquipment(e)">Edit</button>
                     <button class="ux-btn tiny warn" type="button" *ngIf="truthy(e.is_active)" (click)="setEquipmentActive(e, false)">Inactive</button>
                     <button class="ux-btn tiny success" type="button" *ngIf="!truthy(e.is_active)" (click)="setEquipmentActive(e, true)">Activate</button>
-                    <button class="ux-btn tiny danger" type="button" [disabled]="truthy(e.is_active)" [title]="truthy(e.is_active) ? 'Make equipment inactive before delete' : 'Delete equipment'" (click)="deleteEquipmentRow(e)">Delete</button>
+                    <button appNeed="equipment:delete" class="ux-btn tiny danger" type="button" [disabled]="truthy(e.is_active)" [title]="truthy(e.is_active) ? 'Make equipment inactive before delete' : 'Delete equipment'" (click)="deleteEquipmentRow(e)">Delete</button>
                   </td>
                 </tr>
               </tbody>
@@ -88,6 +90,7 @@ type TransformOperator = 'NONE' | '+' | '-' | '*' | '/';
               <span class="eyebrow">{{ form.id ? 'Edit equipment' : 'Create equipment' }}</span>
               <h3>{{ form.equipment_name || 'New equipment' }}</h3>
               <p>Configure analyzer identity, request/result flow, active status and test mappings.</p>
+              <app-record-stamp type="equipment" [recordId]="form.id" [name]="'Equipment · ' + form.equipment_name" [full]="true"></app-record-stamp>
             </div>
             <div class="head-actions">
               <button class="ux-btn ghost" type="button" (click)="backToList()">Back to list</button>

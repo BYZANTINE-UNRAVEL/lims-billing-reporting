@@ -9,11 +9,13 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
 import { hasNarrativeContent } from '../../shared/narrative-html-cleanup';
 import { MatCardModule } from '@angular/material/card';
 import { MatTabsModule } from '@angular/material/tabs';
+import { RecordStampComponent } from '../../shared/record-stamp.component';
+import { NeedDirective } from '../../shared/login.service';
 
 @Component({
   selector: 'app-masters-page',
   standalone: true,
-  imports: [CommonModule, FormsModule, MatCardModule, MatTabsModule, EquipmentMasterComponent, HistoryChartLinksMasterComponent, NarrativeReportEditorComponent],
+  imports: [CommonModule, RecordStampComponent, NeedDirective, FormsModule, MatCardModule, MatTabsModule, EquipmentMasterComponent, HistoryChartLinksMasterComponent, NarrativeReportEditorComponent],
   template: `
     <section class="masters-shell">
       <nav class="masters-tabs" aria-label="Masters sections">
@@ -112,14 +114,14 @@ import { MatTabsModule } from '@angular/material/tabs';
             <tbody>
               <tr *ngFor="let d of departments()" draggable="true" (dragstart)="onDepartmentDragStart(d)" (dragover)="onDepartmentDragOver($event)" (drop)="onDepartmentDrop(d)">
                 <td class="drag-cell"><span class="drag-handle" title="Drag to reorder">⋮⋮</span><span class="order-chip">{{d.priority}}</span></td>
-                <td><strong class="entity-name">{{d.name || '(unnamed)'}}</strong></td>
+                <td><strong class="entity-name">{{d.name || '(unnamed)'}}</strong><app-record-stamp type="department" [recordId]="d.id" [name]="'Department · ' + d.name"></app-record-stamp></td>
                 <td><span class="status-badge" [class.inactive]="!d.page_break_after"><i></i>{{d.page_break_after?'Yes':'No'}}</span></td>
                 <td><span class="status-badge" [class.inactive]="!isDepartmentActive(d)"><i></i>{{isDepartmentActive(d)?'Active':'Inactive'}}</span></td>
                 <td class="row-actions">
                   <button class="edit-btn" type="button" (click)="editDepartment(d)">Edit</button>
                   <button class="mini-status-action" *ngIf="isDepartmentActive(d)" type="button" title="Hide from future test/profile assignment" (click)="deactivateDepartment(d)">Deactivate</button>
                   <button class="mini-status-action activate" *ngIf="!isDepartmentActive(d)" type="button" title="Show again for future use" (click)="activateDepartment(d)">Activate</button>
-                  <button class="icon-action delete" type="button" title="Delete only if unused" aria-label="Delete department" (click)="deleteDepartment(d)">
+                  <button class="icon-action delete" type="button" appNeed="lists:delete" title="Delete only if unused" aria-label="Delete department" (click)="deleteDepartment(d)">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6l1 15h10l1-15"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
                   </button>
                 </td>
@@ -140,7 +142,7 @@ import { MatTabsModule } from '@angular/material/tabs';
           <label class="switch-field"><span>Active</span><span class="switch-line"><input type="checkbox" [(ngModel)]="unit.active"><span class="switch-visual"></span><b>{{ unit.active ? 'Yes' : 'No' }}</b></span></label>
           <div class="form-actions"><button class="action-btn primary" type="button" (click)="saveUnit()">Save</button><button class="action-btn ghost" type="button" (click)="unit={name:'',active:true}">Clear</button></div>
         </div>
-        <div class="table-card"><table class="masters-table"><thead><tr><th>Unit</th><th>Status</th><th>Actions</th></tr></thead><tbody><tr *ngFor="let u of units()"><td><strong class="entity-name">{{u.name}}</strong></td><td><span class="status-badge" [class.inactive]="!u.active"><i></i>{{u.active?'Active':'Inactive'}}</span></td><td><button class="edit-btn" type="button" (click)="editUnit(u)">Edit</button></td></tr></tbody></table><div class="table-footer"><span>Total Units: <b>{{ units().length }}</b></span></div></div>
+        <div class="table-card"><table class="masters-table"><thead><tr><th>Unit</th><th>Status</th><th>Actions</th></tr></thead><tbody><tr *ngFor="let u of units()"><td><strong class="entity-name">{{u.name}}</strong><app-record-stamp type="unit" [recordId]="u.id" [name]="'Unit · ' + u.name"></app-record-stamp></td><td><span class="status-badge" [class.inactive]="!u.active"><i></i>{{u.active?'Active':'Inactive'}}</span></td><td><button class="edit-btn" type="button" (click)="editUnit(u)">Edit</button></td></tr></tbody></table><div class="table-footer"><span>Total Units: <b>{{ units().length }}</b></span></div></div>
       </section>
 
       <section class="master-panel" *ngIf="activeTab==='tests'">
@@ -202,13 +204,13 @@ import { MatTabsModule } from '@angular/material/tabs';
                 <tr *ngFor="let t of filteredTests(); trackBy: trackByTestId" draggable="true" (dragstart)="onTestDragStart(t)" (dragover)="onTestDragOver($event)" (drop)="onTestDrop(t)">
                   <td class="drag-cell"><span class="drag-handle" title="Drag to reorder">⋮⋮</span><span class="order-chip">{{t.report_order || t.priority}}</span></td>
                   <td><strong>{{t.code || '-'}}</strong></td>
-                  <td><strong class="entity-name">{{t.display_name || t.name}}</strong></td>
+                  <td><strong class="entity-name">{{t.display_name || t.name}}</strong><app-record-stamp type="test" [recordId]="t.id" [name]="'Test · ' + (t.display_name || t.name)"></app-record-stamp></td>
                   <td>{{t.department_name || '-'}}</td>
                   <td>{{displayResultType(t)}}</td>
                   <td>{{t.specimen_names || '-'}}</td>
                   <td>{{t.method || '-'}}</td>
                   <td>₹{{t.price}}</td>
-                  <td class="row-actions"><button class="icon-action edit" type="button" title="Edit test" aria-label="Edit test" (click)="openEditTest(t)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button><button class="mini-status-action" *ngIf="testListState==='ACTIVE'" type="button" title="Deactivate test" (click)="deactivateTest(t)">Deactivate</button><button class="mini-status-action activate" *ngIf="testListState==='DEACTIVATED'" type="button" title="Activate test" (click)="activateTest(t)">Activate</button><button class="icon-action delete" type="button" title="Delete test" aria-label="Delete test" (click)="deleteTest(t)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6l1 15h10l1-15"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg></button></td>
+                  <td class="row-actions"><button class="icon-action edit" type="button" title="Edit test" aria-label="Edit test" (click)="openEditTest(t)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button><button class="mini-status-action" *ngIf="testListState==='ACTIVE'" type="button" appNeed="tests:delete" title="Deactivate test" (click)="deactivateTest(t)">Deactivate</button><button class="mini-status-action activate" *ngIf="testListState==='DEACTIVATED'" type="button" title="Activate test" (click)="activateTest(t)">Activate</button><button class="icon-action delete" type="button" title="Delete test" aria-label="Delete test" (click)="deleteTest(t)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6l1 15h10l1-15"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg></button></td>
                 </tr>
               </tbody>
             </table>
@@ -242,12 +244,12 @@ import { MatTabsModule } from '@angular/material/tabs';
                     <tr *ngFor="let t of group.tests; trackBy: trackByTestId" draggable="true" (dragstart)="onTestDragStart(t)" (dragover)="onTestDragOver($event)" (drop)="onTestDrop(t)">
                       <td class="drag-cell"><span class="drag-handle" title="Drag to reorder">⋮⋮</span><span class="order-chip">{{t.report_order || t.priority}}</span></td>
                       <td><strong>{{t.code || '-'}}</strong></td>
-                      <td><strong class="entity-name">{{t.display_name || t.name}}</strong></td>
+                      <td><strong class="entity-name">{{t.display_name || t.name}}</strong><app-record-stamp type="test" [recordId]="t.id" [name]="'Test · ' + (t.display_name || t.name)"></app-record-stamp></td>
                       <td>{{displayResultType(t)}}</td>
                       <td>{{t.specimen_names || '-'}}</td>
                       <td>{{t.method || '-'}}</td>
                       <td>₹{{t.price}}</td>
-                      <td class="row-actions"><button class="icon-action edit" type="button" title="Edit test" aria-label="Edit test" (click)="openEditTest(t)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button><button class="mini-status-action" *ngIf="testListState==='ACTIVE'" type="button" title="Deactivate test" (click)="deactivateTest(t)">Deactivate</button><button class="mini-status-action activate" *ngIf="testListState==='DEACTIVATED'" type="button" title="Activate test" (click)="activateTest(t)">Activate</button><button class="icon-action delete" type="button" title="Delete test" aria-label="Delete test" (click)="deleteTest(t)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6l1 15h10l1-15"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg></button></td>
+                      <td class="row-actions"><button class="icon-action edit" type="button" title="Edit test" aria-label="Edit test" (click)="openEditTest(t)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button><button class="mini-status-action" *ngIf="testListState==='ACTIVE'" type="button" appNeed="tests:delete" title="Deactivate test" (click)="deactivateTest(t)">Deactivate</button><button class="mini-status-action activate" *ngIf="testListState==='DEACTIVATED'" type="button" title="Activate test" (click)="activateTest(t)">Activate</button><button class="icon-action delete" type="button" title="Delete test" aria-label="Delete test" (click)="deleteTest(t)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6l1 15h10l1-15"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg></button></td>
                     </tr>
                   </tbody>
                 </table>
@@ -261,6 +263,7 @@ import { MatTabsModule } from '@angular/material/tabs';
             <button class="action-btn ghost" type="button" (click)="backToTestList()">← Back to Test List</button>
             <div><strong>{{ testFormMode === 'edit' ? 'Edit Test Master' : 'Create Test Master' }}</strong><span>{{ test.display_name || test.name || 'Complete the stepper and save' }}</span></div>
           </div>
+          <app-record-stamp type="test" [recordId]="test.id" [name]="'Test · ' + (test.display_name || test.name)" [full]="true"></app-record-stamp>
           <div class="test-master-layout">
           <div class="advanced-test-entry test-stepper-card">
             <div class="test-stepper-head span-all">
@@ -669,11 +672,11 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
                   <td class="drag-cell"><span class="drag-handle" title="Drag to reorder">⋮⋮</span></td>
                   <td><span class="order-chip">{{p.billing_order || p.priority}}</span></td>
                   <td><span class="order-chip">{{p.report_order || p.priority}}</span></td>
-                  <td><strong class="entity-name">{{p.display_name || p.name}}</strong><br><small>{{p.code || 'No code'}} · {{p.name || 'No profile name'}} · {{profileDepartmentName(p)}} · {{profileSummary(p)}}</small></td>
+                  <td><strong class="entity-name">{{p.display_name || p.name}}</strong><br><small>{{p.code || 'No code'}} · {{p.name || 'No profile name'}} · {{profileDepartmentName(p)}} · {{profileSummary(p)}}</small><app-record-stamp type="profile" [recordId]="p.id" [name]="'Profile · ' + (p.display_name || p.name)"></app-record-stamp></td>
                   <td>{{profileItemCount(p)}}</td>
                   <td>{{p.ordering_mode === 'AUTO' ? 'Auto priority' : 'Manual'}}</td>
                   <td><span class="status-badge" [class.inactive]="!p.billable"><i></i>{{p.billable?'Billing':'No billing'}}</span><span class="status-badge" [class.inactive]="!p.active_for_reporting"><i></i>{{p.active_for_reporting?'Report':'No report'}}</span></td>
-                  <td class="row-actions"><button class="icon-action edit" type="button" title="Edit profile" aria-label="Edit profile" (click)="openEditProfile(p)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button><button class="icon-action delete" type="button" title="Delete profile" aria-label="Delete profile" (click)="deleteProfile(p)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6l1 15h10l1-15"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg></button></td>
+                  <td class="row-actions"><button class="icon-action edit" type="button" title="Edit profile" aria-label="Edit profile" (click)="openEditProfile(p)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button><button class="icon-action delete" type="button" appNeed="tests:delete" title="Delete profile" aria-label="Delete profile" (click)="deleteProfile(p)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6l1 15h10l1-15"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg></button></td>
                 </tr>
               </tbody>
             </table>
@@ -703,6 +706,7 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
             <button class="action-btn ghost" type="button" (click)="backToProfileList()">← Back to Profile List</button>
             <div><strong>{{ profileFormMode === 'edit' ? 'Edit Profile / Group' : 'Create Profile / Group' }}</strong><span>{{ profile.display_name || profile.name || 'Search and select tests/profiles inside the builder' }}</span></div>
           </div>
+          <app-record-stamp type="profile" [recordId]="profile.id" [name]="'Profile · ' + (profile.display_name || profile.name)" [full]="true"></app-record-stamp>
 
           <div class="advanced-test-entry test-stepper-card profile-stepper-card">
             <div class="test-stepper-head profile-stepper-head span-all">

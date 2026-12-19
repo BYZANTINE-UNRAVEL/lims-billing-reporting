@@ -1,10 +1,11 @@
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { AccountMenuComponent } from '../features/auth/account-menu.component';
 
 @Component({
   selector: 'app-sidebar',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, AccountMenuComponent],
   template: `
     <aside class="side" [class.pinned-open]="!collapsed" (mouseenter)="hovered = true" (mouseleave)="hovered = false">
       <button class="side-toggle icon-button" type="button" data-testid="nav-toggle" (click)="toggle.emit()" [title]="collapsed ? 'Pin menu open' : 'Collapse menu'">
@@ -20,12 +21,13 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
         </div>
       </div>
 
-      <nav class="side-nav" aria-label="Main navigation">
+      <nav class="side-nav" [style.align-content]="nav.length < 9 ? 'start' : null" aria-label="Main navigation">
         <button class="nav-button" type="button" *ngFor="let n of nav" [attr.data-testid]="'nav-' + n.id" [class.active]="activeTab === n.id" (click)="select.emit(n.id)">
           <span class="nav-icon">{{ n.icon }}</span>
           <span class="nav-label">{{ n.label }}</span>
         </button>
       </nav>
+      <app-account-menu (logout)="logout.emit()"></app-account-menu>
       <button class="theme-toggle" type="button" (click)="themeToggle.emit()">
         <span>{{ theme === 'dark' ? '☀' : '☾' }}</span>
         <span class="nav-label">{{ theme === 'dark' ? 'Light mode' : 'Dark mode' }}</span>
@@ -43,5 +45,6 @@ export class SidebarComponent {
   @Output() select = new EventEmitter<string>();
   @Output() toggle = new EventEmitter<void>();
   @Output() themeToggle = new EventEmitter<void>();
+  @Output() logout = new EventEmitter<void>();
   hovered = false;
 }

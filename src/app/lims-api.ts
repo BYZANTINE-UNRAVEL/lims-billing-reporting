@@ -1,4 +1,39 @@
+/** Optional app login: the signed-in user, as the main process reports it. */
+export interface AuthUser {
+  id: number; username: string; display_name: string; mobile: string; is_admin: boolean;
+  role_id: number | null; role_name: string; active: boolean; permissions: string[]; tabs: string[];
+  last_login_at?: string; paused?: boolean;
+}
+export interface AuthStatus { enabled: boolean; user: AuthUser | null; has_admin: boolean; org_name: string; backup_on_close: boolean; }
+export interface AuthRole { id: number; name: string; description: string; permissions: string[]; users: number; }
+export interface RoleCatalog { catalog: Array<{ label: string; features: Array<{ key: string; label: string; actions: Array<{ key: string; label: string }> }> }>; roles: AuthRole[]; }
+export interface RecordStamp { created_by_name?: string; created_at?: string; updated_by_name?: string; updated_at?: string; }
+export interface HistoryRow {
+  id: number; at: string; user: string; what: string; text: string; type: string; type_label: string; entity_id: number; label: string;
+  changes: Array<{ f: string; a?: string; b?: string; t?: string }>;
+}
+
 export interface LimsApi {
+  authStatus(): Promise<AuthStatus>;
+  authLogin(payload: { username: string; password: string }): Promise<AuthUser>;
+  authLogout(): Promise<any>;
+  authEnable(payload: any): Promise<{ user: AuthUser; recovery_code: string }>;
+  authDisable(payload: { password: string }): Promise<any>;
+  authRecover(payload: { username: string; code: string; new_password: string }): Promise<{ recovery_code: string }>;
+  authNewRecoveryCode(payload: { password: string }): Promise<{ recovery_code: string }>;
+  authChangePassword(payload: { current_password: string; new_password: string }): Promise<any>;
+  authUsers(): Promise<AuthUser[]>;
+  authSaveUser(payload: any): Promise<AuthUser[]>;
+  authResetPassword(payload: { id: number; new_password: string }): Promise<any>;
+  authRoles(): Promise<RoleCatalog>;
+  authSaveRole(payload: any): Promise<RoleCatalog>;
+  authDeleteRole(id: number): Promise<RoleCatalog>;
+  /** The main process ended the session (user switched off, backup restored). */
+  onAuthChanged(callback: (message: string) => void): () => void;
+  onHistoryChanged(callback: (refs: Array<{ type: string; id: number }>) => void): () => void;
+  historyStamps(type: string, ids: number[]): Promise<Record<number, RecordStamp>>;
+  historyList(type: string, id: number): Promise<HistoryRow[]>;
+  historyActivity(filters?: any): Promise<{ rows: HistoryRow[]; total: number; page: number; pageSize: number }>;
   dashboard(): Promise<any>;
   getSettings(): Promise<Record<string, string>>;
   saveSettings(settings: Record<string, any>): Promise<Record<string, string>>;

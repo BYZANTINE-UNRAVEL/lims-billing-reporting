@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, HostListener, OnInit, Output, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { LoginSettingsComponent } from '../auth/login-settings.component';
 import { MatCardModule } from '@angular/material/card';
 import { DateTimeSettingsService } from '../../shared/date-time-settings.service';
 import { dateRangeFilterError, dateRangePresets, matchesDateRange, openNativeDatePicker, DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
@@ -9,9 +10,10 @@ import { UiDialogService } from '../../shared/ui-dialog.service';
 @Component({
   selector: 'app-settings-backup-page',
   standalone: true,
-  imports: [CommonModule, FormsModule, MatCardModule],
+  imports: [CommonModule, FormsModule, MatCardModule, LoginSettingsComponent],
   template: `
     <section class="settings-grid page-section settings-page">
+      <app-login-settings style="grid-column:1/-1"></app-login-settings>
       <mat-card>
         <div class="panel-title"><h3>Organisation & Report</h3><span class="status-pill">Report identity</span></div>
         <div class="form-grid">

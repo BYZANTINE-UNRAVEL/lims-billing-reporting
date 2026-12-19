@@ -9,7 +9,8 @@ export class AnalyzerApiService {
   private server: http.Server | null = null;
   private config: ApiConfig | null = null;
 
-  constructor(private db: DatabaseService) {}
+  /** record wraps a result save so app login can note which reports the analyzer changed. */
+  constructor(private db: DatabaseService, private record: (payload: any, work: () => any) => any = (_payload, work) => work()) {}
 
   status() {
     return { running: !!this.server, ...(this.config || this.db.getAnalyzerApiSettings()) };
@@ -95,7 +96,7 @@ export class AnalyzerApiService {
         if (!body.sampleId && !body.sample_id) body.sampleId = url.searchParams.get('sampleId') || url.searchParams.get('sample_id') || url.searchParams.get('sampleNo') || url.searchParams.get('sample_no');
         equipmentId = Number(body.equipmentId || body.equipment_id || 0);
         sampleId = String(body.sampleId || body.sample_id || body.sampleNo || body.sample_no || '').trim();
-        responsePayload = this.db.saveAnalyzerResults(body);
+        responsePayload = this.record(body, () => this.db.saveAnalyzerResults(body));
         statusCode = responsePayload.status ? 200 : 400;
         return this.writeJson(res, statusCode, responsePayload);
       }

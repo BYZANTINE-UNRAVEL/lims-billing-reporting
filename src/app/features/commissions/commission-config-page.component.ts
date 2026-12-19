@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import { ChangeDetectorRef, Component, EventEmitter, OnInit, Output, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { UiDialogService } from '../../shared/ui-dialog.service';
+import { RecordStampComponent } from '../../shared/record-stamp.component';
 
 type Technique =
   | 'PERCENT_NET' | 'PERCENT_NET_NO_BILL' | 'PERCENT_GROSS' | 'PERCENT_PROFIT'
@@ -26,7 +27,7 @@ type LocalProfile = {
 @Component({
   selector: 'app-commission-config-page',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, RecordStampComponent, FormsModule],
   template: `
     <section class="master-panel">
       <div class="panel-heading">
@@ -67,6 +68,7 @@ type LocalProfile = {
                     <div class="name-cell">
                       <strong class="entity-name" [title]="c.name">{{c.name}}</strong>
                       <small class="muted-code" *ngIf="c.phone">{{c.phone}}</small>
+                      <app-record-stamp type="consultant" [recordId]="c.id" [name]="'Consultant · ' + c.name"></app-record-stamp>
                     </div>
                   </td>
                   <td><span class="clinic-cell" [title]="c.clinic || ''">{{c.clinic || '—'}}</span></td>

@@ -18,6 +18,7 @@ import { ReportSettingsComponent } from './features/report-settings/report-setti
 import { BillingSettingsComponent } from './features/billing/billing-settings.component';
 import { ConfirmDialogComponent, ConfirmDialogTone } from './shared/confirm-dialog.component';
 import { UiDialogService, UiDialogRequest } from './shared/ui-dialog.service';
+import { LoginService } from './shared/login.service';
 
 type ShutdownSheetItem = { icon: string; title: string; detail: string; status: string; active: boolean; warn?: boolean };
 type ShutdownSheetState = {
@@ -47,7 +48,7 @@ type ExitProgressState = {
 };
 
 @Component({
-  selector: 'app-root',
+  selector: 'app-main',
   standalone: true,
   imports: [
     CommonModule,
@@ -80,6 +81,7 @@ type ExitProgressState = {
       (select)="requestTab($event)"
       (toggleSidebar)="toggleSidebar()"
       (themeToggle)="toggleTheme()"
+      (logout)="logout()"
       [showBillTools]="tab()==='billing'"
       [billSearchQuery]="billSearchQuery()"
       [billSearchField]="billSearchField()"
@@ -105,6 +107,7 @@ type ExitProgressState = {
       (refresh)="onTopRefresh()"
       (newBill)="newBillFromTopbar()">
 
+      <p class="muted" style="padding:24px" *ngIf="!visibleNav().length">Your role has no pages yet. Ask an admin to give it access.</p>
       <app-dashboard-page *ngIf="tab()==='dashboard'" [dashboard]="dash()"></app-dashboard-page>
       <app-billing-stepper *ngIf="tab()==='billing'" (billCreated)="onBillCreated($event)" (billCleared)="onBillCleared()" (errorOccurred)="showError($event)"></app-billing-stepper>
       <app-report-typing-page *ngIf="tab()==='reports'" (changed)="reload()"></app-report-typing-page>
@@ -450,6 +453,7 @@ type ExitProgressState = {
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly uiDialog = inject(UiDialogService);
+  private readonly login = inject(LoginService);
 
   nav: NavItem[] = [
     { id: 'dashboard', label: 'Dashboard', icon: '▣' },
@@ -468,7 +472,7 @@ export class AppComponent implements OnInit, OnDestroy {
     { id: 'settings', label: 'Settings & Backup', icon: '☁' }
   ];
 
-  tab = signal('statements');
+  tab = signal(this.login.canOpenTab('statements') ? 'statements' : '');
   theme = signal(localStorage.getItem('lims-theme') || 'dark');
   sideCollapsed = signal(localStorage.getItem('lims-side-collapsed') !== 'false');
   dash = signal<any>(null);
@@ -483,7 +487,7 @@ export class AppComponent implements OnInit, OnDestroy {
   billSearchResults = signal<any[]>([]);
   activeBillId = signal<number | null>(null);
   quickReportingEnabled = computed(() => String(this.settings()['quickReporting.enabled'] || 'false').toLowerCase() === 'true');
-  visibleNav = computed(() => this.nav.filter(n => n.id !== 'dashboard' && n.id !== 'operations' && (this.quickReportingEnabled() ? n.id !== 'collection' : true)));
+  visibleNav = computed(() => this.nav.filter(n => n.id !== 'dashboard' && n.id !== 'operations' && (this.quickReportingEnabled() ? n.id !== 'collection' : true) && this.login.canOpenTab(n.id)));
   title = computed(() => this.nav.find(n => n.id === this.tab())?.label || 'LIMS');
   activeBillIndex = computed(() => { const id = this.activeBillId(); return id ? this.bills().findIndex(b => Number(b.id) === Number(id)) : -1; });
   activeBillNo = computed(() => this.bills().find(b => Number(b.id) === Number(this.activeBillId()))?.bill_no || '');
@@ -540,7 +544,8 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private dialogResolver?: (value: boolean | string | null) => void;
   private shutdownResolver?: (value: boolean) => void;
-  private startupBackupHandled = false;
+  /** Once per app start, not once per sign-in. */
+  private static startupBackupHandled = false;
   private closeBackupInFlight = false;
   private shutdownProgressUnsubscribe?: () => void;
 
@@ -656,6 +661,11 @@ export class AppComponent implements OnInit, OnDestroy {
     this.settings.set(currentSettings);
     if (this.tab() === 'dashboard' || this.tab() === 'operations') this.setTab('statements');
     if (String(currentSettings['quickReporting.enabled'] || 'false').toLowerCase() === 'true' && this.tab() === 'collection') this.setTab('reports');
+    // A role that cannot open this screen (or no longer can) lands on the first one it has.
+    if (!this.tab() || !this.login.canOpenTab(this.tab())) {
+      const first = this.visibleNav()[0]?.id;
+      if (first) this.setTab(first); else this.tab.set('');
+    }
     await this.refreshBills();
   }
 
@@ -673,7 +683,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const w = window as any;
     w.__limsE2e = {
       openTab: async (id: string) => {
-        if (!this.validTab(id)) return false;
+        if (!this.validTab(id) || !this.login.canOpenTab(id)) return false;
         this.setTab(id);
         await this.reload();
         return true;
@@ -699,7 +709,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private setTab(id: string){
-    if (!this.validTab(id)) return;
+    if (!this.validTab(id) || !this.login.canOpenTab(id)) return;
     this.tab.set(id);
     localStorage.setItem('lims-active-tab', id);
     try { window.history.replaceState({ limsScreen: id, guard: true }, document.title); } catch {}
@@ -815,8 +825,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private async maybeStartupBackup(){
-    if (this.startupBackupHandled) return;
-    this.startupBackupHandled = true;
+    if (AppComponent.startupBackupHandled) return;
+    AppComponent.startupBackupHandled = true;
     if (String(this.settings()['backup.onStart'] || 'false').toLowerCase() !== 'true') return;
     await this.runLifecycleBackup({
       reason: 'on-start',
@@ -1089,7 +1099,21 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
+  private tabAllowed(id: string): boolean {
+    if (this.login.canOpenTab(id)) return true;
+    this.showError('Your role does not have this page. Ask an admin.');
+    return false;
+  }
+
+  async logout(){
+    if (!(await this.confirmLeaveBilling('navigate'))) return;
+    this.setElectronDirty(false);
+    await window.limsApi.authLogout();
+    await this.login.refresh();
+  }
+
   async newBillFromTopbar(){
+    if (!this.tabAllowed('billing')) return;
     if (!(await this.confirmLeaveBilling('navigate'))) return;
     this.clearBillSession();
     this.setTab('billing');
@@ -1135,6 +1159,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.showError('Unable to open report: missing bill number.');
       return;
     }
+    if (!this.tabAllowed('reports')) return;
     if (!(await this.confirmLeaveBilling('navigate'))) return;
     this.pendingQuickReportNav = {
       billNo,
@@ -1182,6 +1207,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private async openBill(id: number){
+    if (!this.tabAllowed('billing')) return;
     if (!(await this.confirmLeaveBilling('navigate'))) return;
     this.setTab('billing');
     const full = await window.limsApi.getBill(Number(id));

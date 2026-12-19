@@ -2,6 +2,7 @@ import { CommonModule, DatePipe } from '@angular/common';
 import { Component, EventEmitter, OnDestroy, OnInit, Output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { loadPageListState, savePageListState } from '../../shared/page-list-memory';
+import { RecordStampComponent } from '../../shared/record-stamp.component';
 
 export type PatientQuickReportNav = {
   billNo: string;
@@ -14,7 +15,7 @@ export type PatientQuickReportNav = {
 @Component({
   selector: 'app-patient-history-page',
   standalone: true,
-  imports: [CommonModule, FormsModule, DatePipe],
+  imports: [CommonModule, RecordStampComponent, FormsModule, DatePipe],
   styles: [`
     :host{display:block;min-width:0}
     .masters-shell{padding:4px 20px 18px;color:var(--text);--accent:#3b82f6;--accent-soft:color-mix(in srgb,var(--accent) 10%,transparent)}
@@ -145,7 +146,7 @@ export type PatientQuickReportNav = {
             <tbody>
               <tr *ngFor="let p of patients(); trackBy: trackById">
                 <td><strong>{{ p.patient_no || '—' }}</strong></td>
-                <td><strong class="entity-name">{{ displayName(p) }}</strong></td>
+                <td><strong class="entity-name">{{ displayName(p) }}</strong><app-record-stamp type="patient" [recordId]="p.id" [name]="'Patient · ' + displayName(p)"></app-record-stamp></td>
                 <td>{{ p.mobile || '—' }}</td>
                 <td>{{ p.gender || '—' }}</td>
                 <td>{{ ageDisplay(p) || p.age || '—' }}</td>
@@ -184,6 +185,7 @@ export type PatientQuickReportNav = {
           <div class="title">
             <strong>{{ displayName(h.patient) }}</strong>
             <span>{{ h.patient?.patient_no }} · {{ h.patient?.mobile || 'No mobile' }} · Registered {{ h.patient?.created_at | date:'dd-MMM-yyyy' }}</span>
+            <app-record-stamp type="patient" [recordId]="h.patient?.id" [name]="'Patient · ' + displayName(h.patient)" [full]="true"></app-record-stamp>
           </div>
           <div class="test-list-actions">
             <span class="info-pill">{{ h.patient?.gender || '-' }} · {{ ageDisplay(h.patient) || h.patient?.age || '-' }}</span>

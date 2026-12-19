@@ -1,6 +1,23 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('limsApi', {
+  authStatus: () => ipcRenderer.invoke('auth:status'),
+  authLogin: (payload: any) => ipcRenderer.invoke('auth:login', payload),
+  authLogout: () => ipcRenderer.invoke('auth:logout'),
+  authEnable: (payload: any) => ipcRenderer.invoke('auth:enable', payload),
+  authDisable: (payload: any) => ipcRenderer.invoke('auth:disable', payload),
+  authRecover: (payload: any) => ipcRenderer.invoke('auth:recover', payload),
+  authNewRecoveryCode: (payload: any) => ipcRenderer.invoke('auth:recovery-code', payload),
+  authChangePassword: (payload: any) => ipcRenderer.invoke('auth:change-password', payload),
+  authUsers: () => ipcRenderer.invoke('auth:users'),
+  authSaveUser: (payload: any) => ipcRenderer.invoke('auth:user:save', payload),
+  authResetPassword: (payload: any) => ipcRenderer.invoke('auth:user:reset-password', payload),
+  authRoles: () => ipcRenderer.invoke('auth:roles'),
+  authSaveRole: (payload: any) => ipcRenderer.invoke('auth:role:save', payload),
+  authDeleteRole: (id: number) => ipcRenderer.invoke('auth:role:delete', id),
+  historyStamps: (type: string, ids: number[]) => ipcRenderer.invoke('history:stamps', type, ids),
+  historyList: (type: string, id: number) => ipcRenderer.invoke('history:list', type, id),
+  historyActivity: (filters?: any) => ipcRenderer.invoke('history:activity', filters || {}),
   dashboard: () => ipcRenderer.invoke('dashboard'),
   getSettings: () => ipcRenderer.invoke('settings:get-all'),
   saveSettings: (s: any) => ipcRenderer.invoke('settings:save-all', s),
@@ -196,6 +213,16 @@ contextBridge.exposeInMainWorld('limsApi', {
     const listener = (_event:any, progress:any) => callback(progress);
     ipcRenderer.on('report-progress', listener);
     return () => ipcRenderer.removeListener('report-progress', listener);
+  },
+  onAuthChanged: (callback: (message: string) => void) => {
+    const listener = (_event: any, message: any) => callback(String(message || ''));
+    ipcRenderer.on('auth:changed', listener);
+    return () => ipcRenderer.removeListener('auth:changed', listener);
+  },
+  onHistoryChanged: (callback: (refs: Array<{ type: string; id: number }>) => void) => {
+    const listener = (_event: any, refs: any) => callback(refs);
+    ipcRenderer.on('history:changed', listener);
+    return () => ipcRenderer.removeListener('history:changed', listener);
   },
   onCloseRequest: (callback: () => void) => {
     const listener = () => callback();

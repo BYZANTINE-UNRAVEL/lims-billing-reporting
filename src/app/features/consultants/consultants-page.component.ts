@@ -3,11 +3,13 @@ import { Component, EventEmitter, OnDestroy, OnInit, Output, inject, signal } fr
 import { FormsModule } from '@angular/forms';
 import { clampPage, loadPageListState, savePageListState } from '../../shared/page-list-memory';
 import { UiDialogService } from '../../shared/ui-dialog.service';
+import { RecordStampComponent } from '../../shared/record-stamp.component';
+import { NeedDirective } from '../../shared/login.service';
 
 @Component({
   selector: 'app-consultants-page',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, RecordStampComponent, NeedDirective, FormsModule],
   template: `
     <section class="masters-shell">
       <section class="master-panel">
@@ -55,7 +57,7 @@ import { UiDialogService } from '../../shared/ui-dialog.service';
             </select>
           </label>
           <div class="test-list-actions">
-            <button class="action-btn primary" type="button" (click)="openCreate()">+ Add Consultant</button>
+            <button class="action-btn primary" type="button" appNeed="consultants:create" (click)="openCreate()">+ Add Consultant</button>
           </div>
         </div>
 
@@ -74,14 +76,14 @@ import { UiDialogService } from '../../shared/ui-dialog.service';
             </thead>
             <tbody>
               <tr *ngFor="let c of consultants(); trackBy: trackById">
-                <td><strong class="entity-name">{{ c.name || '(unnamed)' }}</strong></td>
+                <td><strong class="entity-name">{{ c.name || '(unnamed)' }}</strong><app-record-stamp type="consultant" [recordId]="c.id" [name]="'Consultant · ' + c.name"></app-record-stamp></td>
                 <td>{{ c.phone || '—' }}</td>
                 <td>{{ c.email || '—' }}</td>
                 <td>{{ c.clinic || '—' }}</td>
                 <td><span class="status-badge" [class.inactive]="!isActive(c)"><i></i>{{ isActive(c) ? 'Active' : 'Archived' }}</span></td>
                 <td class="row-actions">
                   <button class="edit-btn" type="button" (click)="editConsultant(c)">Edit</button>
-                  <button class="icon-action delete" type="button" title="Delete or archive" aria-label="Delete consultant" (click)="deleteConsultant(c)">
+                  <button class="icon-action delete" type="button" appNeed="consultants:delete" title="Delete or archive" aria-label="Delete consultant" (click)="deleteConsultant(c)">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6l1 15h10l1-15"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
                   </button>
                 </td>

@@ -4,11 +4,13 @@ import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { MatMenuModule } from '@angular/material/menu';
 import { OverlayModule } from '@angular/cdk/overlay';
 import { DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
+import { RecordStampComponent } from '../../shared/record-stamp.component';
+import { NeedDirective } from '../../shared/login.service';
 
 @Component({
   selector: 'app-report-typing-queue',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, MatMenuModule, OverlayModule],
+  imports: [CommonModule, RecordStampComponent, NeedDirective, FormsModule, ReactiveFormsModule, MatMenuModule, OverlayModule],
   template: `
         <div class="report-fixed-head">
           <div class="report-tabs">
@@ -160,6 +162,7 @@ import { DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
                           <b class="bill-no-inline">{{r.bill_no}}</b>
                         </div>
                         <small class="queue-group-line">{{page.queueGroupLabel(r)}}</small>
+                        <app-record-stamp [type]="page.quickReporting ? 'quick_report' : 'report'" [recordId]="page.reportStatus==='APPROVED' ? page.primaryApprovedReportId(r) : r.id" [name]="'Report · ' + r.bill_no + ' · ' + (r.patient_name || '')"></app-record-stamp>
                       </td>
                       <td class="patient-summary-cell">
                         <b>{{r.patient_name || 'Unknown'}} · {{page.patientAgeGender(r)}}</b>
@@ -172,7 +175,7 @@ import { DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
                       </td>
                       <td class="action-cell">
                         <div class="queue-actions compact-actions">
-                          <button class="icon-action primary" *ngIf="page.reportStatus==='DRAFT' && !page.isEntryLocked(r)" type="button" (click)="page.openReport(r, 'DRAFT')" [disabled]="page.busy() || page.itemCountForQueue(r)===0" title="Enter Results" aria-label="Enter Results">📝</button>
+                          <button appNeed="reports:edit" class="icon-action primary" *ngIf="page.reportStatus==='DRAFT' && !page.isEntryLocked(r)" type="button" (click)="page.openReport(r, 'DRAFT')" [disabled]="page.busy() || page.itemCountForQueue(r)===0" title="Enter Results" aria-label="Enter Results">📝</button>
                           <ng-container *ngIf="page.quickReporting && page.reportStatus==='DRAFT'">
                             <button class="icon-action more-dot quick-barcode-more" type="button" title="Barcode actions" aria-label="Barcode actions" [matMenuTriggerFor]="quickBarcodeActionsMenu" [disabled]="page.busy() || page.itemCountForQueue(r)===0">⋮</button>
                             <mat-menu #quickBarcodeActionsMenu="matMenu" class="lims-action-mat-menu quick-barcode-action-menu" xPosition="before" yPosition="below" [overlapTrigger]="false">
@@ -193,15 +196,15 @@ import { DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
                               </button>
                             </mat-menu>
                           </ng-container>
-                          <button class="icon-action danger" *ngIf="page.reportStatus==='DRAFT' && !page.quickReporting" type="button" (click)="page.removePendingReportFromQueue(r.id)" [disabled]="page.busy()" title="Remove untouched pending report" aria-label="Remove pending report">🗑</button>
+                          <button appNeed="reports:delete" class="icon-action danger" *ngIf="page.reportStatus==='DRAFT' && !page.quickReporting" type="button" (click)="page.removePendingReportFromQueue(r.id)" [disabled]="page.busy()" title="Remove untouched pending report" aria-label="Remove pending report">🗑</button>
                           <span class="status-pill muted-action-pill" *ngIf="page.reportStatus==='DRAFT' && !page.quickReporting && page.isEntryLocked(r)" title="Result entry opens only after Collection receives the outsource result.">Awaiting result</span>
                           <button class="icon-action primary" *ngIf="page.reportStatus==='RECHECK' && !page.isRecheckEntryLocked(r)" type="button" (click)="page.openReport(r, 'RECHECK')" [disabled]="page.busy() || page.itemCountForQueue(r)===0" title="Enter Recheck Result" aria-label="Enter Recheck Result">↻</button><span class="status-pill muted-action-pill" *ngIf="page.reportStatus==='RECHECK' && page.isRecheckEntryLocked(r)" title="Outsource recheck can be typed only after dispatch and vendor result receive.">Awaiting outsource result</span>
                           <button class="icon-action danger" *ngIf="page.reportStatus==='RECHECK'" type="button" (click)="page.rejectRecheckFromQueue(r.id)" [disabled]="page.busy() || page.itemCountForQueue(r)===0" title="Reject recheck / restore to report pending" aria-label="Reject recheck">✕</button>
                           <ng-container *ngIf="page.reportStatus==='TYPED' && !page.isBillGroupedQueueRow(r)">
                             <button class="icon-action secondary" type="button" (click)="page.viewPdfFromQueue(r.id)" [disabled]="page.busy() || page.itemCountForQueue(r)===0" title="View" aria-label="View">👁</button>
                             <button class="icon-action" type="button" (click)="page.openReport(r, 'DRAFT')" [disabled]="page.busy() || page.itemCountForQueue(r)===0" title="Edit Results" aria-label="Edit Results">✎</button>
-                            <button class="icon-action primary" type="button" (click)="page.openReport(r, 'TYPED')" [disabled]="page.busy() || page.itemCountForQueue(r)===0" title="Verify / Approve" aria-label="Verify / Approve">✓</button>
-                            <button class="icon-action danger" type="button" (click)="page.startRejectFromQueue(r.id)" [disabled]="page.busy()" title="Reject" aria-label="Reject">✕</button>
+                            <button appNeed="reports:approve" class="icon-action primary" type="button" (click)="page.openReport(r, 'TYPED')" [disabled]="page.busy() || page.itemCountForQueue(r)===0" title="Verify / Approve" aria-label="Verify / Approve">✓</button>
+                            <button appNeed="reports:sendBack" class="icon-action danger" type="button" (click)="page.startRejectFromQueue(r.id)" [disabled]="page.busy()" title="Reject" aria-label="Reject">✕</button>
                           </ng-container>
                           <span class="status-pill muted-action-pill" *ngIf="page.reportStatus==='TYPED' && page.isBillGroupedQueueRow(r)" title="Switch to Group by report to approve or reject one exact report.">Use report view</span>
                           <ng-container *ngIf="page.reportStatus==='APPROVED'">
@@ -221,7 +224,7 @@ import { DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
                                   <button mat-menu-item type="button" (click)="page.startApprovedAction(page.primaryApprovedReportId(r), 'PDF')"><span>⇩</span>Export</button>
                                   <button mat-menu-item type="button" (click)="page.startApprovedAction(page.primaryApprovedReportId(r), 'EMAIL')" [disabled]="page.busy()"><span>✉</span>Email</button>
                                   <button mat-menu-item type="button" (click)="page.startApprovedAction(page.primaryApprovedReportId(r), 'WHATSAPP')" [disabled]="page.busy()"><span>☏</span>WhatsApp</button>
-                                  <button mat-menu-item type="button" class="danger-menu-item" (click)="page.quickDeleteFinishedGroup(r)"><span>🗑</span>Delete</button>
+                                  <button mat-menu-item type="button" appNeed="reports:delete" class="danger-menu-item" (click)="page.quickDeleteFinishedGroup(r)"><span>🗑</span>Delete</button>
                                 </mat-menu>
                               </ng-container>
                               <ng-template #reportFinishedActions>
@@ -240,14 +243,14 @@ import { DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
                                   <button mat-menu-item type="button" (click)="page.startApprovedAction(page.primaryApprovedReportId(r), 'PDF')"><span>⇩</span>Export</button>
                                   <button mat-menu-item type="button" (click)="page.startApprovedAction(page.primaryApprovedReportId(r), 'EMAIL')" [disabled]="page.busy()"><span>✉</span>Email</button>
                                   <button mat-menu-item type="button" (click)="page.startApprovedAction(page.primaryApprovedReportId(r), 'WHATSAPP')" [disabled]="page.busy()"><span>☏</span>WhatsApp</button>
-                                  <button mat-menu-item type="button" class="danger-menu-item" (click)="page.quickDeleteFinishedGroup(r)"><span>🗑</span>Delete</button>
+                                  <button mat-menu-item type="button" appNeed="reports:delete" class="danger-menu-item" (click)="page.quickDeleteFinishedGroup(r)"><span>🗑</span>Delete</button>
                                 </mat-menu>
                               </ng-template>
                             </div>
                             <ng-template #normalApprovedMenu>
                               <button class="icon-action more-dot" type="button" title="Actions" aria-label="Approved report actions" [matMenuTriggerFor]="approvedReportActionsMenu">⋮</button>
                               <mat-menu #approvedReportActionsMenu="matMenu" class="lims-action-mat-menu" xPosition="before" yPosition="below" [overlapTrigger]="false">
-                                <button mat-menu-item *ngIf="!page.isBillGroupedQueueRow(r)" type="button" class="danger-menu-item" (click)="page.startCorrectionFromQueue(page.primaryApprovedReportId(r))" [disabled]="page.busy()"><span>✕</span>Reject report</button>
+                                <button mat-menu-item *ngIf="!page.isBillGroupedQueueRow(r)" type="button" appNeed="reports:sendBack" class="danger-menu-item" (click)="page.startCorrectionFromQueue(page.primaryApprovedReportId(r))" [disabled]="page.busy()"><span>✕</span>Reject report</button>
                                 <button mat-menu-item type="button" (click)="page.startApprovedAction(page.primaryApprovedReportId(r), 'VIEW')" [disabled]="page.busy()"><span>👁</span>View report</button>
                                 <button mat-menu-item type="button" (click)="page.startApprovedAction(page.primaryApprovedReportId(r), 'PDF')" [disabled]="page.busy()"><span>PDF</span>Export PDF</button>
                                 <button mat-menu-item type="button" (click)="page.startApprovedAction(page.primaryApprovedReportId(r), 'PRINT')" [disabled]="page.busy()"><span>⎙</span>Print</button>

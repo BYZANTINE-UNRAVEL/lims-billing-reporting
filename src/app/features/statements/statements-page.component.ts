@@ -6,6 +6,8 @@ import { dateRangeFilterError, dateRangePresets, matchesDateRange, openNativeDat
 import { clampPage, loadPageListState, savePageListState } from '../../shared/page-list-memory';
 import { WhatsAppContactPromptComponent } from '../../shared/whatsapp-contact-prompt.component';
 import { UiDialogService } from '../../shared/ui-dialog.service';
+import { RecordStampComponent } from '../../shared/record-stamp.component';
+import { NeedDirective } from '../../shared/login.service';
 
 type StatementAction = 'print' | 'download';
 type StatementKind = 'detailed' | 'consolidated';
@@ -13,7 +15,7 @@ type StatementKind = 'detailed' | 'consolidated';
 @Component({
   selector: 'app-statements-page',
   standalone: true,
-  imports: [CommonModule, FormsModule, DatePipe, MatTooltipModule, WhatsAppContactPromptComponent],
+  imports: [CommonModule, RecordStampComponent, NeedDirective, FormsModule, DatePipe, MatTooltipModule, WhatsAppContactPromptComponent],
   template: `
     <section class="statement-page">
       <div class="kpi-grid">
@@ -168,6 +170,7 @@ type StatementKind = 'detailed' | 'consolidated';
                       [matTooltip]="b.bill_no || ''"
                       [matTooltipDisabled]="!isEllipsisTruncated(billNoEl)"
                       matTooltipPosition="above">{{b.bill_no}}</button>
+                    <app-record-stamp type="bill" [recordId]="b.id" [name]="'Bill ' + b.bill_no"></app-record-stamp>
                   </td>
                   <td>
                     <div class="cell-stack">
@@ -222,10 +225,10 @@ type StatementKind = 'detailed' | 'consolidated';
                         <button type="button" class="action-chip" [disabled]="b.status==='CANCELLED'" (click)="openBillForEdit(b)">
                           <span>✎</span><b>Edit</b>
                         </button>
-                        <button type="button" class="action-chip warn" [disabled]="b.status==='CANCELLED'" (click)="openCancel(b)">
+                        <button type="button" appNeed="bills:cancel" class="action-chip warn" [disabled]="b.status==='CANCELLED'" (click)="openCancel(b)">
                           <span>⊖</span><b>Cancel / refund</b>
                         </button>
-                        <button type="button" class="action-chip danger" [disabled]="b.paid > 0 || b.status==='CANCELLED'" (click)="openDelete(b)">
+                        <button type="button" appNeed="bills:delete" class="action-chip danger" [disabled]="b.paid > 0 || b.status==='CANCELLED'" (click)="openDelete(b)">
                           <span>⌫</span><b>Delete</b>
                         </button>
                         <span class="status-chip action-status-chip" [ngClass]="paymentStatusClass(b)">{{statusText(b)}}</span>

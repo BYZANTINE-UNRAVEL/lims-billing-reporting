@@ -20,7 +20,8 @@ export interface NavItem { id: string; label: string; icon: string; }
         [dashboard]="dashboard"
         (select)="select.emit($event)"
         (toggle)="toggleSidebar.emit()"
-        (themeToggle)="themeToggle.emit()">
+        (themeToggle)="themeToggle.emit()"
+        (logout)="logout.emit()">
       </app-sidebar>
 
       <main class="main-scroll pro-main" [class.billing-main-layout]="showBillTools">
@@ -166,6 +167,7 @@ export class AppShellComponent implements OnInit, OnDestroy {
   @Output() select = new EventEmitter<string>();
   @Output() toggleSidebar = new EventEmitter<void>();
   @Output() themeToggle = new EventEmitter<void>();
+  @Output() logout = new EventEmitter<void>();
   @Output() refresh = new EventEmitter<void>();
   @Output() newBill = new EventEmitter<void>();
   @Output() billSearchChange = new EventEmitter<string>();

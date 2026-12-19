@@ -25,6 +25,7 @@ import {
   parseHistoryChartLinkSelections as parseHistoryChartLinkSelectionsUtil,
   parseHistoryOnReportConfig as parseHistoryOnReportConfigUtil
 } from './report-history-on-pdf.util';
+import { RecordStampComponent } from '../../shared/record-stamp.component';
 
 type ReportQueueStatus = 'DRAFT' | 'TYPED' | 'RECHECK' | 'APPROVED' | 'CANCELLED' | 'LOG';
 type QueueSearchField = 'NAME' | 'BILL_NO' | 'MOBILE' | 'PATIENT_ID' | 'CONSULTANT';
@@ -113,7 +114,7 @@ type HistoryState = {
 @Component({
   selector: 'app-report-typing-page',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, MatMenuModule, MatSnackBarModule, OverlayModule, QuickBarcodeModalComponent, ReportTypingQueueComponent, ReportTypingEntryComponent, ReportTypingApproveComponent],
+  imports: [CommonModule, RecordStampComponent, FormsModule, ReactiveFormsModule, MatMenuModule, MatSnackBarModule, OverlayModule, QuickBarcodeModalComponent, ReportTypingQueueComponent, ReportTypingEntryComponent, ReportTypingApproveComponent],
   template: `
     <section class="reporting-page">
       <ng-container *ngIf="!selectedReport(); else reportWorkspace">
@@ -175,6 +176,7 @@ type HistoryState = {
               <small class="history-pages-pending-hint" *ngIf="(+r.id || 0) <= 0">Pending draft keeps Chart Link choices until Finish/save.</small>
             </div>
 
+            <app-record-stamp [type]="quickReporting ? 'quick_report' : 'report'" [recordId]="r.id" [name]="'Report · ' + r.bill_no + ' · ' + (r.patient_name || '')" [full]="true"></app-record-stamp>
             <ng-container [ngSwitch]="workspaceMode()">
               <app-report-typing-entry *ngSwitchCase="'ENTRY'" [page]="this" [report]="r"></app-report-typing-entry>
               <app-report-typing-approve *ngSwitchCase="'APPROVE'" [page]="this" [report]="r"></app-report-typing-approve>

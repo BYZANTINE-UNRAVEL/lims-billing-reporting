@@ -2,13 +2,15 @@ import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, OnInit, Output, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { UiDialogService } from '../../shared/ui-dialog.service';
+import { RecordStampComponent } from '../../shared/record-stamp.component';
+import { NeedDirective } from '../../shared/login.service';
 
 type ChartLinkStep = 0 | 1 | 2;
 
 @Component({
   selector: 'app-history-chart-links-master',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, RecordStampComponent, NeedDirective, FormsModule],
   template: `
     <section class="chart-links-shell">
       <div class="panel-heading">
@@ -40,7 +42,7 @@ type ChartLinkStep = 0 | 1 | 2;
             </thead>
             <tbody>
               <tr *ngFor="let g of filteredGroups()">
-                <td><strong class="entity-name">{{ g.name }}</strong></td>
+                <td><strong class="entity-name">{{ g.name }}</strong><app-record-stamp type="history_chart" [recordId]="g.id" [name]="'Chart link · ' + g.name"></app-record-stamp></td>
                 <td><span class="order-chip">{{ g.code }}</span></td>
                 <td>
                   <div class="member-chips">
@@ -54,7 +56,7 @@ type ChartLinkStep = 0 | 1 | 2;
                   <button class="edit-btn" type="button" (click)="openEdit(g)">Edit</button>
                   <button class="mini-status-action" *ngIf="g.active" type="button" (click)="setActive(g, false)">Deactivate</button>
                   <button class="mini-status-action activate" *ngIf="!g.active" type="button" (click)="setActive(g, true)">Activate</button>
-                  <button class="icon-action delete" type="button" title="Delete group" (click)="deleteGroup(g)">×</button>
+                  <button class="icon-action delete" type="button" appNeed="tests:delete" title="Delete group" (click)="deleteGroup(g)">×</button>
                 </td>
               </tr>
             </tbody>

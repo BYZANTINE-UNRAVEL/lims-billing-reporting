@@ -1,3 +1,5 @@
+import { Actor, currentActor } from './actor-context';
+import { isSecretSettingKey } from './auth-permissions';
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -89,6 +91,7 @@ export abstract class DatabaseCoreService {
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
     this.migrate();
+    this.ensureAuthSchema();
     this.quickBarcode = new QuickReportingBarcodeService(this.db, () => this.nowIst());
     this.quickBarcode.ensureSchema();
     this.seedDefaults();
@@ -109,6 +112,9 @@ export abstract class DatabaseCoreService {
     return new Date(Date.now() + 330 * 60 * 1000).toISOString().replace('T', ' ').slice(0, 19);
   }
 
+  /** Real clock time (IST), not affected by "Use manual date/time": used for logins, stamps and edit history. */
+  public realIstTimestamp() { return new Date(Date.now() + 330 * 60 * 1000).toISOString().replace('T', ' ').slice(0, 19); }
+
   public currentIstTimestamp() { return this.nowIst(); }
 
   protected quickBarcodeSvc(): QuickReportingBarcodeService {
@@ -123,6 +129,46 @@ export abstract class DatabaseCoreService {
     if (value === true || value === 1) return 1;
     const text = String(value ?? '').trim().toLowerCase();
     return ['1','true','yes','y','on','enabled'].includes(text) ? 1 : 0;
+  }
+
+  public isLoginEnabled(): boolean { return this.getSetting('auth.loginEnabled', 'false') === 'true'; }
+
+  /** Users, roles, created/edited stamps and the extra audit columns for the optional app login. */
+  protected ensureAuthSchema() {
+    this.db.exec(`
+CREATE TABLE IF NOT EXISTS app_roles(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, description TEXT NOT NULL DEFAULT '', permissions_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS app_users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE, display_name TEXT NOT NULL DEFAULT '', mobile TEXT NOT NULL DEFAULT '', is_admin INTEGER NOT NULL DEFAULT 0, role_id INTEGER, password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, failed_count INTEGER NOT NULL DEFAULT 0, failed_since INTEGER, locked_until INTEGER, last_login_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS record_stamps(entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL, created_by_id INTEGER, created_by_name TEXT, created_at TEXT, updated_by_id INTEGER, updated_by_name TEXT, updated_at TEXT, PRIMARY KEY(entity_type, entity_id));
+`);
+    this.ensureColumn('audit_logs', 'user_id', 'INTEGER');
+    this.ensureColumn('audit_logs', 'user_name', 'TEXT');
+    this.ensureColumn('audit_logs', 'entity_type', 'TEXT');
+    this.ensureColumn('audit_logs', 'entity_id', 'INTEGER');
+    this.ensureColumn('audit_logs', 'entity_label', 'TEXT');
+    this.ensureColumn('audit_logs', 'changes_json', 'TEXT');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs(entity_type, entity_id)');
+    this.scrubSecretsFromAuditLog();
+  }
+
+  /** Older versions logged every setting value on save, the Gmail app password included. Blank those once. */
+  private scrubSecretsFromAuditLog() {
+    if (this.getSetting('audit.secretsScrubbed', '') === '1') return;
+    const rows = this.db.prepare("SELECT id, details FROM audit_logs WHERE action='settings.save' AND details LIKE '{%'").all() as any[];
+    this.db.pragma('secure_delete = ON');
+    try {
+      this.db.transaction(() => {
+        const update = this.db.prepare('UPDATE audit_logs SET details=? WHERE id=?');
+        for (const row of rows) {
+          let values: any = null;
+          try { values = JSON.parse(row.details); } catch { update.run('', row.id); continue; }
+          const secrets = Object.keys(values || {}).filter(key => isSecretSettingKey(key) && values[key]);
+          if (!secrets.length) continue;
+          secrets.forEach(key => { values[key] = ''; });
+          update.run(JSON.stringify(values), row.id);
+        }
+        this.setSetting('audit.secretsScrubbed', '1');
+      })();
+    } finally { this.db.pragma('secure_delete = OFF'); }
   }
 
   protected migrate() {
@@ -1417,16 +1463,20 @@ CREATE INDEX IF NOT EXISTS idx_profiles_active_billable ON profiles(active, bill
 
   getSetting(key: string, fallback = '') { return (this.db.prepare('SELECT value FROM settings WHERE key=?').get(key) as any)?.value ?? fallback; }
   setSetting(key: string, value: string) { const now = this.nowIst(); this.db.prepare('INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=?').run(key, value, now, now); }
-  getSettings() { const rows = this.db.prepare('SELECT key,value FROM settings').all() as any[]; return Object.fromEntries(rows.map(r => [r.key, r.value])); }
+  getSettings() { const rows = this.db.prepare('SELECT key,value FROM settings').all() as any[]; return Object.fromEntries(rows.filter(r => !String(r.key).startsWith('auth.')).map(r => [r.key, r.value])); }
   protected isQuickReportingEnabled(): boolean { return String(this.getSetting('quickReporting.enabled', 'false')).toLowerCase() === 'true'; }
   protected quickReportingEnabledSql(): string { return "COALESCE((SELECT value FROM settings WHERE key='quickReporting.enabled'),'false')='true'"; }
   saveSettings(s: any) {
-    Object.entries(s).forEach(([k,v]) => this.setSetting(k, String(v ?? '')));
+    // App login has its own checks (AuthService): its settings are never written from here.
+    const entries = Object.entries(s).filter(([k]) => !k.startsWith('auth.'));
+    const changed = entries.filter(([k,v]) => this.getSetting(k, '') !== String(v ?? '')).map(([k]) => k);
+    entries.forEach(([k,v]) => this.setSetting(k, String(v ?? '')));
     const exportPath = String((s || {})['report.export.path'] || '').trim();
     if (exportPath) {
       try { fs.mkdirSync(exportPath, { recursive: true }); this.reportsDir = exportPath; } catch {}
     }
-    this.audit('settings.save', JSON.stringify(s));
+    // Names only: values can hold secrets such as the Gmail app password.
+    this.audit('settings.save', JSON.stringify({ changed }));
     return this.getSettings();
   }
 
@@ -5313,7 +5363,14 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
   }
 
 
-  audit(action:string, details='') { this.db.prepare('INSERT INTO audit_logs(action,details,created_at) VALUES(?,?,?)').run(action,details,this.nowIst()); }
+  /** One log row. With app login on it also carries the user; edit history rows add the record and its changes. */
+  audit(action:string, details='', extra: { actor?: Actor; entityType?: string; entityId?: number; entityLabel?: string; changes?: any[] } = {}) {
+    const actor = extra.actor || currentActor() || (this.isLoginEnabled() ? { id: null, name: 'System' } : null);
+    const tracked = !!extra.entityType || action.startsWith('auth.');
+    this.db.prepare('INSERT INTO audit_logs(action,details,created_at,user_id,user_name,entity_type,entity_id,entity_label,changes_json) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(action, details, tracked ? this.realIstTimestamp() : this.nowIst(), actor?.id ?? null, actor?.name ?? null,
+        extra.entityType ?? null, extra.entityId ?? null, extra.entityLabel ?? null, extra.changes?.length ? JSON.stringify(extra.changes) : null);
+  }
   protected nextConfiguredNo(kind:string, table:string, col:string) {
     this.ensureNumberSequence(kind, table, col);
     const prefix = this.getSetting(`${kind}.prefix`, kind === 'invoice' ? 'B' : kind === 'patient' ? 'P' : 'R');

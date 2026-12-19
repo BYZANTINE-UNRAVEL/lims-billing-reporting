@@ -9,6 +9,9 @@ import { ReportService } from './services/report.service';
 import { BackupService } from './services/backup.service';
 import { AnalyzerApiService } from './services/analyzer-api.service';
 import { AnalyticsPdfService } from './services/analytics-pdf.service';
+import { AuthService } from './services/auth.service';
+import { HistoryService } from './services/history.service';
+import { LoginGuard } from './services/login-guard.service';
 import { composeReportEmail, isGmailConfigured, sendGmail, stripAppPassword } from './services/email.service';
 
 const execFileAsync = promisify(execFile);
@@ -81,6 +84,9 @@ let reports: ReportService;
 let backups: BackupService;
 let analyzerApi: AnalyzerApiService;
 let analyticsPdf: AnalyticsPdfService;
+let auth: AuthService;
+let history: HistoryService;
+let loginGuard: LoginGuard;
 let rendererHasUnsavedWork = false;
 let pendingClose = false;
 let closePromptInProgress = false;
@@ -352,8 +358,9 @@ async function createHtmlPdfFile(payload: any = {}) {
 function registerIpc() {
   const safeIpcHandle = (channel: string, listener: (...args: any[]) => any) => {
     try { ipcMain.removeHandler(channel); } catch {}
-    ipcMain.handle(channel, async (...args: any[]) => {
-      try { return await listener(...args); }
+    ipcMain.handle(channel, async (event: any, ...args: any[]) => {
+      // With app login on, the guard checks the signed-in user and records what changed; off, it just runs the call.
+      try { return await loginGuard.run(channel, args, () => listener(event, ...args)); }
       catch (err: any) {
         const message = String(err?.message || err || 'Action failed.');
         if (channel.startsWith('collection:')) return { ok: false, error: message };
@@ -374,11 +381,33 @@ function registerIpc() {
     return true;
   });
 
+  safeIpcHandle('auth:status', () => auth.status());
+  safeIpcHandle('auth:login', (_e, payload) => auth.login(payload));
+  safeIpcHandle('auth:logout', () => auth.logout());
+  safeIpcHandle('auth:enable', (_e, payload) => auth.enable(payload));
+  safeIpcHandle('auth:disable', (_e, payload) => auth.disable(payload));
+  safeIpcHandle('auth:recover', (_e, payload) => auth.recover(payload));
+  safeIpcHandle('auth:recovery-code', (_e, payload) => auth.regenerateRecoveryCode(payload));
+  safeIpcHandle('auth:change-password', (_e, payload) => auth.changeOwnPassword(payload));
+  safeIpcHandle('auth:users', () => auth.listUsers());
+  safeIpcHandle('auth:user:save', (_e, payload) => auth.saveUser(payload));
+  safeIpcHandle('auth:user:reset-password', (_e, payload) => auth.resetPassword(payload));
+  safeIpcHandle('auth:roles', () => auth.listRoles());
+  safeIpcHandle('auth:role:save', (_e, payload) => auth.saveRole(payload));
+  safeIpcHandle('auth:role:delete', (_e, id) => auth.deleteRole(Number(id)));
+  safeIpcHandle('history:stamps', (_e, type, ids) => history.stamps(String(type || ''), ids));
+  safeIpcHandle('history:list', (_e, type, id) => history.list(String(type || ''), Number(id)));
+  safeIpcHandle('history:activity', (_e, filters={}) => history.activity(filters || {}));
+
   safeIpcHandle('dashboard', () => db.dashboard());
-  safeIpcHandle('settings:get-all', () => db.getSettings());
-  safeIpcHandle('settings:save-all', (_e, s) => { const out = db.saveSettings(s); backups.start(); analyzerApi?.restart(); return out; });
-  safeIpcHandle('settings:get-one', (_e, key, fallback = '') => db.getSetting(String(key), String(fallback ?? '')));
-  safeIpcHandle('settings:set-one', (_e, key, value) => { db.setSetting(String(key), String(value ?? '')); return db.getSettings(); });
+  safeIpcHandle('settings:get-all', () => loginGuard.visibleSettings(db.getSettings()));
+  safeIpcHandle('settings:save-all', (_e, s) => { db.saveSettings(s); backups.start(); analyzerApi?.restart(); return loginGuard.visibleSettings(db.getSettings()); });
+  safeIpcHandle('settings:get-one', (_e, key, fallback = '') => loginGuard.visibleSettings(db.getSettings())[String(key)] ?? String(fallback ?? ''));
+  safeIpcHandle('settings:set-one', (_e, key, value) => {
+    if (String(key).startsWith('auth.')) throw new Error('This setting cannot be changed here.');
+    db.setSetting(String(key), String(value ?? ''));
+    return loginGuard.visibleSettings(db.getSettings());
+  });
   safeIpcHandle('report:choose-image', async () => {
     const win = mainWindow || undefined;
     try {
@@ -913,8 +942,16 @@ function registerIpc() {
   safeIpcHandle('backup:restore', async (_e, filePath) => {
     backups.stop();
     analyzerApi?.stop();
+    const users = auth.snapshot();
     try { return await backups.restoreBackup(String(filePath || '')); }
-    finally { backups.start(); analyzerApi?.restart(); }
+    finally {
+      // Today's users stay valid after the restore; everyone signs in again.
+      try { auth.restoreSnapshot(users); } catch (err) { log.error('[auth] keeping users after restore failed', err); }
+      auth.dropSession();
+      safeSendToRenderer('auth:changed', 'Backup restored. Please sign in again.');
+      backups.start();
+      analyzerApi?.restart();
+    }
   });
   safeIpcHandle('debug:reset-workflow-data', () => {
     if (app.isPackaged) {
@@ -936,7 +973,14 @@ app.whenReady().then(() => {
   reports = new ReportService(db);
   analyticsPdf = new AnalyticsPdfService(db);
   backups = new BackupService(db);
-  analyzerApi = new AnalyzerApiService(db);
+  auth = new AuthService(db);
+  history = new HistoryService(db);
+  loginGuard = new LoginGuard(db, auth, history, {
+    failed: (message, error) => log.error(`[history] ${message}`, error),
+    changed: refs => { safeSendToRenderer('history:changed', refs); },
+    signedOut: message => { safeSendToRenderer('auth:changed', message); }
+  });
+  analyzerApi = new AnalyzerApiService(db, (payload, work) => loginGuard.runAnalyzer(payload, work));
   backups.start();
   analyzerApi.start();
   registerIpc();
