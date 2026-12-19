@@ -296,3 +296,23 @@
 .email-compose-modal .reason-field textarea{min-height:160px}
 .email-compose-modal .output-modal-body{display:grid;gap:12px}
 
+.report-datetime-panel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:4px 0 10px}
+.report-datetime-card{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid var(--border);border-radius:14px;background:color-mix(in srgb,var(--input) 88%,var(--accent) 4%);min-width:0}
+.report-datetime-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.report-datetime-head strong{font-size:13px;font-weight:950}
+.report-datetime-head span{font-size:11px;font-weight:800;color:var(--muted);text-align:right}
+.report-datetime-actions{display:flex;flex-wrap:wrap;gap:8px}
+.report-datetime-actions.hor-pills button{height:30px;padding:0 12px;border:1px solid var(--border);border-radius:999px;background:var(--input);color:var(--muted);font-size:11px;font-weight:900;cursor:pointer}
+.report-datetime-actions.hor-pills button.active{border-color:color-mix(in srgb,var(--accent) 45%,var(--border));background:color-mix(in srgb,var(--accent) 14%,var(--input));color:var(--accent)}
+.collection-datetime-label{display:flex;flex-direction:column;gap:6px;min-width:0}
+.collection-datetime-ampm{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;min-width:0;width:100%}
+.collection-datetime-ampm input[type="date"]{flex:1 1 auto;min-width:132px;height:36px;width:auto!important;max-width:168px;border:1px solid var(--border);border-radius:12px;background:var(--input);color:var(--text);padding:0 8px;font-weight:850;box-sizing:border-box}
+.collection-datetime-ampm .ampm-time{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;white-space:nowrap}
+.collection-datetime-ampm .ampm-time select{height:36px;width:auto!important;max-width:none!important;flex:0 0 auto;border:1px solid var(--border);border-radius:12px;background:var(--input);color:var(--text);padding:0 6px;font-weight:850;box-sizing:border-box}
+.collection-datetime-ampm .ampm-hour{width:56px!important}
+.collection-datetime-ampm .ampm-minute{width:56px!important}
+.collection-datetime-ampm .ampm-meridiem{width:62px!important}
+.collection-datetime-ampm .ampm-sep{flex:0 0 auto;font-weight:950;color:var(--muted);line-height:1}
+.datetime-ampm-preview{display:block;font-size:11px;font-weight:850;color:var(--accent)}
+@media(max-width:1150px){.report-datetime-panel{grid-template-columns:1fr}}
+

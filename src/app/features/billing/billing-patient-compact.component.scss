@@ -2342,3 +2342,10 @@ body:not(.dark-theme) .billing-stepper.pro-billing .dob-field mat-icon {
   padding: 0 8px !important;
   text-align: center !important;
 }
+
+/* Bill date & time, shown while editing a saved bill */
+.bill-date-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 10px}
+.bill-date-row .bill-date-label{font-size:12px;font-weight:850;color:var(--muted)}
+.bill-date-row input,.bill-date-row select{height:36px;width:auto!important;border:1px solid var(--border);border-radius:12px;background:var(--input);color:var(--text);padding:0 8px;font-weight:750}
+.bill-date-row input[type="date"]{min-width:150px}
+.bill-date-row small{font-size:11px;font-weight:850;color:var(--accent)}

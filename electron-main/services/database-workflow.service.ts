@@ -1074,12 +1074,76 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
     return items;
   }
 
+  protected attachQuickReportDateTimes(row: any) {
+    if (!row) return row;
+    const baseline = row.bill_date || row.created_at || this.nowIst();
+    const collectedOverride = String(row.collected_at_override || '').trim();
+    if (collectedOverride) {
+      row.collected_at = collectedOverride;
+      row.collected_at_overridden = 1;
+      row.collected_time_source = 'CURRENT';
+    } else {
+      row.collected_at = baseline;
+      row.collected_at_overridden = 0;
+      row.collected_time_source = 'COLLECTED';
+    }
+    row.collected_at_baseline = baseline;
+    const reportedOverride = String(row.reported_at_override || '').trim();
+    const reportedSourceRaw = String(row.reported_time_source || 'CREATED').toUpperCase();
+    if (reportedOverride) {
+      row.reported_at = reportedOverride;
+      row.reported_at_overridden = 1;
+      row.reported_time_source = 'CURRENT';
+    } else {
+      row.reported_at_overridden = 0;
+      row.reported_time_source = reportedSourceRaw === 'PRINTED' ? 'PRINTED' : 'CREATED';
+      row.reported_at = row.reported_time_source === 'PRINTED' ? null : (row.created_at || null);
+    }
+    return row;
+  }
+
+  protected persistQuickReportDateTimes(quickId: number, payload: any) {
+    if (!quickId || !payload) return;
+    this.ensureColumn('quick_reports', 'collected_at_override', 'TEXT');
+    this.ensureColumn('quick_reports', 'collected_time_source', "TEXT NOT NULL DEFAULT 'COLLECTED'");
+    this.ensureColumn('quick_reports', 'reported_at_override', 'TEXT');
+    this.ensureColumn('quick_reports', 'reported_time_source', "TEXT NOT NULL DEFAULT 'CREATED'");
+    const truthy = (value: any) => value === true || value === 1 || value === '1' || String(value).toLowerCase() === 'true';
+    const hasCollected = payload.collected_at_overridden !== undefined || payload.collectedAtOverridden !== undefined || payload.collected_time_source != null || payload.collectedTimeSource != null;
+    const hasReported = payload.reported_at_overridden !== undefined || payload.reportedAtOverridden !== undefined || payload.reported_time_source != null || payload.reportedTimeSource != null;
+    if (hasCollected) {
+      const sourceRaw = String(payload.collected_time_source || payload.collectedTimeSource || '').toUpperCase();
+      if (truthy(payload.collected_at_overridden ?? payload.collectedAtOverridden) || sourceRaw === 'CURRENT') {
+        this.db.prepare(`UPDATE quick_reports SET collected_at_override=?, collected_time_source='CURRENT' WHERE id=?`)
+          .run(this.normalizeQuickDateStamp(payload.collected_at ?? payload.collectedAt), quickId);
+      } else {
+        this.db.prepare(`UPDATE quick_reports SET collected_at_override=NULL, collected_time_source='COLLECTED' WHERE id=?`).run(quickId);
+      }
+    }
+    if (hasReported) {
+      const sourceRaw = String(payload.reported_time_source || payload.reportedTimeSource || '').toUpperCase();
+      const source = sourceRaw === 'PRINTED' ? 'PRINTED' : (sourceRaw === 'CURRENT' ? 'CURRENT' : 'CREATED');
+      if (truthy(payload.reported_at_overridden ?? payload.reportedAtOverridden) || source === 'CURRENT') {
+        this.db.prepare(`UPDATE quick_reports SET reported_at_override=?, reported_time_source='CURRENT' WHERE id=?`)
+          .run(this.normalizeQuickDateStamp(payload.reported_at ?? payload.reportedAt), quickId);
+      } else {
+        this.db.prepare(`UPDATE quick_reports SET reported_at_override=NULL, reported_time_source=? WHERE id=?`)
+          .run(source === 'PRINTED' ? 'PRINTED' : 'CREATED', quickId);
+      }
+    }
+  }
+
+  protected normalizeQuickDateStamp(value: any): string | null {
+    const match = String(value || '').trim().match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}):(\d{2})/);
+    return match ? `${match[1]} ${match[2]}:${match[3]}:00` : null;
+  }
+
   protected getQuickPendingReport(billId:number) {
     const base = this.quickBaseBillRow(billId);
     if (!base?.bill_id) return null;
     const items = this.quickBuildBillItems(billId, false, 0);
     this.applyMasterReportOrderToSinglesUnlessTypingOverride(items);
-    return { id: -billId, report_id: -billId, bill_id: billId, status: 'DRAFT', report_scope: 'QUICK', report_title: 'Quick Report Pending', history_pages_on_report: 1, history_chart_links_json: '[]', item_count: items.filter((x:any)=>x.test_id).length, pending_count: items.filter((x:any)=>x.test_id).length, approved_count: 0, entered_count: 0, ready_for_entry_count: items.filter((x:any)=>x.test_id).length, entry_locked: 0, ...base, items };
+    return this.attachQuickReportDateTimes({ id: -billId, report_id: -billId, bill_id: billId, status: 'DRAFT', report_scope: 'QUICK', report_title: 'Quick Report Pending', history_pages_on_report: 1, history_chart_links_json: '[]', item_count: items.filter((x:any)=>x.test_id).length, pending_count: items.filter((x:any)=>x.test_id).length, approved_count: 0, entered_count: 0, ready_for_entry_count: items.filter((x:any)=>x.test_id).length, entry_locked: 0, ...base, items });
   }
 
   protected getQuickFinishedReport(reportId:number) {
@@ -1125,7 +1189,7 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
     this.attachResultOptions(items);
     this.quickBarcodeSvc().decorateItems(items);
     this.attachSelectedReferenceMeta(items, base);
-    return this.attachProfileRemarks({ ...base, id: qr.id, report_id: qr.id, status: 'APPROVED', report_scope: 'QUICK', report_title: qr.report_no || 'Quick Report', item_count: items.filter((x:any)=>x.test_id).length, pending_count: 0, approved_count: items.filter((x:any)=>x.test_id).length, entered_count: 0, ready_for_entry_count: items.filter((x:any)=>x.test_id).length, entry_locked: 0, items });
+    return this.attachQuickReportDateTimes(this.attachProfileRemarks({ ...base, id: qr.id, report_id: qr.id, status: 'APPROVED', report_scope: 'QUICK', report_title: qr.report_no || 'Quick Report', item_count: items.filter((x:any)=>x.test_id).length, pending_count: 0, approved_count: items.filter((x:any)=>x.test_id).length, entered_count: 0, ready_for_entry_count: items.filter((x:any)=>x.test_id).length, entry_locked: 0, items }));
   }
 
 
@@ -1354,6 +1418,7 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
         now,
         quickId
       );
+      this.persistQuickReportDateTimes(quickId, payload);
       this.audit('quick_report.finished.update', `${quickId}:${selectedRows.length}:unchecked:${uncheckedIds.length}:returnPending:${returnUncheckedToPending ? 1 : 0}`);
       return quickId;
     });
@@ -1474,6 +1539,7 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
         this.db.prepare(`INSERT INTO quick_report_items(quick_report_id,bill_id,bill_item_id,item_key,test_id,test_name,department_name,side_header,result_value,unit,normal_range,method,priority,report_order_override,group_order_override,department_order_override,department_order_overridden,highlight_parameter,heading_kind,source_profile_id,source_profile_name,created_at)
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(quickId,billId,+h.bill_item_id,String(h.item_key),null,h.test_name,h.department_name||'',h.side_header||'','','','','',headingReportOrder,headingReportOrder,headingGroup,headingDeptOrder,headingDeptOrder!=null?1:0,0,h.heading_kind||'PROFILE',h.source_profile_id||null,h.source_profile_name||'',now);
       }
+      this.persistQuickReportDateTimes(quickId, payload);
       this.audit('quick_report.create', `${quickId}:${reportNo}:bill:${billId}`);
       return quickId;
     });
@@ -1608,7 +1674,9 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
       const blocked = selected.filter((i:any) => !allowedIds.has(+i.id));
       if (blocked.length) throw new Error('Result entry is allowed only after Collection. Please collect the sample first.');
       this.ensureColumn('report_items', 'history_on_report_json', "TEXT NOT NULL DEFAULT ''");
-      const upd=this.db.prepare(`UPDATE report_items SET result_value=?,outsource_result_value=?,internal_check_value=?,internal_check_remarks=?,internal_check_status=?,final_result_source=?,vendor_result_method=?,vendor_report_file=?,vendor_report_status=?,unit=?,normal_range=?,method=?,side_header=?,priority=?,report_order_override=?,group_order_override=?,flag_status=?,is_critical=?,critical_message=?,formula_status=?,result_status=?,recheck_mode=?,recheck_status=?,recheck_requested_at=?,recheck_remarks=?,history_on_report_json=? WHERE id=?`);
+      this.ensureColumn('report_items', 'flag_source', "TEXT NOT NULL DEFAULT 'AUTO'");
+      this.ensureColumn('report_items', 'flag_display', "TEXT NOT NULL DEFAULT 'ARROW'");
+      const upd=this.db.prepare(`UPDATE report_items SET result_value=?,outsource_result_value=?,internal_check_value=?,internal_check_remarks=?,internal_check_status=?,final_result_source=?,vendor_result_method=?,vendor_report_file=?,vendor_report_status=?,unit=?,normal_range=?,method=?,side_header=?,priority=?,report_order_override=?,group_order_override=?,flag_status=?,is_critical=?,critical_message=?,flag_source=?,flag_display=?,formula_status=?,result_status=?,recheck_mode=?,recheck_status=?,recheck_requested_at=?,recheck_remarks=?,history_on_report_json=? WHERE id=?`);
       for (const i of selected) {
         const recheckModeForLock = String(i.recheck_mode || 'NONE').toUpperCase();
         const recheckStatusForLock = String(i.recheck_status || '').toUpperCase();
@@ -1642,7 +1710,7 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
         const recheckStatus = recheckMode === 'NONE' ? 'NONE' : (payload.recheck_entry_mode && String(finalValue || '').trim() ? 'DONE' : (String(i.recheck_status || 'REQUESTED').toUpperCase()));
         const recheckAt = recheckMode === 'NONE' ? null : (i.recheck_requested_at || now);
         const historyJson = this.normalizeHistoryOnReportJson(i.history_on_report_json ?? i.historyOnReport);
-        upd.run(finalValue,i.outsource_result_value||'',i.internal_check_value||'',i.internal_check_remarks||'',internalStatus,source,i.vendor_result_method||'ENTER_VALUES',i.vendor_report_file||'',i.vendor_report_status || (String(i.vendor_report_file||'').trim() ? 'RECEIVED' : 'PENDING'),i.unit||'',i.normal_range||'',i.method||'',i.side_header||'',priority,orderOverride,groupOverride,flags.flag_status,flags.is_critical,flags.critical_message,formulaStatus,nextStatus,recheckMode,recheckStatus,recheckAt,i.recheck_remarks||'',historyJson,i.id);
+        upd.run(finalValue,i.outsource_result_value||'',i.internal_check_value||'',i.internal_check_remarks||'',internalStatus,source,i.vendor_result_method||'ENTER_VALUES',i.vendor_report_file||'',i.vendor_report_status || (String(i.vendor_report_file||'').trim() ? 'RECEIVED' : 'PENDING'),i.unit||'',i.normal_range||'',i.method||'',i.side_header||'',priority,orderOverride,groupOverride,flags.flag_status,flags.is_critical,flags.critical_message,flags.flag_source||'AUTO',flags.flag_display||'ARROW',formulaStatus,nextStatus,recheckMode,recheckStatus,recheckAt,i.recheck_remarks||'',historyJson,i.id);
       }
       const statusCounts = this.db.prepare(`SELECT
           SUM(CASE WHEN COALESCE(result_status,'PENDING')='PENDING' OR TRIM(COALESCE(result_value,''))='' THEN 1 ELSE 0 END) pending_count,

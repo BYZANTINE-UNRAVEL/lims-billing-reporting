@@ -90,7 +90,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
       consultant: this.safeText(r.consultant_name || r.ref_by || r.referred_by, '-'),
       specimenSummary,
       collectedOn: this.fmtPatientBlockDate(r.collected_at || r.collection_date || r.sample_collected_at || r.bill_date, 'collected'),
-      reportedOn: this.fmtPatientBlockDate(r.reported_at || r.approved_at || r.updated_at || new Date(), 'reported')
+      reportedOn: this.fmtPatientBlockDate(this.reportReportedStamp(r), 'reported')
     };
 
     const showSpecimen = this.reportBool('report.simple.specimenVisible', this.reportBool('report.simple.showSpecimenInTestName', true));
@@ -129,6 +129,38 @@ export class ReportDocumentService extends ReportContentService {  async createR
       cell,
       ...Array.from({ length: Math.max(0, tableColumns.length - 1) }, () => ({ text: '' }))
     ];
+    const pushHeading = (rawText: string, kind: 'department' | 'profile' | 'side') => {
+      const styleName = kind === 'department' ? 'categoryHeader' : kind === 'profile' ? 'profileHeader' : 'sectionHeader';
+      const styleKey = kind === 'department' ? 'groupHeaderStyle' : kind === 'profile' ? 'profileHeaderStyle' : 'sectionHeaderStyle';
+      const spanAll = this.reportHeaderSpan(`${kind}HeaderSpan`) === 'all';
+      const align = this.reportAlign(`report.simple.${kind}HeaderAlign`, 'left');
+      const color = this.reportColor(`report.simple.${styleKey}.color`, kind === 'department' ? '#0F3E82' : '#244C87');
+      const fontSize = this.reportNumber(`report.simple.${styleKey}.fontSize`, kind === 'department' ? 11 : 10, 4, 72);
+      const font = this.reportFont(this.reportSetting(`report.simple.${styleKey}.fontFamily`, 'Roboto'));
+      const bold = this.reportBool(`report.simple.${styleKey}.bold`, true);
+      const marked = this.reportHeaderMarkedText(this.safeText(rawText, ''), `${kind}HeaderMark`, align, color, fontSize, font, bold);
+      const pad = (side: 'Top' | 'Right' | 'Bottom' | 'Left') => this.reportHeaderPaddingMm(kind, side);
+      const cell: any = {
+        ...(typeof marked === 'string' ? { text: marked } : marked),
+        style: styleName,
+        alignment: align,
+        border: [true, true, true, true],
+        headerKind: kind,
+        margin: [
+          this.mmToPt(pad('Left') - this.reportTablePaddingMm('Left')),
+          0,
+          this.mmToPt(pad('Right') - this.reportTablePaddingMm('Right')),
+          0
+        ]
+      };
+      if (spanAll && tableColumns.length > 1) {
+        cell.colSpan = tableColumns.length;
+        tableBody.push(spanRow(cell));
+        return;
+      }
+      const filler = () => ({ text: '', border: [false, false, false, false] });
+      tableBody.push([cell, ...Array.from({ length: Math.max(0, tableColumns.length - 1) }, filler)]);
+    };
     const flagMode = this.reportFlagMode();
     const flagsEnabled = this.reportBool('report.simple.tableFlagsEnabled', true) && flagMode !== 'none' && flagMode !== 'range_only';
     const flagStylesEnabled = flagsEnabled && (flagMode === 'flag_abnormal' || flagMode === 'critical_flag_abnormal');
@@ -187,7 +219,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
         }
       }
       if (entry.seenTest && this.interpretationAllowed('profile') && Number(entry.enabled || 0) === 1 && this.hasPrintableHtml(entry.html)) {
-        tableBody.push(spanRow({ stack:this.buildInterpretationPdfNodes(entry.html, entry.label || 'Profile'), colSpan:tableColumns.length }));
+        tableBody.push(spanRow(this.buildInterpretationCell(entry.html, entry.label || 'Profile', tableColumns.length)));
       }
     };
     const flushAllProfileInterpretations = () => { while (activeProfileInterpretations.length) flushProfileInterpretation(); };
@@ -244,7 +276,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
           });
         }
 
-        const headingCell:any = { text:this.safeText(item.test_name, ''), style:isDepartment?'categoryHeader':'sectionHeader', colSpan:tableColumns.length }; tableBody.push(spanRow(headingCell));
+        pushHeading(item.test_name, isDepartment ? 'department' : isProfile ? 'profile' : 'side');
         hasAnyDepartment = true;
         if (isDepartment) {
           lastRenderedDepartmentId = currentDepartmentId;
@@ -261,7 +293,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
         }
       });
       if (!hasAnyDepartment && item.department_name) {
-        tableBody.push(spanRow({ text:String(item.department_name), style:'categoryHeader', colSpan:tableColumns.length }));
+        pushHeading(String(item.department_name), 'department');
         hasAnyDepartment = true;
       }
 
@@ -337,7 +369,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
       if (currentDepartmentId > 0) lastRenderedDepartmentId = currentDepartmentId;
       if (currentDepartmentName) lastRenderedDepartmentName = currentDepartmentName;
       if (this.interpretationAllowed('test') && Number(item.interpretation_enabled || 0) === 1 && this.hasPrintableHtml(item.interpretation_text)) {
-        tableBody.push(spanRow({ stack:this.buildInterpretationPdfNodes(item.interpretation_text, testNameText), colSpan:tableColumns.length }));
+        tableBody.push(spanRow(this.buildInterpretationCell(item.interpretation_text, testNameText, tableColumns.length)));
       }
       if (this.remarksAllowed() && this.hasPrintableHtml(item.recheck_remarks)) {
         tableBody.push(spanRow({ stack:this.buildRemarksPdfNodes(item.recheck_remarks), colSpan:tableColumns.length }));
@@ -412,20 +444,32 @@ export class ReportDocumentService extends ReportContentService {  async createR
     content.push(...this.buildReportLabSignatureBlock({ ...options, withBackground: withBackground === true }));
     content.push(...this.buildReportDisclaimerBlock('body'));
 
+    const coverImage = this.reportCoverImage(this.includeCoverPageOption(options));
+    if (coverImage) {
+      const page = this.reportPageSizePt();
+      content.unshift(
+        { image: coverImage, width: page.width, height: page.height, absolutePosition: { x: 0, y: 0 } },
+        { text: '', fontSize: 1, margin: [0, 0, 0, 0], pageBreak: 'after' }
+      );
+    }
 
     const doc:any = {
       pageSize: this.reportPageSize(),
       pageOrientation: String(this.reportSetting('report.simple.orientation', 'portrait')) === 'landscape' ? 'landscape' : 'portrait',
       pageMargins: this.reportPageMargins(),
-      background: isReportCancelled
-        ? (_currentPage:number, pageSize:any) => ({ text:'CANCELLED', color:'#ef4444', opacity:0.10, bold:true, fontSize:90, alignment:'center', absolutePosition:{ x:0, y:pageSize.height/2-70 } })
-        : this.reportBackground(withBackground),
+      background: (currentPage:number, pageSize:any) => {
+        if (coverImage && currentPage === 1) return undefined;
+        if (isReportCancelled) return { text:'CANCELLED', color:'#ef4444', opacity:0.10, bold:true, fontSize:90, alignment:'center', absolutePosition:{ x:0, y:pageSize.height/2-70 } };
+        const paint = this.reportBackground(withBackground);
+        return typeof paint === 'function' ? paint(currentPage, pageSize) : paint;
+      },
       defaultStyle:{ font: this.reportDefaultFont(), fontSize:this.reportNumber('report.simple.defaultFontSize', 10, 5, 32), color:this.reportColor('report.simple.defaultColor', '#0f172a') },
-      header:(currentPage:number, pageCount:number)=> options?.show_header === false ? {text:''} : ({ margin:[this.reportPageMargins()[0], this.mmToPt(this.reportNumber('report.simple.marginTopMm', 15, 0, 100) + this.reportNumber('report.simple.headerMarginTopMm', 0, 0, 60),43), this.reportPageMargins()[2], 0], stack:this.buildReportHeaderBlock(r, computed) }),
-      footer:this.buildReportFooterBlock(),
+      header:(currentPage:number, pageCount:number)=> (coverImage && currentPage === 1) || options?.show_header === false ? {text:''} : ({ margin:[this.reportPageMargins()[0], this.mmToPt(this.reportNumber('report.simple.marginTopMm', 15, 0, 100) + this.reportNumber('report.simple.headerMarginTopMm', 0, 0, 60),43), this.reportPageMargins()[2], 0], stack:this.buildReportHeaderBlock(r, computed) }),
+      footer:this.buildReportFooterBlock(!!coverImage, options),
       content,
       styles:{
         categoryHeader:{ ...this.reportStyle('groupHeaderStyle',{bold:true,fontSize:11,color:'#0F3E82'}), fillColor:this.reportColor('report.simple.groupHeaderBgColor','#E6EEF9') },
+        profileHeader:{ ...this.reportStyle('profileHeaderStyle', this.reportStyle('sectionHeaderStyle',{bold:true,fontSize:10,color:'#244C87'})), fillColor:this.reportColor('report.simple.profileHeaderBgColor', this.reportColor('report.simple.sectionHeaderBgColor','#F3F6FB')) },
         sectionHeader:{ ...this.reportStyle('sectionHeaderStyle',{bold:true,fontSize:10,color:'#244C87'}), fillColor:this.reportColor('report.simple.sectionHeaderBgColor','#F3F6FB') },
         columnHeader:{ ...this.reportStyle('tableHeaderStyle',{bold:true,fontSize:10,color:'#1756AD'}), fillColor:this.reportColor('report.simple.tableHeaderBgColor','#F7FAFF') },
         testName:this.reportStyle('testNameStyle',{bold:true,fontSize:11,color:'#111111'}),
@@ -495,6 +539,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
           offsetXPt: this.mmToPt(this.reportNumber('report.simple.backgroundImageOffsetXMm', 0, -100, 100)),
           offsetYPt: this.mmToPt(this.reportNumber('report.simple.backgroundImageOffsetYMm', 0, -100, 100)),
           dpi: 300,
+          coverPage: !!coverImage,
           onProgress: typeof options?.reportProgress === 'function' ? options.reportProgress : undefined
         });
         console.info('[report] Flattened Multiply background applied:', file);
@@ -1094,6 +1139,39 @@ export class ReportDocumentService extends ReportContentService {  async createR
       console.warn(`[ReportPDF] history chart/table count capped near ${maxTests} pages.`);
     }
     return pages;
+  }
+
+  private reportHeaderSpan(key: string): 'all' | 'first' {
+    const raw = String(this.reportSetting(`report.simple.${key}`, 'all')).trim().toLowerCase();
+    return raw === 'first' || raw === 'one' || raw === 'single' ? 'first' : 'all';
+  }
+
+  private reportHeaderMarkedText(value: string, markKey: string, align: 'left' | 'center' | 'right' = 'left', color = '#244C87', fontSize = 10, font = 'Roboto', bold = true): any {
+    const text = String(value || '').trim();
+    const mark = String(this.reportSetting(`report.simple.${markKey}`, 'none')).trim().toLowerCase().replace(/[\s_]+/g, '-');
+    if (!text || mark === 'none') return text;
+    if (mark === 'both-asterisk' || mark === 'asterisk') return `*  ${text}  *`;
+    if (mark === 'both-dash' || mark === 'dash-both') return `—  ${text}  —`;
+    const prefix = mark === 'prefix-star' || mark === 'star-prefix' || mark === 'both-star' || mark === 'star-both';
+    const suffix = mark === 'suffix-star' || mark === 'star-suffix' || mark === 'both-star' || mark === 'star-both';
+    if (!prefix && !suffix) return text;
+    const size = Math.max(5.5, Math.min(fontSize * 0.78, 12));
+    const safeColor = /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#244C87';
+    const star = {
+      width: size,
+      height: size,
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><polygon fill="${safeColor}" points="12,1.6 14.9,8.4 22.2,8.9 16.6,13.7 18.4,20.8 12,16.9 5.6,20.8 7.4,13.7 1.8,8.9 9.1,8.4"/></svg>`,
+      margin: [0, Math.max(0, fontSize * 0.16), 0, 0]
+    };
+    const label = { width: 'auto', text, font, fontSize, bold, color: safeColor, margin: [prefix ? 3 : 0, 0, suffix ? 3 : 0, 0] };
+    const parts: any[] = [];
+    if (prefix) parts.push({ ...star });
+    parts.push(label);
+    if (suffix) parts.push({ ...star });
+    const cluster = { width: 'auto', columns: parts, columnGap: 0 };
+    if (align === 'center') return { columns: [{ width: '*', text: '' }, cluster, { width: '*', text: '' }], columnGap: 0 };
+    if (align === 'right') return { columns: [{ width: '*', text: '' }, cluster], columnGap: 0 };
+    return { columns: parts, columnGap: 0 };
   }
 
 }

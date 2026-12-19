@@ -24,6 +24,67 @@ import { OverlayModule } from '@angular/cdk/overlay';
                   <label>Typed by<input [formControl]="page.fieldControl(report,'typed_by')" placeholder="Typed by"></label>
                   <label>Report remarks<input [formControl]="page.fieldControl(report,'remarks')" placeholder="Optional remarks"></label>
                 </div>
+                <div class="report-datetime-panel" *ngIf="page.quickReporting">
+                  <div class="report-datetime-card">
+                    <div class="report-datetime-head">
+                      <strong>Collected date/time</strong>
+                      <span>{{ page.reportCollectedSourceLabel(report) }}</span>
+                    </div>
+                    <label class="collection-datetime-label">
+                      <div class="collection-datetime-ampm" [formGroup]="page.collectionTimeForm(report)">
+                        <input type="date" formControlName="date" (click)="page.openDatePicker($event)">
+                        <div class="ampm-time">
+                          <select class="ampm-hour" formControlName="hour" aria-label="Hour">
+                            <option *ngFor="let h of page.collectionHourOptions" [ngValue]="h">{{ h }}</option>
+                          </select>
+                          <span class="ampm-sep">:</span>
+                          <select class="ampm-minute" formControlName="minute" aria-label="Minute">
+                            <option *ngFor="let m of page.collectionMinuteOptions" [ngValue]="m">{{ m }}</option>
+                          </select>
+                          <select class="ampm-meridiem" formControlName="meridiem" aria-label="AM or PM">
+                            <option value="AM">AM</option>
+                            <option value="PM">PM</option>
+                          </select>
+                        </div>
+                      </div>
+                      <small class="datetime-ampm-preview">{{ page.reportCollectionDateTimeLabel(report) }}</small>
+                    </label>
+                    <div class="report-datetime-actions hor-pills">
+                      <button type="button" [class.active]="page.isCollectedSource(report,'COLLECTED')" (click)="page.setReportCollectedSource(report,'COLLECTED')" title="Use billing collection time">Collected</button>
+                      <button type="button" [class.active]="page.isCollectedSource(report,'CURRENT')" (click)="page.setReportCollectedSource(report,'CURRENT')" title="Use the time from Settings now">Current</button>
+                    </div>
+                  </div>
+                  <div class="report-datetime-card">
+                    <div class="report-datetime-head">
+                      <strong>Reported date/time</strong>
+                      <span>{{ page.reportReportedSourceLabel(report) }}</span>
+                    </div>
+                    <label class="collection-datetime-label">
+                      <div class="collection-datetime-ampm" [formGroup]="page.reportedTimeForm(report)">
+                        <input type="date" formControlName="date" (click)="page.openDatePicker($event)">
+                        <div class="ampm-time">
+                          <select class="ampm-hour" formControlName="hour" aria-label="Hour">
+                            <option *ngFor="let h of page.collectionHourOptions" [ngValue]="h">{{ h }}</option>
+                          </select>
+                          <span class="ampm-sep">:</span>
+                          <select class="ampm-minute" formControlName="minute" aria-label="Minute">
+                            <option *ngFor="let m of page.collectionMinuteOptions" [ngValue]="m">{{ m }}</option>
+                          </select>
+                          <select class="ampm-meridiem" formControlName="meridiem" aria-label="AM or PM">
+                            <option value="AM">AM</option>
+                            <option value="PM">PM</option>
+                          </select>
+                        </div>
+                      </div>
+                      <small class="datetime-ampm-preview">{{ page.reportReportedDateTimeLabel(report) }}</small>
+                    </label>
+                    <div class="report-datetime-actions hor-pills">
+                      <button type="button" [class.active]="page.isReportedSource(report,'CREATED')" (click)="page.setReportReportedSource(report,'CREATED')" title="Use the time this report was saved">Reported</button>
+                      <button type="button" [class.active]="page.isReportedSource(report,'PRINTED')" (click)="page.setReportReportedSource(report,'PRINTED')" title="Use the time the PDF is printed">Printed</button>
+                      <button type="button" [class.active]="page.isReportedSource(report,'CURRENT')" (click)="page.setReportReportedSource(report,'CURRENT')" title="Lock to the time from Settings now">Current</button>
+                    </div>
+                  </div>
+                </div>
 
                 <ng-container *ngFor="let block of (page.quickReporting ? report.safeDepartmentBlocks : [{ key: '_all', name: '', order: 0, sections: report.safeSections }]); trackBy: page.trackDepartmentBlock">
                 <div class="department-block" [class.flat-block]="!page.quickReporting">
@@ -68,7 +129,7 @@ import { OverlayModule } from '@angular/cdk/overlay';
                         <button class="icon-mini calc left-calc" *ngIf="x.has_formula || x.formula_expression" type="button" title="Calculate result" (click)="page.calculateItem(report,x)" [disabled]="page.busy()">∑</button>
                       </span>
                       <div class="result-input-label rt-result-label"><span class="rt-label-text">{{page.resultLabel(x)}}</span>
-                        <small class="flag-auto-hint" *ngIf="page.quickReporting && page.flagAutoHint(x)">{{page.flagAutoHint(x)}}</small>
+                        <small class="flag-auto-hint" *ngIf="page.flagAutoHint(x)">{{page.flagAutoHint(x)}}</small>
                         <button type="button" class="prev-result-chip" *ngIf="page.previousResultFor(report,x) as prev" (click)="page.openCompare(report,x)" [disabled]="page.busy()" [title]="page.previousResultTooltip(prev)" aria-label="Compare with previous result">
                           <svg class="prev-info-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" report="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 10.5v5.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="7.4" report="1.15" fill="currentColor"/></svg>
                           <span class="prev-result-copy"><b>Prev {{prev.result_value}}</b><small>{{page.shortHistoryDate(prev.bill_date || prev.created_at)}}{{prev.bill_no ? ' · ' + prev.bill_no : ''}}</small></span>
@@ -157,21 +218,16 @@ import { OverlayModule } from '@angular/cdk/overlay';
                           <button class="rt-history-btn" type="button" title="View result history" (click)="$event.stopPropagation(); page.openHistory(report,x)" [disabled]="page.busy()">↺</button>
                         </div>
                       </div>
-                      <ng-container *ngIf="page.quickReporting; else normalFlagPill">
-                        <select class="flag-select" [ngModel]="page.flagChoiceKey(x)" (ngModelChange)="page.setFlagChoice(report,x,$event)" [disabled]="page.busy() || page.isResultLocked(x)" title="Result flag">
-                          <option value="AUTO">Auto</option>
-                          <option value="NONE">None</option>
-                          <option value="LOW_ARROW">Low ↓</option>
-                          <option value="HIGH_ARROW">High ↑</option>
-                          <option value="LOW_CRIT">Crit ↓↓</option>
-                          <option value="HIGH_CRIT">Crit ↑↑</option>
-                          <option value="LOW_COLOR">Low color</option>
-                          <option value="HIGH_COLOR">High color</option>
-                        </select>
-                      </ng-container>
-                      <ng-template #normalFlagPill>
-                        <span class="flag-pill flag-arrow" [class.low]="page.flagText(x)==='LOW'" [class.high]="page.flagText(x)==='HIGH'" [class.critical]="page.truthy(x.is_critical)" [title]="page.flagTitle(x)">{{page.flagIcon(x)}}</span>
-                      </ng-template>
+                      <select class="flag-select" [ngModel]="page.flagChoiceKey(x)" (ngModelChange)="page.setFlagChoice(report,x,$event)" [disabled]="page.busy() || page.isResultLocked(x)" title="Result flag">
+                        <option value="AUTO">Auto</option>
+                        <option value="NONE">None</option>
+                        <option value="LOW_ARROW">Low ↓</option>
+                        <option value="HIGH_ARROW">High ↑</option>
+                        <option value="LOW_CRIT">Crit ↓↓</option>
+                        <option value="HIGH_CRIT">Crit ↑↑</option>
+                        <option value="LOW_COLOR">Low color</option>
+                        <option value="HIGH_COLOR">High color</option>
+                      </select>
                     </div>
                     <label class="small-field">Unit<input [formControl]="page.itemFieldControl(report,x,'unit')" placeholder="Unit"></label>
                     <label class="small-field">Range<input [formControl]="page.itemFieldControl(report,x,'normal_range')" placeholder="Reference"></label>

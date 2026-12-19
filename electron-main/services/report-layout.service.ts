@@ -280,6 +280,13 @@ export abstract class ReportLayoutService extends ReportCoreService {
     return this.joinUniqueSpecimens(values);
   }
 
+  protected reportReportedStamp(report: any): any {
+    const source = String(report?.reported_time_source || '').toUpperCase();
+    const overridden = report?.reported_at_overridden === 1 || report?.reported_at_overridden === true || report?.reported_at_overridden === '1';
+    if (source === 'PRINTED' && !overridden) return new Date();
+    return report?.reported_at || report?.approved_at || report?.updated_at || new Date();
+  }
+
   protected fmtPatientBlockDate(value: any, kind: 'billed'|'collected'|'reported'): string {
     if (!value) return '-';
     const showTime = kind === 'billed'
@@ -641,33 +648,31 @@ export abstract class ReportLayoutService extends ReportCoreService {
     return '';
   }
 
-  protected buildDynamicSignatureBlock(rawSign: any, slotAlignment: ReportAlignment, rowImageZonePt = 0): any {
+  protected buildDynamicSignatureBlock(rawSign: any, slotAlignment: ReportAlignment, _rowImageZonePt = 0): any {
     const blockAlignment = this.safeAlign(rawSign?.blockAlignment || rawSign?.blockAlign || slotAlignment, slotAlignment);
     const textAlignment = this.safeAlign(rawSign?.textAlignment || rawSign?.textAlign || 'center', 'center');
     const imageAlignment = this.safeAlign(rawSign?.imageAlignment || rawSign?.imageAlign || textAlignment, textAlignment);
     const stack: any[] = [];
     const imagePath = this.resolveSignatureStampImage(rawSign);
     const imageTextGapPt = this.mmToPt(this.reportNumber('report.simple.signatureImageTextGapMm', 1, 0, 40));
-    const manualZone = this.reportNumber('report.simple.signatureImageZoneHeightMm', 0, 0, 100) > 0;
     if (imagePath) {
       const imageWidthPt = this.mmToPt(this.safeNumber(rawSign?.imageWidthMm, 28, 1, 180));
       const imageHeightPt = this.mmToPt(this.safeNumber(rawSign?.imageHeightMm, 12, 1, 120));
       const xOffsetPt = this.mmToPt(this.safeNumber(rawSign?.imageLeftOffsetMm ?? rawSign?.imageOffsetXMm, 0, -200, 200) - this.safeNumber(rawSign?.imageRightOffsetMm, 0, -200, 200));
       const yOffsetPt = this.mmToPt(this.safeNumber(rawSign?.imageTopOffsetMm ?? rawSign?.imageOffsetYMm, 0, -200, 200));
       const bottomOffsetPt = this.mmToPt(this.safeNumber(rawSign?.imageBottomOffsetMm, 0, -200, 200));
+      // Detach the stamp from the flow. A fitted image is shorter than its box,
+      // so in-flow margins were pulling that signature's wording up. The lines
+      // stay on the block margin; the stamp may overlap content above.
+      const overlayGapPt = imageTextGapPt + bottomOffsetPt;
       stack.push({
         image: imagePath,
         fit: [imageWidthPt, imageHeightPt],
-        width: imageWidthPt,
-        height: imageHeightPt,
         alignment: imageAlignment,
-        margin: [xOffsetPt, yOffsetPt, -xOffsetPt, Math.max(0, bottomOffsetPt) + imageTextGapPt]
-      });
-    } else if (manualZone && rowImageZonePt > 0) {
-      stack.push({
-        table: { widths: ['*'], heights: [rowImageZonePt], body: [[{ text: '' }]] },
-        layout: 'noBorders',
-        margin: [0, 0, 0, imageTextGapPt]
+        relativePosition: {
+          x: xOffsetPt,
+          y: yOffsetPt - imageHeightPt - overlayGapPt
+        }
       });
     }
     const rawLines = Array.isArray(rawSign?.lines) ? rawSign.lines : [
@@ -710,7 +715,36 @@ export abstract class ReportLayoutService extends ReportCoreService {
     };
   }
 
-  protected buildAdvancedSignatureBlocks(options:any = {}): any[] {
+  protected isFixedSignature(sign: any): boolean {
+    return String(sign?.placement || '').toLowerCase() === 'fixed';
+  }
+
+  protected hasFixedSignature(): boolean {
+    try {
+      const parsed = JSON.parse(this.reportSetting('report.simple.signatureRowsJson', '[]'));
+      const signs = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.signatures) ? parsed.signatures : [];
+      return signs.some((sign: any) => sign && sign.enabled !== false && this.isFixedSignature(sign));
+    } catch { return false; }
+  }
+
+  /** Sign images fixed at one spot of every page (mm from the page's top-left corner). Image only: the letterhead has the wording. */
+  protected buildFixedSignatureImages(options:any = {}): any[] {
+    return this.selectedAdvancedSignatures(options).filter((sign: any) => this.isFixedSignature(sign)).map((sign: any) => {
+      const image = sign.imageEnabled === false ? '' : this.safeImagePath(String(sign?.imagePath || '').trim());
+      if (!image) return null;
+      return {
+        image,
+        fit: [this.mmToPt(this.safeNumber(sign.imageWidthMm, 28, 1, 180)), this.mmToPt(this.safeNumber(sign.imageHeightMm, 12, 1, 120))],
+        absolutePosition: {
+          x: this.mmToPt(this.safeNumber(sign.pageXMm, 168.5, 0, 420)),
+          y: this.mmToPt(this.safeNumber(sign.pageYMm, 254.6, 0, 420))
+        }
+      };
+    }).filter(Boolean);
+  }
+
+  /** Enabled signatures chosen for this print, with their image/wording choice applied. */
+  protected selectedAdvancedSignatures(options:any = {}): any[] {
     if (options?.show_signatures === false) return [];
     if (!this.reportBool('report.simple.signatureAdvancedEnabled', false)) return [];
     let signs: any[] = [];
@@ -744,6 +778,11 @@ export abstract class ReportLayoutService extends ReportCoreService {
           textEnabled: mode === 'IMAGE_ONLY' ? false : (entry.s.textEnabled !== false)
         };
       });
+    return signs;
+  }
+
+  protected buildAdvancedSignatureBlocks(options:any = {}): any[] {
+    const signs = this.selectedAdvancedSignatures(options).filter((sign: any) => !this.isFixedSignature(sign));
     if (!signs.length) return [];
     const groups = new Map<number, any[]>();
     signs.forEach((sign: any, index: number) => {
@@ -797,20 +836,21 @@ export abstract class ReportLayoutService extends ReportCoreService {
     const signImage = this.reportBool(key('ImageEnabled'), imageEnabledDefault) ? this.safeImagePath(signPathRaw) : '';
     const signStack: any[] = [];
     const textStyle = { ...signStyle, alignment };
-    if (signImage) signStack.push({
-      image: signImage,
-      fit: [
-        this.mmToPt(this.reportNumber(key('ImageWidthMm'), 28, 5, 120), 99),
-        this.mmToPt(this.reportNumber(key('ImageHeightMm'), 12, 5, 80), 34)
-      ],
-      alignment,
-      margin: [
-        this.mmToPt(this.reportNumber(key('ImageOffsetXMm'), 0, -100, 100)),
-        this.mmToPt(this.reportNumber(key('ImageOffsetYMm'), -4, -100, 100)),
-        0,
-        2
-      ]
-    });
+    if (signImage) {
+      const imageWidthPt = this.mmToPt(this.reportNumber(key('ImageWidthMm'), 28, 5, 120), 99);
+      const imageHeightPt = this.mmToPt(this.reportNumber(key('ImageHeightMm'), 12, 5, 80), 34);
+      const xOffsetPt = this.mmToPt(this.reportNumber(key('ImageOffsetXMm'), 0, -100, 100));
+      const yOffsetPt = this.mmToPt(this.reportNumber(key('ImageOffsetYMm'), -4, -100, 100));
+      signStack.push({
+        image: signImage,
+        fit: [imageWidthPt, imageHeightPt],
+        alignment,
+        relativePosition: {
+          x: xOffsetPt,
+          y: yOffsetPt - imageHeightPt - 2
+        }
+      });
+    }
     if (signLabel.trim()) signStack.push({ text: signLabel, ...textStyle });
     if (signText.trim()) signStack.push({ text: signText, ...textStyle, bold: false, margin: [0, 1, 0, 0] });
     if (!signStack.length) return [];
@@ -837,6 +877,8 @@ export abstract class ReportLayoutService extends ReportCoreService {
     if (advancedOn) {
       const advanced = this.buildAdvancedSignatureBlocks(options);
       if (advanced.length) return advanced;
+      // A signature fixed on the page replaces the legacy block after the results.
+      if (this.hasFixedSignature()) return [];
     }
 
     return [
@@ -874,9 +916,16 @@ export abstract class ReportLayoutService extends ReportCoreService {
     return [{ columns: [block, { width: '*', text: '' }] }];
   }
 
-  protected buildReportFooterBlock() {
+  protected buildReportFooterBlock(coverPage = false, options: any = {}) {
+    const fixedSignatures = this.buildFixedSignatureImages(options);
     const showPage = this.reportBool('report.simple.pageNumbersEnabled', true);
-    return (currentPage: number, pageCount: number) => {
+    const bottomMarginPt = Number(this.reportPageMargins()[3]) || 0;
+    return (currentPage: number, pageCount: number, pageSize?: any) => {
+      if (coverPage && currentPage === 1) return { text: '' };
+      // pdfmake measures "absolute" positions inside a footer from the footer's top, not the page's.
+      const footerTop = (Number(pageSize?.height) || this.reportPageSizePt().height) - bottomMarginPt;
+      const shownPage = coverPage ? currentPage - 1 : currentPage;
+      const shownCount = coverPage ? Math.max(1, pageCount - 1) : pageCount;
       const stack: any[] = [];
       const footerHrWidthPt = this.reportPageContentWidthPt();
       stack.push(...this.reportHrBlocks('before-footer', footerHrWidthPt));
@@ -908,10 +957,10 @@ export abstract class ReportLayoutService extends ReportCoreService {
       if (disclaimerText) rowColumns.push({ width: discWidthPt, text: disclaimerText, ...disclaimerStyle, alignment: this.reportAlign('report.simple.disclaimerAlignment', disclaimerStyle.alignment || 'center'), lineHeight: this.reportNumber('report.simple.disclaimerLineHeight', 1.05, 0.8, 2.5), characterSpacing: this.reportNumber('report.simple.disclaimerCharacterSpacing', 0, -20, 20) });
       else rowColumns.push({ width: discWidthPt, text: '' });
       rowColumns.push({ width: gapPt, text: '' });
-      if (showPage) rowColumns.push({ width: pageWidthPt, text: `Page ${currentPage} of ${pageCount}`, ...footerStyle, alignment: this.reportAlign('report.simple.footerPageNumberAlignment', 'right'), noWrap: true });
+      if (showPage) rowColumns.push({ width: pageWidthPt, text: `Page ${shownPage} of ${shownCount}`, ...footerStyle, alignment: this.reportAlign('report.simple.footerPageNumberAlignment', 'right'), noWrap: true });
       if (disclaimerText || showPage) stack.push({ columns: rowColumns, margin: [footerTextOffsetXPt, footerTextTopPt + footerTextOffsetYPt, -footerTextOffsetXPt, footerTextBottomPt] });
       stack.push(...this.reportHrBlocks('after-footer', footerHrWidthPt));
-      return { margin: [footerLeftPt, footerTopPt, footerRightPt, footerBottomPt], stack };
+      return { margin: [footerLeftPt, footerTopPt, footerRightPt, footerBottomPt], stack: [...stack, ...fixedSignatures.map((image: any) => ({ ...image, absolutePosition: { x: image.absolutePosition.x, y: image.absolutePosition.y - footerTop } }))] };
     };
   }
 
@@ -926,17 +975,37 @@ export abstract class ReportLayoutService extends ReportCoreService {
     const inner = this.reportBool('report.simple.tableInnerBorder', true);
     const innerH = this.reportBool('report.simple.tableInnerHBorder', inner);
     const innerV = this.reportBool('report.simple.tableInnerVBorder', inner);
-    const legacyPtToMm = (key: string, fallbackPt: number) => this.reportNumber(key, fallbackPt, 0, 40) / 2.8346456693;
     return {
-      paddingLeft: () => this.mmToPt(this.reportNumber('report.simple.tablePaddingLeftMm', legacyPtToMm('report.simple.tablePaddingLeft', 6), 0, 20)),
-      paddingRight: () => this.mmToPt(this.reportNumber('report.simple.tablePaddingRightMm', legacyPtToMm('report.simple.tablePaddingRight', 6), 0, 20)),
-      paddingTop: () => this.mmToPt(this.reportNumber('report.simple.tablePaddingTopMm', legacyPtToMm('report.simple.tablePaddingTop', 4), 0, 20)),
-      paddingBottom: () => this.mmToPt(this.reportNumber('report.simple.tablePaddingBottomMm', legacyPtToMm('report.simple.tablePaddingBottom', 4), 0, 20)),
+      paddingLeft: () => this.mmToPt(this.reportTablePaddingMm('Left')),
+      paddingRight: () => this.mmToPt(this.reportTablePaddingMm('Right')),
+      paddingTop: (rowIndex: number, node: any) => this.mmToPt(this.reportRowPaddingMm(node, rowIndex, 'Top')),
+      paddingBottom: (rowIndex: number, node: any) => this.mmToPt(this.reportRowPaddingMm(node, rowIndex, 'Bottom')),
       hLineWidth: (i:number, node:any) => ((outside && ((i === 0 && topBorder) || (i === node.table.body.length && bottomBorder))) || (innerH && i > 0 && i < node.table.body.length)) ? line : 0,
       vLineWidth: (i:number, node:any) => ((outside && ((i === 0 && leftBorder) || (i === node.table.widths.length && rightBorder))) || (innerV && i > 0 && i < node.table.widths.length)) ? line : 0,
       hLineColor: () => color,
       vLineColor: () => color
     };
+  }
+
+  protected reportTablePaddingMm(side: 'Top' | 'Right' | 'Bottom' | 'Left'): number {
+    const legacyPt = side === 'Top' || side === 'Bottom' ? 4 : 6;
+    const legacyMm = this.reportNumber(`report.simple.tablePadding${side}`, legacyPt, 0, 40) / 2.8346456693;
+    return this.reportNumber(`report.simple.tablePadding${side}Mm`, legacyMm, 0, 20);
+  }
+
+  protected override interpretationWidthPt(): number {
+    const padding = this.mmToPt(this.reportTablePaddingMm('Left')) + this.mmToPt(this.reportTablePaddingMm('Right'));
+    return Math.max(80, this.reportAvailableWidthPt() - padding - 2);
+  }
+
+  protected reportHeaderPaddingMm(kind: string, side: 'Top' | 'Right' | 'Bottom' | 'Left'): number {
+    return this.reportNumber(`report.simple.${kind}HeaderPadding${side}Mm`, this.reportTablePaddingMm(side), 0, 20);
+  }
+
+  private reportRowPaddingMm(node: any, rowIndex: number, side: 'Top' | 'Bottom'): number {
+    const kind = String(node?.table?.body?.[rowIndex]?.[0]?.headerKind || '');
+    if (kind === 'department' || kind === 'profile' || kind === 'side') return this.reportHeaderPaddingMm(kind, side);
+    return this.reportTablePaddingMm(side);
   }
 
 

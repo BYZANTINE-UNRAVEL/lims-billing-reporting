@@ -6,8 +6,9 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
       const patientId = this.savePatient(payload.patient);
       const billNo = this.nextConfiguredNo('invoice', 'bills', 'bill_no');
       const data = this.prepareBillPayload({ ...payload, paid: 0, cash_received: 0 });
+      const chosenDate = this.editedBillDate(payload.bill_date, {});
       const billId = Number(this.db.prepare('INSERT INTO bills(bill_no,patient_id,consultant_id,bill_date,subtotal,discount,discount_type,discount_value,total,paid,due,payment_mode,round_mode,round_off,cash_received,cash_return,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(billNo, patientId, payload.consultant_id || null, this.nowIst(), data.subtotal, data.finalDiscount, data.discountType, data.discountValue, data.total, 0, data.total, data.paymentMode, data.roundMode, data.roundOff, 0, 0, data.notes).lastInsertRowid);
+        .run(billNo, patientId, payload.consultant_id || null, chosenDate || this.nowIst(), data.subtotal, data.finalDiscount, data.discountType, data.discountValue, data.total, 0, data.total, data.paymentMode, data.roundMode, data.roundOff, 0, 0, data.notes).lastInsertRowid);
       this.replaceBillItems(billId, data.preparedItems);
       const patientRow = this.db.prepare('SELECT * FROM patients WHERE id=?').get(+patientId) as any;
       this.setBillPatientSnapshot(billId, this.buildPatientSnapshot(payload.patient || patientRow));
@@ -18,16 +19,33 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
         this.markBillReportQuickPending(billId);
       }
       this.audit('bill.create', billNo);
+      if (chosenDate) this.audit('bill.date', `${billNo}: entered as ${chosenDate}`);
       return billId;
     });
     return this.getBill(tx());
+  }
+
+  /** The edited bill date/time as "YYYY-MM-DD HH:mm:ss" (IST), or '' when it was not changed. */
+  protected editedBillDate(value: any, existing: any): string {
+    const raw = String(value ?? '').trim();
+    if (!raw) return '';
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/);
+    const check = m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])) : null;
+    if (!m || !check || +m[1] < 2000 || check.toISOString().slice(0, 16) !== `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}`) {
+      throw new Error('Bill date/time is not valid.');
+    }
+    const minute = `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}`;
+    if (minute === String(existing.bill_date || '').replace('T', ' ').slice(0, 16)) return '';
+    if (String(existing.status || '').toUpperCase() === 'CANCELLED') throw new Error('The date of a cancelled bill cannot be changed.');
+    if (minute > this.nowIst().slice(0, 16)) throw new Error('Bill date/time cannot be in the future.');
+    return `${minute}:${m[6] || '00'}`;
   }
 
   updateBill(payload: any) {
     this.ensureBillingSchema();
     const billId = Number(payload.id || 0);
     if (!billId) throw new Error('Bill id is required for update.');
-    const existing = this.db.prepare('SELECT bill_no,consultant_id,patient_id,notes,payment_mode FROM bills WHERE id=?').get(billId) as any;
+    const existing = this.db.prepare('SELECT bill_no,bill_date,status,consultant_id,patient_id,notes,payment_mode FROM bills WHERE id=?').get(billId) as any;
     if (!existing) throw new Error('Bill not found.');
     const data = this.prepareBillPayload({ ...payload, paid: 0, cash_received: 0 });
     const itemsChanging = this.billItemsChanged(billId, data.preparedItems);
@@ -39,11 +57,16 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
       nextDiscountType: data.discountType,
       nextDiscountValue: data.discountValue,
     });
+    const newBillDate = this.editedBillDate(payload.bill_date, existing);
     const tx = this.db.transaction(() => {
       const patientId = this.savePatient(payload.patient);
       this.replaceBillItems(billId, data.preparedItems);
       this.db.prepare('UPDATE bills SET patient_id=?,consultant_id=?,subtotal=?,discount=?,discount_type=?,discount_value=?,total=?,payment_mode=?,round_mode=?,round_off=?,cash_received=?,cash_return=?,notes=? WHERE id=?')
         .run(patientId, payload.consultant_id || null, data.subtotal, data.finalDiscount, data.discountType, data.discountValue, data.total, payload.payment_mode || 'Cash', data.roundMode, data.roundOff, 0, 0, data.notes, billId);
+      if (newBillDate) {
+        this.db.prepare('UPDATE bills SET bill_date=? WHERE id=?').run(newBillDate, billId);
+        this.audit('bill.date', `${existing.bill_no}: ${existing.bill_date || '-'} -> ${newBillDate}`);
+      }
       this.recalculateBillPayment(billId);
       const patientRow = this.db.prepare('SELECT * FROM patients WHERE id=?').get(+patientId) as any;
       this.setBillPatientSnapshot(billId, this.buildPatientSnapshot(payload.patient || patientRow));
@@ -415,36 +438,80 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
 
 
   protected patientAgeInYears(age: any, ageUnit: any) {
+    const days = this.ageValueInDays(age, ageUnit);
+    return days === null ? null : days / 365.25;
+  }
+
+  protected ageValueInDays(age: any, ageUnit: any) {
     const n = Number(age);
     if (!Number.isFinite(n)) return null;
     const unit = String(ageUnit || 'YEARS').toUpperCase();
-    if (unit.startsWith('DAY')) return n / 365.25;
-    if (unit.startsWith('MONTH')) return n / 12;
-    return n;
+    if (unit.startsWith('DAY')) return n;
+    if (unit.startsWith('WEEK')) return n * 7;
+    if (unit.startsWith('MONTH')) return n * 30.4375;
+    return n * 365.25;
+  }
+
+  protected patientAgeInDays(patient: any) {
+    const rawAge = patient?.age_value ?? patient?.ageValue ?? patient?.age;
+    const rawUnit = patient?.age_unit ?? patient?.ageUnit ?? 'YEARS';
+    // Prefer numeric age_value; fall back to leading number from free-text age.
+    if (rawAge !== null && rawAge !== undefined && rawAge !== '' && Number.isFinite(Number(rawAge))) {
+      return this.ageValueInDays(rawAge, rawUnit);
+    }
+    const match = String(rawAge || '').trim().match(/^(\d+(?:\.\d+)?)/);
+    if (!match) return null;
+    return this.ageValueInDays(match[1], rawUnit);
   }
 
   protected normalizeReferenceGender(value: any) {
     const compact = String(value || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
-    if (!compact) return 'ALL';
+    if (!compact || compact === 'ALL' || compact === 'ANY' || compact === 'GENERAL') return 'ALL';
+    if (compact === 'OTHER' || compact === 'OTHERS' || compact === 'UNKNOWN' || compact === 'TRANS' || compact === 'NB' || compact === 'NONBINARY') return 'OTHER';
     if (compact === 'F' || compact.startsWith('FEMALE') || compact === 'MS' || compact === 'MRS' || compact === 'MISS' || compact.includes('WOMAN') || compact.includes('GIRL')) return 'FEMALE';
     if (compact === 'M' || compact.startsWith('MALE') || compact === 'MR' || compact === 'MASTER' || compact.includes('MAN') || compact.includes('BOY')) return 'MALE';
     if (compact.includes('FEMALE')) return 'FEMALE';
     if (compact.includes('MALE')) return 'MALE';
-    return 'ALL';
+    return 'OTHER';
+  }
+
+  protected referenceRuleMatchesAge(rule: any, patientAgeDays: number | null) {
+    const hasMin = !(rule?.age_min === null || rule?.age_min === undefined || rule?.age_min === '');
+    const hasMax = !(rule?.age_max === null || rule?.age_max === undefined || rule?.age_max === '');
+    if (!hasMin && !hasMax) return { matches: true, specificity: 0 };
+    if (patientAgeDays === null) return { matches: false, specificity: 0 };
+    const minDays = hasMin ? this.ageValueInDays(rule.age_min, rule.age_unit || 'YEARS') : null;
+    const maxDays = hasMax ? this.ageValueInDays(rule.age_max, rule.age_unit || 'YEARS') : null;
+    if (minDays !== null && patientAgeDays < minDays) return { matches: false, specificity: 0 };
+    if (maxDays !== null && patientAgeDays > maxDays) return { matches: false, specificity: 0 };
+    return { matches: true, specificity: 2 + (hasMin ? 1 : 0) + (hasMax ? 1 : 0) };
   }
 
   protected pickReferenceRange(testId: number, patient: any) {
     const ranges = this.db.prepare('SELECT * FROM test_reference_ranges WHERE test_id=? AND is_active=1 ORDER BY display_order,id').all(testId) as any[];
     if (!ranges.length) return null;
-    const gender = this.normalizeReferenceGender(patient?.gender);
-    // Reporting intentionally ignores age-based reference rows for now.
-    // Selection is gender first, then ALL fallback.
-    const candidates = [
-      ranges.find(r => this.normalizeReferenceGender(r.gender || 'ALL') === gender),
-      ranges.find(r => this.normalizeReferenceGender(r.gender || 'ALL') === 'ALL'),
-      ranges[0]
-    ].filter(Boolean);
-    return candidates[0] || null;
+    const patientGender = this.normalizeReferenceGender(patient?.gender);
+    const patientAgeDays = this.patientAgeInDays(patient);
+    const scored = ranges.map((r: any) => {
+      const ruleGender = this.normalizeReferenceGender(r.gender || 'ALL');
+      const age = this.referenceRuleMatchesAge(r, patientAgeDays);
+      if (!age.matches) return null;
+      let genderScore = 0;
+      if (ruleGender === patientGender) genderScore = 3;
+      else if (ruleGender === 'ALL') genderScore = 1;
+      else if (ruleGender === 'OTHER' && patientGender === 'OTHER') genderScore = 3;
+      else return null;
+      return { rule: r, score: (age.specificity * 10) + genderScore };
+    }).filter(Boolean) as Array<{ rule: any; score: number }>;
+    if (!scored.length) {
+      // Fallback: gender then ALL, ignoring age (legacy rows / missing patient age).
+      return ranges.find((r: any) => this.normalizeReferenceGender(r.gender || 'ALL') === patientGender)
+        || ranges.find((r: any) => this.normalizeReferenceGender(r.gender || 'ALL') === 'ALL')
+        || ranges[0]
+        || null;
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored[0].rule;
   }
 
   protected globalReportFlagsEnabled() {

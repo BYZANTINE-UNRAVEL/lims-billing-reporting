@@ -1,0 +1,87 @@
+// Relative URLs so the fonts also load in the packaged app, which opens index.html from disk.
+@mixin report-font($family, $file, $weight: 400, $style: normal) {
+  @font-face {
+    font-family: $family;
+    src: url('../electron-main/assets/fonts/#{$file}') format('truetype');
+    font-weight: $weight;
+    font-style: $style;
+    font-display: swap;
+  }
+}
+
+@include report-font('Roboto', 'Roboto-Regular.ttf');
+@include report-font('Roboto', 'Roboto-Bold.ttf', 700);
+@include report-font('Roboto', 'Roboto-Italic.ttf', 400, italic);
+@include report-font('Roboto', 'Roboto-BoldItalic.ttf', 700, italic);
+
+@include report-font('Inter', 'Inter-Regular.ttf');
+@include report-font('Inter', 'Inter-Bold.ttf', 700);
+@include report-font('Inter', 'Inter-Italic.ttf', 400, italic);
+@include report-font('Inter', 'Inter-BoldItalic.ttf', 700, italic);
+
+@include report-font('Lato', 'Lato-Regular.ttf');
+@include report-font('Lato', 'Lato-Bold.ttf', 700);
+@include report-font('Lato', 'Lato-Italic.ttf', 400, italic);
+@include report-font('Lato', 'Lato-BoldItalic.ttf', 700, italic);
+
+@include report-font('NotoSans', 'NotoSans-Regular.ttf');
+@include report-font('NotoSans', 'NotoSans-Bold.ttf', 700);
+@include report-font('NotoSans', 'NotoSans-Italic.ttf', 400, italic);
+@include report-font('NotoSans', 'NotoSans-BoldItalic.ttf', 700, italic);
+
+@include report-font('NotoSerif', 'NotoSerif-Regular.ttf');
+@include report-font('NotoSerif', 'NotoSerif-Bold.ttf', 700);
+@include report-font('NotoSerif', 'NotoSerif-Italic.ttf', 400, italic);
+@include report-font('NotoSerif', 'NotoSerif-BoldItalic.ttf', 700, italic);
+
+@include report-font('Poppins', 'Poppins-Regular.ttf');
+@include report-font('Poppins', 'Poppins-Bold.ttf', 700);
+@include report-font('Poppins', 'Poppins-Italic.ttf', 400, italic);
+@include report-font('Poppins', 'Poppins-BoldItalic.ttf', 700, italic);
+
+@include report-font('Montserrat', 'Montserrat-Regular.ttf');
+@include report-font('Montserrat', 'Montserrat-Bold.ttf', 700);
+@include report-font('Montserrat', 'Montserrat-Italic.ttf', 400, italic);
+@include report-font('Montserrat', 'Montserrat-BoldItalic.ttf', 700, italic);
+
+@include report-font('OpenSans', 'OpenSans-Regular.ttf');
+@include report-font('OpenSans', 'OpenSans-Bold.ttf', 700);
+@include report-font('OpenSans', 'OpenSans-Italic.ttf', 400, italic);
+@include report-font('OpenSans', 'OpenSans-BoldItalic.ttf', 700, italic);
+
+@include report-font('NunitoSans', 'NunitoSans-Regular.ttf');
+@include report-font('NunitoSans', 'NunitoSans-Bold.ttf', 700);
+@include report-font('NunitoSans', 'NunitoSans-Italic.ttf', 400, italic);
+@include report-font('NunitoSans', 'NunitoSans-BoldItalic.ttf', 700, italic);
+
+@include report-font('SourceSans3', 'SourceSans3-Regular.ttf');
+@include report-font('SourceSans3', 'SourceSans3-Bold.ttf', 700);
+@include report-font('SourceSans3', 'SourceSans3-Italic.ttf', 400, italic);
+@include report-font('SourceSans3', 'SourceSans3-BoldItalic.ttf', 700, italic);
+
+@include report-font('Merriweather', 'Merriweather-Regular.ttf');
+@include report-font('Merriweather', 'Merriweather-Bold.ttf', 700);
+@include report-font('Merriweather', 'Merriweather-Italic.ttf', 400, italic);
+@include report-font('Merriweather', 'Merriweather-BoldItalic.ttf', 700, italic);
+
+@include report-font('LibreBaskerville', 'LibreBaskerville-Regular.ttf');
+@include report-font('LibreBaskerville', 'LibreBaskerville-Bold.ttf', 700);
+@include report-font('LibreBaskerville', 'LibreBaskerville-Italic.ttf', 400, italic);
+
+@include report-font('Lora', 'Lora-Regular.ttf');
+@include report-font('Lora', 'Lora-Bold.ttf', 700);
+@include report-font('Lora', 'Lora-Italic.ttf', 400, italic);
+@include report-font('Lora', 'Lora-BoldItalic.ttf', 700, italic);
+
+@include report-font('NotoSansTamil', 'NotoSansTamil-Regular.ttf');
+@include report-font('NotoSansTamil', 'NotoSansTamil-Bold.ttf', 700);
+@include report-font('NotoSansDevanagari', 'NotoSansDevanagari-Regular.ttf');
+@include report-font('NotoSansDevanagari', 'NotoSansDevanagari-Bold.ttf', 700);
+@include report-font('NotoSansMalayalam', 'NotoSansMalayalam-Regular.ttf');
+@include report-font('NotoSansMalayalam', 'NotoSansMalayalam-Bold.ttf', 700);
+@include report-font('NotoSansKannada', 'NotoSansKannada-Regular.ttf');
+@include report-font('NotoSansKannada', 'NotoSansKannada-Bold.ttf', 700);
+@include report-font('NotoSansTelugu', 'NotoSansTelugu-Regular.ttf');
+@include report-font('NotoSansTelugu', 'NotoSansTelugu-Bold.ttf', 700);
+@include report-font('NotoSansBengali', 'NotoSansBengali-Regular.ttf');
+@include report-font('NotoSansBengali', 'NotoSansBengali-Bold.ttf', 700);

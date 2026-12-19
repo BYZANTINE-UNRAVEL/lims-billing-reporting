@@ -85,6 +85,12 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   bill: any = this.emptyBill();
   editingBillId: number | null = null;
   editingBillNo = '';
+  /** Bill date/time boxes. Sent only when the user changes them; a new bill otherwise gets the time it is saved. */
+  billDateEdit = { date: '', hour: 12, minute: '00', meridiem: 'AM' };
+  billDateChanged = false;
+  private billClockTimer: ReturnType<typeof setInterval> | null = null;
+  readonly billHourOptions = Array.from({ length: 12 }, (_, i) => i + 1);
+  readonly billMinuteOptions = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
   settings: Record<string, string> = {};
   honorificOptions: string[] = ['Mr.', 'Mrs.', 'Ms.', 'Miss', 'Mx.', 'Baby', 'Baby Boy', 'Baby Girl', 'Master', 'Kumari', 'Child', 'Dr.', 'Prof.', 'Rev.', 'Sr.', 'Br.', 'Elder', 'Baby of'];
   registrationTypeOptions: string[] = ['Walk-in', 'Referral'];
@@ -677,9 +683,15 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
 
   suggestedBillItemCards() { return this.suggestedBillItemCardsCache; }
 
-  async ngOnInit() { await this.loadBillingMasters(); }
+  async ngOnInit() {
+    this.showCurrentBillTime();
+    this.billClockTimer = setInterval(() => this.showCurrentBillTime(), 10000);
+    await this.loadBillingMasters();
+  }
 
   ngOnDestroy() {
+    if (this.billClockTimer) clearInterval(this.billClockTimer);
+    this.billClockTimer = null;
     if (this.commissionPreviewTimer) clearTimeout(this.commissionPreviewTimer);
     if (this.consultantSearchTimer) clearTimeout(this.consultantSearchTimer);
     if (this.billItemSearchTimer) clearTimeout(this.billItemSearchTimer);
@@ -1976,10 +1988,44 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     return hasPatient || (this.bill?.items?.length || 0) > 0 || hasPaymentChanges || this.step() !== 1;
   }
 
+  private setBillDateEdit(value: any) {
+    const m = DateTimeSettingsService.toInputDateTime(value).match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/);
+    const hour24 = Number(m?.[2] || 0) % 24;
+    this.billDateEdit = { date: m?.[1] || '', hour: hour24 % 12 || 12, minute: m?.[3] || '00', meridiem: hour24 >= 12 ? 'PM' : 'AM' };
+    this.billDateChanged = false;
+  }
+
+  /** A new bill shows the running time until the user picks another one. */
+  private showCurrentBillTime() {
+    if (this.editingBillId || this.billDateChanged) return;
+    const now = DateTimeSettingsService.nowInputValue();
+    if (now.slice(0, 16) !== this.billDateValue().replace(' ', 'T')) this.setBillDateEdit(now);
+  }
+
+  useCurrentBillTime() {
+    this.billDateChanged = false;
+    this.showCurrentBillTime();
+  }
+
+  /** "YYYY-MM-DD HH:mm" for saving, or '' when no date is chosen. */
+  private billDateValue(): string {
+    const d = this.billDateEdit;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) return '';
+    const hour24 = (Number(d.hour) % 12) + (d.meridiem === 'PM' ? 12 : 0);
+    return `${d.date} ${String(hour24).padStart(2, '0')}:${d.minute}`;
+  }
+
+  billDatePreview(): string {
+    const d = this.billDateEdit;
+    const [y, mo, day] = d.date.split('-');
+    return d.date ? `${day}-${mo}-${y} ${String(d.hour).padStart(2, '0')}:${d.minute} ${d.meridiem}` : 'Choose a date';
+  }
+
   loadExistingBill(existing: any) {
     if (!existing) return;
     this.editingBillId = Number(existing.id || 0) || null;
     this.editingBillNo = existing.bill_no || '';
+    this.setBillDateEdit(existing.bill_date);
     this.bill = {
       id: this.editingBillId,
       patient: {
@@ -2043,6 +2089,9 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.patientBillQuery = this.patientSearchLabel(this.bill.patient);
     this.consultantQuery = this.selectedConsultantName();
     this.applyRegistrationDefaults();
+    // Bill rows store title/gender in the saved case (often MR. / MALE when fields caps is on).
+    // Selects only show a match when the model equals an option value (Mr. / Male).
+    this.applyPatientFieldsCapsUi();
     this.billingPatientResults.set([]);
     this.searchOpen = false;
     this.lastBill.set(existing);
@@ -2054,17 +2103,20 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     const validationError = this.billingValidationMessage();
     if (validationError) { this.notify(validationError, 'error'); return; }
     if (!this.canGoPayment() || this.creating()) return;
+    if (this.billDateChanged && !this.billDateValue()) { this.notify('Choose the bill date.', 'error'); return; }
     this.commitAgeFromFields();
     this.applyPatientFieldsCapsUi();
     this.creating.set(true);
     try {
       const wasEditing = !!this.editingBillId;
-      const payload = { ...this.bill, id: this.editingBillId, paid: 0, cash_received: 0 };
+      const payload: any = { ...this.bill, id: this.editingBillId, paid: 0, cash_received: 0 };
+      if (this.billDateChanged) payload.bill_date = this.billDateValue();
       const b = this.editingBillId
         ? await window.limsApi.updateBill(payload)
         : await window.limsApi.createBill(payload);
       this.editingBillId = Number(b.id);
       this.editingBillNo = b.bill_no || '';
+      this.setBillDateEdit(b.bill_date);
       this.bill.id = this.editingBillId;
       this.bill.patient = {
         ...this.bill.patient,
@@ -2225,6 +2277,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.bill = this.emptyBill();
     this.editingBillId = null;
     this.editingBillNo = '';
+    this.useCurrentBillTime();
     this.lastBill.set(null);
     this.patientBillQuery = '';
     this.consultantQuery = '';

@@ -1,17 +1,19 @@
 import { CommonModule } from '@angular/common';
-import { AfterViewChecked, Component, ElementRef, EventEmitter, HostListener, OnDestroy, OnInit, Output, ViewChild, signal } from '@angular/core';
+import { Component, EventEmitter, OnDestroy, OnInit, Output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { DateTimeSettingsService } from '../../shared/date-time-settings.service';
 import { loadPageListState, savePageListState } from '../../shared/page-list-memory';
 import { EquipmentMasterComponent } from '../equipment/equipment-master.component';
 import { HistoryChartLinksMasterComponent } from './history-chart-links-master.component';
+import { NarrativeReportEditorComponent } from '../../shared/narrative-report-editor.component';
+import { hasNarrativeContent } from '../../shared/narrative-html-cleanup';
 import { MatCardModule } from '@angular/material/card';
 import { MatTabsModule } from '@angular/material/tabs';
 
 @Component({
   selector: 'app-masters-page',
   standalone: true,
-  imports: [CommonModule, FormsModule, MatCardModule, MatTabsModule, EquipmentMasterComponent, HistoryChartLinksMasterComponent],
+  imports: [CommonModule, FormsModule, MatCardModule, MatTabsModule, EquipmentMasterComponent, HistoryChartLinksMasterComponent, NarrativeReportEditorComponent],
   template: `
     <section class="masters-shell">
       <nav class="masters-tabs" aria-label="Masters sections">
@@ -379,10 +381,16 @@ import { MatTabsModule } from '@angular/material/tabs';
             <div class="test-step-panel span-all" *ngIf="testMasterStep === 3">
               <div class="form-section-title">Reference & Flags</div>
               <div class="test-step-grid compact-grid">
-                <label class="master-field"><span>Reference mode <b class="req" *ngIf="test.active_for_reporting">*</b></span><select [(ngModel)]="test.reference_mode"><option value="SINGLE">Single reference</option><option value="MALE_FEMALE">Male / Female</option></select></label>
+                <label class="master-field"><span>Reference mode <b class="req" *ngIf="test.active_for_reporting">*</b></span>
+                  <select [(ngModel)]="test.reference_mode" (ngModelChange)="onReferenceModeChange($event)">
+                    <option value="SINGLE">General</option>
+                    <option value="MALE_FEMALE">Male / Female</option>
+                    <option value="AGE_BASED">Age based</option>
+                  </select>
+                </label>
                 <label class="check-pill"><input type="checkbox" [(ngModel)]="test.flag_enabled"> Flags enabled</label>
               </div>
-              <div class="test-step-grid" *ngIf="test.reference_mode !== 'MALE_FEMALE'">
+              <div class="test-step-grid" *ngIf="test.reference_mode === 'SINGLE' || test.reference_mode === 'GENERAL'">
                 <label class="master-field"><span>Low</span><input type="number" [(ngModel)]="test.ref_lower" placeholder="Low"></label>
                 <label class="master-field"><span>High</span><input type="number" [(ngModel)]="test.ref_upper" placeholder="High"></label>
                 <div class="master-field wide reference-textarea-field reference-format-field"><span>Reference text <b class="req" *ngIf="test.active_for_reporting">*</b></span><textarea [(ngModel)]="test.reference_text" rows="10" placeholder="Example:
@@ -393,20 +401,24 @@ Child: 5.0 - 12.0"></textarea><button class="reference-format-btn" type="button"
                   <label class="master-field"><span>Critical high <small>(optional)</small></span><input type="number" [(ngModel)]="test.critical_high" placeholder="Critical high"></label>
                   <div class="formula-help output-help">Critical values are optional. They can be used later to highlight panic/critical results separately from normal low/high flags.</div>
                 </ng-container>
+              </div>
+              <div class="test-step-grid" *ngIf="test.reference_mode === 'AGE_BASED'">
+                <div class="formula-help output-help span-all">Add one rule per age band. Pick gender for each band (Male / Female / Others / All). Duplicate gender + age range + unit is blocked. Flags and printed reference text use the matching rule on final reports.</div>
                 <div class="reference-rule-panel span-all">
-                  <div class="builder-title compact"><h3>Age / Gender Rules</h3><span>No specimen, method, or pregnancy based rules.</span><button class="formula-chip-action" type="button" (click)="addReferenceRule()">+ Rule</button></div>
-                  <div class="reference-rule-row" *ngFor="let rr of test.reference_ranges; let ri = index; trackBy: trackReferenceRule">
-                    <select [(ngModel)]="rr.gender"><option value="ALL">All/Other</option><option value="MALE">Male</option><option value="FEMALE">Female</option></select>
-                    <input type="number" [(ngModel)]="rr.age_min" placeholder="Age from">
-                    <input type="number" [(ngModel)]="rr.age_max" placeholder="Age to">
-                    <select [(ngModel)]="rr.age_unit"><option value="YEARS">Years</option><option value="MONTHS">Months</option><option value="DAYS">Days</option></select>
+                  <div class="builder-title compact"><h3>Age-based rules</h3><span>Gender required per age group · Days / Weeks / Months / Years</span><button class="formula-chip-action" type="button" (click)="addReferenceRule()">+ Rule</button></div>
+                  <div class="reference-rule-row age-based-rule-row" *ngFor="let rr of test.reference_ranges; let ri = index; trackBy: trackReferenceRule" [class.duplicate]="isDuplicateAgeGenderRule(rr, ri)">
+                    <select [(ngModel)]="rr.gender" (ngModelChange)="onAgeRuleChanged()"><option value="ALL">All</option><option value="MALE">Male</option><option value="FEMALE">Female</option><option value="OTHER">Others</option></select>
+                    <input type="number" [(ngModel)]="rr.age_min" min="0" placeholder="Age min" (ngModelChange)="onAgeRuleChanged()">
+                    <input type="number" [(ngModel)]="rr.age_max" min="0" placeholder="Age max" (ngModelChange)="onAgeRuleChanged()">
+                    <select [(ngModel)]="rr.age_unit" (ngModelChange)="onAgeRuleChanged()"><option value="DAYS">Days</option><option value="WEEKS">Weeks</option><option value="MONTHS">Months</option><option value="YEARS">Years</option></select>
                     <input type="number" [(ngModel)]="rr.lower_limit" placeholder="Low">
                     <input type="number" [(ngModel)]="rr.upper_limit" placeholder="High">
-                    <textarea [(ngModel)]="rr.reference_text" rows="2" placeholder="Reference text"></textarea>
-                    <input type="number" [(ngModel)]="rr.critical_low" placeholder="Critical low">
-                    <input type="number" [(ngModel)]="rr.critical_high" placeholder="Critical high">
+                    <textarea [(ngModel)]="rr.reference_text" rows="2" placeholder="Reference text (printed)"></textarea>
+                    <input type="number" *ngIf="test.flag_enabled" [(ngModel)]="rr.critical_low" placeholder="Critical low">
+                    <input type="number" *ngIf="test.flag_enabled" [(ngModel)]="rr.critical_high" placeholder="Critical high">
                     <button class="icon-action delete" type="button" title="Remove rule" (click)="removeReferenceRule(ri, $event)">×</button>
                   </div>
+                  <div class="required-hint" *ngIf="duplicateAgeGenderRuleMessage()">{{ duplicateAgeGenderRuleMessage() }}</div>
                 </div>
               </div>
               <div class="test-step-grid" *ngIf="test.reference_mode === 'MALE_FEMALE'">
@@ -539,63 +551,8 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
               <div class="interpretation-panel">
                 <label class="check-pill interpretation-toggle"><input type="checkbox" [(ngModel)]="test.interpretation_enabled"> Interpretation enabled <b class="req" *ngIf="test.interpretation_enabled">*</b></label>
                 <ng-container *ngIf="test.interpretation_enabled">
-                  <div class="rich-toolbar" aria-label="Interpretation editor toolbar">
-                    <div class="toolbar-line formatting-line">
-                      <button type="button" [class.active]="activeEditorCommands.bold" (mousedown)="$event.preventDefault()" (click)="formatInterpretation('bold')"><b>B</b></button>
-                      <button type="button" [class.active]="activeEditorCommands.italic" (mousedown)="$event.preventDefault()" (click)="formatInterpretation('italic')"><i>I</i></button>
-                      <button type="button" [class.active]="activeEditorCommands.underline" (mousedown)="$event.preventDefault()" (click)="formatInterpretation('underline')"><u>U</u></button>
-                      <button type="button" [class.active]="activeEditorCommands.unorderedList" (mousedown)="$event.preventDefault()" (click)="formatInterpretation('insertUnorderedList')">• List</button>
-                      <button type="button" [class.active]="activeEditorCommands.orderedList" (mousedown)="$event.preventDefault()" (click)="formatInterpretation('insertOrderedList')">1. List</button>
-                      <select class="font-size-select" (change)="setInterpretationFontSize($event)">
-                        <option value="">Font size</option>
-                        <option value="2">Small</option>
-                        <option value="3">Normal</option>
-                        <option value="4">Large</option>
-                        <option value="5">Heading</option>
-                      </select>
-                      <div class="toolbar-group" aria-label="Text alignment">
-                        <button type="button" [class.active]="selectedTextAlign==='left'" (mousedown)="$event.preventDefault()" (click)="formatInterpretation('justifyLeft')">Left</button>
-                        <button type="button" [class.active]="selectedTextAlign==='center'" (mousedown)="$event.preventDefault()" (click)="formatInterpretation('justifyCenter')">Center</button>
-                        <button type="button" [class.active]="selectedTextAlign==='right'" (mousedown)="$event.preventDefault()" (click)="formatInterpretation('justifyRight')">Right</button>
-                        <button type="button" [class.active]="selectedTextAlign==='justify'" (mousedown)="$event.preventDefault()" (click)="formatInterpretation('justifyFull')">Justify</button>
-                      </div>
-                      <label class="colour-picker-control">Text
-                        <input type="color" [(ngModel)]="interpretationTextColour" (change)="setInterpretationColorValue(interpretationTextColour)">
-                      </label>
-                      <div class="print-colour-palette" aria-label="Print-friendly text colours">
-                        <button type="button" *ngFor="let c of printTextColours" [class.active]="isSelectedColour(interpretationTextColour,c.value)" [style.background]="c.value" [title]="c.label" (mousedown)="$event.preventDefault()" (click)="setInterpretationColorValue(c.value)"></button>
-                      </div>
-                      <label class="colour-picker-control">Highlight
-                        <input type="color" [(ngModel)]="interpretationHighlightColour" (change)="setInterpretationBackgroundValue(interpretationHighlightColour)">
-                      </label>
-                      <div class="print-colour-palette" aria-label="Print-friendly highlight colours">
-                        <button type="button" *ngFor="let c of printHighlightColours" [class.active]="isSelectedColour(interpretationHighlightColour,c.value)" [style.background]="c.value" [title]="c.label" (mousedown)="$event.preventDefault()" (click)="setInterpretationBackgroundValue(c.value)"></button>
-                      </div>
-                      <button type="button" class="clear-editor-btn" (mousedown)="$event.preventDefault()" (click)="clearInterpretation()">Clear</button>
-                    </div>
-
-                    <div class="toolbar-line table-line" aria-label="Table controls">
-                      <span class="toolbar-section-label">Table</span>
-                      <label class="table-size-control">Rows
-                        <select [(ngModel)]="interpretationTableRows"><option *ngFor="let n of tableRowOptions" [ngValue]="n">{{n}}</option></select>
-                      </label>
-                      <label class="table-size-control">Cols
-                        <select [(ngModel)]="interpretationTableCols"><option *ngFor="let n of tableColOptions" [ngValue]="n">{{n}}</option></select>
-                      </label>
-                      <label class="table-size-control">Width
-                        <select [(ngModel)]="interpretationTableWidth"><option value="auto">Auto</option><option value="35%">Small</option><option value="50%">Medium</option><option value="75%">Wide</option><option value="100%">Full</option></select>
-                      </label>
-                      <label class="table-size-control">Align
-                        <select [(ngModel)]="interpretationTableAlign"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select>
-                      </label>
-                      <label class="table-size-control">Border
-                        <select [(ngModel)]="interpretationTableBorder"><option value="full">Full</option><option value="outer">Outer only</option><option value="none">None</option></select>
-                      </label>
-                      <button type="button" class="insert-table-btn" (mousedown)="$event.preventDefault()" (click)="insertInterpretationTable()">+ Table</button>
-                    </div>
-                  </div>
-                  <div #interpretationEditor class="rich-editor" contenteditable="true" (input)="onInterpretationInput($event)" (keyup)="updateRichToolbarState()" (mouseup)="updateRichToolbarState()" (focus)="updateRichToolbarState()" data-placeholder="Add interpretation text, notes, clinical comments, table, or report guidance..."></div>
-                  <p class="editor-help">This saves rich HTML for the test interpretation. It can be printed with report results later.</p>
+                  <app-narrative-report-editor name="testInterpretation" [(ngModel)]="test.interpretation_text" [defaultFontFamily]="interpretationFontFamily" [defaultFontSize]="interpretationFontSize"></app-narrative-report-editor>
+                  <p class="editor-help">Prints in the report when Interpretation Printing is on in Report Settings. Paste from Word keeps spacing, lists and tables.</p>
                 </ng-container>
               </div>
             </div>
@@ -842,42 +799,10 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
             <div class="test-step-panel span-all" *ngIf="profileMasterStep === 2">
               <div class="form-section-title">Profile Interpretation</div>
               <div class="interpretation-panel">
-                <label class="check-pill interpretation-toggle"><input type="checkbox" [(ngModel)]="profile.interpretation_enabled" (change)="profileInterpretationEditorNeedsSync = true"> Interpretation enabled <b class="req" *ngIf="profile.interpretation_enabled">*</b></label>
+                <label class="check-pill interpretation-toggle"><input type="checkbox" [(ngModel)]="profile.interpretation_enabled"> Interpretation enabled <b class="req" *ngIf="profile.interpretation_enabled">*</b></label>
                 <ng-container *ngIf="profile.interpretation_enabled">
-                  <div class="rich-toolbar" aria-label="Profile interpretation editor toolbar">
-                    <div class="toolbar-line formatting-line">
-                      <button type="button" [class.active]="activeEditorCommands.bold" (mousedown)="$event.preventDefault()" (click)="formatProfileInterpretation('bold')"><b>B</b></button>
-                      <button type="button" [class.active]="activeEditorCommands.italic" (mousedown)="$event.preventDefault()" (click)="formatProfileInterpretation('italic')"><i>I</i></button>
-                      <button type="button" [class.active]="activeEditorCommands.underline" (mousedown)="$event.preventDefault()" (click)="formatProfileInterpretation('underline')"><u>U</u></button>
-                      <button type="button" [class.active]="activeEditorCommands.unorderedList" (mousedown)="$event.preventDefault()" (click)="formatProfileInterpretation('insertUnorderedList')">• List</button>
-                      <button type="button" [class.active]="activeEditorCommands.orderedList" (mousedown)="$event.preventDefault()" (click)="formatProfileInterpretation('insertOrderedList')">1. List</button>
-                      <select class="font-size-select" (change)="setProfileInterpretationFontSize($event)">
-                        <option value="">Font size</option><option value="2">Small</option><option value="3">Normal</option><option value="4">Large</option><option value="5">Heading</option>
-                      </select>
-                      <div class="toolbar-group" aria-label="Text alignment">
-                        <button type="button" [class.active]="selectedTextAlign==='left'" (mousedown)="$event.preventDefault()" (click)="formatProfileInterpretation('justifyLeft')">Left</button>
-                        <button type="button" [class.active]="selectedTextAlign==='center'" (mousedown)="$event.preventDefault()" (click)="formatProfileInterpretation('justifyCenter')">Center</button>
-                        <button type="button" [class.active]="selectedTextAlign==='right'" (mousedown)="$event.preventDefault()" (click)="formatProfileInterpretation('justifyRight')">Right</button>
-                        <button type="button" [class.active]="selectedTextAlign==='justify'" (mousedown)="$event.preventDefault()" (click)="formatProfileInterpretation('justifyFull')">Justify</button>
-                      </div>
-                      <label class="colour-picker-control">Text <input type="color" [(ngModel)]="interpretationTextColour" (change)="setProfileInterpretationColorValue(interpretationTextColour)"></label>
-                      <div class="print-colour-palette" aria-label="Print-friendly text colours"><button type="button" *ngFor="let c of printTextColours" [class.active]="isSelectedColour(interpretationTextColour,c.value)" [style.background]="c.value" [title]="c.label" (mousedown)="$event.preventDefault()" (click)="setProfileInterpretationColorValue(c.value)"></button></div>
-                      <label class="colour-picker-control">Highlight <input type="color" [(ngModel)]="interpretationHighlightColour" (change)="setProfileInterpretationBackgroundValue(interpretationHighlightColour)"></label>
-                      <div class="print-colour-palette" aria-label="Print-friendly highlight colours"><button type="button" *ngFor="let c of printHighlightColours" [class.active]="isSelectedColour(interpretationHighlightColour,c.value)" [style.background]="c.value" [title]="c.label" (mousedown)="$event.preventDefault()" (click)="setProfileInterpretationBackgroundValue(c.value)"></button></div>
-                      <button type="button" class="clear-editor-btn" (mousedown)="$event.preventDefault()" (click)="clearProfileInterpretation()">Clear</button>
-                    </div>
-                    <div class="toolbar-line table-line" aria-label="Table controls">
-                      <span class="toolbar-section-label">Table</span>
-                      <label class="table-size-control">Rows <select [(ngModel)]="interpretationTableRows"><option *ngFor="let n of tableRowOptions" [ngValue]="n">{{n}}</option></select></label>
-                      <label class="table-size-control">Cols <select [(ngModel)]="interpretationTableCols"><option *ngFor="let n of tableColOptions" [ngValue]="n">{{n}}</option></select></label>
-                      <label class="table-size-control">Width <select [(ngModel)]="interpretationTableWidth"><option value="auto">Auto</option><option value="35%">Small</option><option value="50%">Medium</option><option value="75%">Wide</option><option value="100%">Full</option></select></label>
-                      <label class="table-size-control">Align <select [(ngModel)]="interpretationTableAlign"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
-                      <label class="table-size-control">Border <select [(ngModel)]="interpretationTableBorder"><option value="full">Full</option><option value="outer">Outer only</option><option value="none">None</option></select></label>
-                      <button type="button" class="insert-table-btn" (mousedown)="$event.preventDefault()" (click)="insertProfileInterpretationTable()">+ Table</button>
-                    </div>
-                  </div>
-                  <div #profileInterpretationEditor class="rich-editor" contenteditable="true" (input)="onProfileInterpretationInput($event)" (keyup)="updateRichToolbarState()" (mouseup)="updateRichToolbarState()" (focus)="updateRichToolbarState()" data-placeholder="Add profile interpretation, clinical comments, advice, table, or profile-level note..."></div>
-                  <p class="editor-help">This saves rich HTML for the profile interpretation. It follows the same editor behavior as Test Master.</p>
+                  <app-narrative-report-editor name="profileInterpretation" [(ngModel)]="profile.interpretation_text" [defaultFontFamily]="interpretationFontFamily" [defaultFontSize]="interpretationFontSize"></app-narrative-report-editor>
+                  <p class="editor-help">Prints in the report when Interpretation Printing is on in Report Settings. Paste from Word keeps spacing, lists and tables.</p>
                 </ng-container>
               </div>
             </div>
@@ -1040,7 +965,7 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
 
     .final-review-card{border:1px solid var(--border);border-radius:16px;background:color-mix(in srgb,var(--row) 58%,transparent);padding:13px;display:grid;gap:12px}.review-header{display:flex;align-items:center;justify-content:space-between;gap:12px}.review-header div{display:grid;gap:3px}.review-header strong{font-size:14px;color:var(--text)}.review-header span{font-size:12px;color:var(--muted);font-weight:750}.review-mode-pill{height:28px;display:inline-flex;align-items:center;border-radius:999px;padding:0 10px;background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent)!important;font-size:12px;font-weight:900}.review-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.review-group{border:1px solid var(--border);border-radius:13px;background:color-mix(in srgb,var(--panel) 72%,transparent);padding:10px;display:grid;gap:6px}.review-group h4,.change-review h4{margin:0 0 2px;font-size:12px;font-weight:950;text-transform:uppercase;letter-spacing:.06em;color:var(--accent)}.review-row{display:grid;grid-template-columns:125px 1fr;gap:8px;align-items:center;font-size:12px}.review-row span{color:var(--muted);font-weight:800}.review-row b{color:var(--text);font-weight:900;word-break:break-word}.change-review{border-top:1px solid var(--border);padding-top:12px;display:grid;gap:10px}.change-table{border:1px solid var(--border);border-radius:12px;overflow:hidden}.change-row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:0;border-top:1px solid var(--border);font-size:12px}.change-row:first-child{border-top:0}.change-row span{padding:8px 10px;border-left:1px solid var(--border);min-width:0;word-break:break-word}.change-row span:first-child{border-left:0;color:var(--muted);font-weight:900}.change-row.head{background:color-mix(in srgb,var(--accent) 9%,transparent);font-weight:950;color:var(--text)}.propagation-box{border:1px solid var(--border);border-radius:13px;padding:10px;background:color-mix(in srgb,var(--panel) 72%,transparent);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:end}.propagation-box>strong{grid-column:1/-1;font-size:12.5px;color:var(--text)}.check-pill.disabled{opacity:.75}.propagation-box .span-all{grid-column:1/-1}.profile-propagation-box{margin-top:2px;border-radius:18px;padding:14px;align-items:stretch}.profile-propagation-box>strong{font-size:15px;font-weight:950}.profile-propagation-box .check-pill{height:56px;border-radius:14px;font-size:14px;font-weight:950;padding:0 16px;gap:12px;background:color-mix(in srgb,var(--input) 72%,transparent)}.profile-propagation-box .check-pill input{width:18px;height:18px}.profile-propagation-box .editor-help{font-size:12.5px;line-height:1.45;margin:0}.profile-propagation-box .master-field{min-height:56px;border-radius:14px;background:color-mix(in srgb,var(--input) 72%,transparent)}.profile-propagation-box .master-field input{height:30px}@media (max-width:900px){.review-groups,.propagation-box{grid-template-columns:1fr}.change-row{grid-template-columns:1fr}.change-row span{border-left:0;border-top:1px solid var(--border)}.change-row span:first-child{border-top:0}}
 
-    .formula-builder{border:1px solid var(--border);background:color-mix(in srgb,var(--row) 58%,transparent);border-radius:14px;padding:12px;display:grid;gap:12px}.formula-expression-field input{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:800}.formula-actions-row{display:flex;gap:8px;justify-content:flex-end}.formula-chip-action,.formula-insert-btn{height:30px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);font-size:12px;font-weight:850;padding:0 12px;cursor:pointer}.formula-chip-action:hover,.formula-insert-btn:hover{border-color:var(--accent);color:var(--accent)}.formula-builder-grid{display:grid;grid-template-columns:1.2fr .8fr 1fr;gap:12px}.formula-tool-card{border:1px solid var(--border);background:color-mix(in srgb,var(--panel) 72%,transparent);border-radius:13px;padding:12px;display:grid;gap:8px;align-content:start}.formula-tool-card h4,.formula-variable-map h4{margin:0;color:var(--text);font-size:12.5px;font-weight:950}.formula-tool-card p{margin:0;color:var(--muted);font-size:11.5px;font-weight:700;line-height:1.35}.formula-tool-input{height:34px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 11px;font-size:12.5px;font-weight:750;outline:0}.formula-test-results{display:grid;gap:6px;max-height:164px;overflow:auto}.formula-test-results button{border:1px solid var(--border);background:var(--row);border-radius:10px;padding:8px 10px;text-align:left;color:var(--text);cursor:pointer;display:grid;gap:2px}.formula-test-results button:hover{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}.formula-test-results small{color:var(--muted);font-size:11px;font-weight:750}.constant-row{display:grid;grid-template-columns:1fr auto;gap:8px}.symbol-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.symbol-grid button{height:32px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);font-size:14px;font-weight:950;cursor:pointer}.symbol-grid button:hover{border-color:var(--accent);color:var(--accent)}.reference-rule-panel{border:1px solid var(--border);border-radius:14px;padding:10px;background:color-mix(in srgb,var(--row) 75%,transparent)}.reference-rule-row{display:grid;grid-template-columns:.8fr .7fr .7fr .75fr .7fr .7fr 1.4fr .85fr .85fr 32px;gap:7px;margin-top:8px;align-items:center}.reference-rule-row input,.reference-rule-row select,.reference-rule-row textarea{height:32px;border-radius:9px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 8px;font-size:12px;font-weight:750}.reference-rule-row textarea{height:46px;min-height:46px;resize:vertical;line-height:1.35;padding:7px 8px;white-space:pre-wrap}.builder-title.compact{margin-bottom:4px}.formula-variable-map{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.variable-pill{border:1px solid color-mix(in srgb,var(--accent) 32%,var(--border));background:color-mix(in srgb,var(--accent) 10%,var(--row));color:var(--text);border-radius:999px;padding:6px 10px;font-size:12px;font-weight:850}.output-help{align-self:end}.order-helper{border:1px solid color-mix(in srgb,var(--accent) 28%,var(--border));background:color-mix(in srgb,var(--accent) 7%,var(--row));border-radius:14px;padding:10px;display:grid;gap:9px}.order-helper-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.order-helper-head strong{font-size:13px;color:var(--text);font-weight:950}.order-helper-head p{margin:2px 0 0;color:var(--muted);font-size:11.5px;font-weight:700}.order-helper-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-height:250px;overflow:auto}.order-helper-list button{height:36px;border:1px solid var(--border);border-radius:10px;background:var(--input);color:var(--text);display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;gap:1px 8px;text-align:left;align-items:center;padding:5px 9px;cursor:pointer}.order-helper-list button:hover{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}.order-helper-name{font-size:12.2px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.order-helper-meta{font-size:10.8px;color:var(--muted);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.order-helper-list b{grid-row:1/3;grid-column:2;color:var(--accent);font-size:12px}
+    .formula-builder{border:1px solid var(--border);background:color-mix(in srgb,var(--row) 58%,transparent);border-radius:14px;padding:12px;display:grid;gap:12px}.formula-expression-field input{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:800}.formula-actions-row{display:flex;gap:8px;justify-content:flex-end}.formula-chip-action,.formula-insert-btn{height:30px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);font-size:12px;font-weight:850;padding:0 12px;cursor:pointer}.formula-chip-action:hover,.formula-insert-btn:hover{border-color:var(--accent);color:var(--accent)}.formula-builder-grid{display:grid;grid-template-columns:1.2fr .8fr 1fr;gap:12px}.formula-tool-card{border:1px solid var(--border);background:color-mix(in srgb,var(--panel) 72%,transparent);border-radius:13px;padding:12px;display:grid;gap:8px;align-content:start}.formula-tool-card h4,.formula-variable-map h4{margin:0;color:var(--text);font-size:12.5px;font-weight:950}.formula-tool-card p{margin:0;color:var(--muted);font-size:11.5px;font-weight:700;line-height:1.35}.formula-tool-input{height:34px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 11px;font-size:12.5px;font-weight:750;outline:0}.formula-test-results{display:grid;gap:6px;max-height:164px;overflow:auto}.formula-test-results button{border:1px solid var(--border);background:var(--row);border-radius:10px;padding:8px 10px;text-align:left;color:var(--text);cursor:pointer;display:grid;gap:2px}.formula-test-results button:hover{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}.formula-test-results small{color:var(--muted);font-size:11px;font-weight:750}.constant-row{display:grid;grid-template-columns:1fr auto;gap:8px}.symbol-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.symbol-grid button{height:32px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);font-size:14px;font-weight:950;cursor:pointer}.symbol-grid button:hover{border-color:var(--accent);color:var(--accent)}.reference-rule-panel{border:1px solid var(--border);border-radius:14px;padding:10px;background:color-mix(in srgb,var(--row) 75%,transparent)}.reference-rule-row{display:grid;grid-template-columns:.8fr .7fr .7fr .75fr .7fr .7fr 1.4fr .85fr .85fr 32px;gap:7px;margin-top:8px;align-items:center}.reference-rule-row.duplicate{outline:1px solid rgba(239,68,68,.55);border-radius:10px;padding:4px;background:rgba(239,68,68,.08)}.reference-rule-row input,.reference-rule-row select,.reference-rule-row textarea{height:32px;border-radius:9px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 8px;font-size:12px;font-weight:750}.reference-rule-row textarea{height:46px;min-height:46px;resize:vertical;line-height:1.35;padding:7px 8px;white-space:pre-wrap}.builder-title.compact{margin-bottom:4px}.formula-variable-map{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.variable-pill{border:1px solid color-mix(in srgb,var(--accent) 32%,var(--border));background:color-mix(in srgb,var(--accent) 10%,var(--row));color:var(--text);border-radius:999px;padding:6px 10px;font-size:12px;font-weight:850}.output-help{align-self:end}.order-helper{border:1px solid color-mix(in srgb,var(--accent) 28%,var(--border));background:color-mix(in srgb,var(--accent) 7%,var(--row));border-radius:14px;padding:10px;display:grid;gap:9px}.order-helper-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.order-helper-head strong{font-size:13px;color:var(--text);font-weight:950}.order-helper-head p{margin:2px 0 0;color:var(--muted);font-size:11.5px;font-weight:700}.order-helper-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-height:250px;overflow:auto}.order-helper-list button{height:36px;border:1px solid var(--border);border-radius:10px;background:var(--input);color:var(--text);display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;gap:1px 8px;text-align:left;align-items:center;padding:5px 9px;cursor:pointer}.order-helper-list button:hover{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}.order-helper-name{font-size:12.2px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.order-helper-meta{font-size:10.8px;color:var(--muted);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.order-helper-list b{grid-row:1/3;grid-column:2;color:var(--accent);font-size:12px}
     .master-field textarea{width:100%;min-height:74px;border-radius:11px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:9px 11px;font-size:12.5px;font-weight:750;line-height:1.45;outline:0;resize:vertical;white-space:pre-wrap;font-family:inherit}.master-field textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}.reference-textarea-field{align-self:stretch}.reference-textarea-field textarea{min-height:210px}.reference-textarea-field span{align-items:flex-start}.reference-textarea-field textarea::placeholder{color:color-mix(in srgb,var(--muted) 84%,transparent);font-weight:650;white-space:pre-wrap}.reference-format-field{gap:7px}.reference-format-field textarea{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:1.45}.reference-format-btn{justify-self:flex-start;height:30px;border-radius:10px;border:1px solid color-mix(in srgb,var(--accent) 28%,var(--border));background:color-mix(in srgb,var(--accent) 8%,var(--input));color:var(--accent);font-size:12px;font-weight:900;padding:0 12px;cursor:pointer}.reference-format-btn:hover{background:color-mix(in srgb,var(--accent) 14%,var(--input));box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 10%,transparent)}
     :host-context(body.dark-theme) .masters-shell{--accent:#3b82f6}:host-context(body.dark-theme) .master-panel{background:linear-gradient(180deg,rgba(15,23,42,.96),rgba(8,13,24,.94));border-color:rgba(96,165,250,.18);box-shadow:0 18px 48px rgba(0,0,0,.34)}:host-context(body.dark-theme) .masters-tabs{background:linear-gradient(180deg,rgba(15,23,42,.92),rgba(8,13,24,.88));border-color:rgba(96,165,250,.15)}:host-context(body.dark-theme) .entry-card,:host-context(body.dark-theme) .profile-builder,:host-context(body.dark-theme) .table-card{background:rgba(15,23,42,.55);border-color:rgba(148,163,184,.14)}:host-context(body.dark-theme) .master-field input,:host-context(body.dark-theme) .master-field select,:host-context(body.dark-theme) .master-field textarea,:host-context(body.dark-theme) .profile-chip input{background:#0b1220;border-color:rgba(148,163,184,.18);color:#f8fafc;color-scheme:dark}:host-context(body.dark-theme) .masters-table th{background:rgba(15,23,42,.65)}
     :host-context(body.light) .masters-shell{--accent:#2563eb;--panel:#ffffff;--row:#f8fafc;--input:#ffffff;--border:#dbe4f0;--text:#0f172a;--muted:#64748b;--shadow:0 14px 32px rgba(15,23,42,.08)}:host-context(body.light) .master-panel{background:#fff;border-color:#dbe6f6;box-shadow:0 16px 34px rgba(15,23,42,.08)}:host-context(body.light) .masters-tabs{background:#fff;border-color:#dbe6f6}:host-context(body.light) .entry-card,:host-context(body.light) .profile-builder,:host-context(body.light) .table-card{background:#fff;border-color:#e2e8f0}:host-context(body.light) .master-field input,:host-context(body.light) .master-field select,:host-context(body.light) .master-field textarea,:host-context(body.light) .profile-chip input{background:#fff;color:#0f172a;border-color:#cbd5e1;color-scheme:light}:host-context(body.light) .masters-table th{background:#f8fafc}:host-context(body.light) .masters-table td{color:#0f172a}:host-context(body.light) .panel-heading h2,:host-context(body.light) .master-field span,:host-context(body.light) .switch-field>span,:host-context(body.light) .entity-name{color:#0f172a}:host-context(body.light) .action-btn.ghost,:host-context(body.light) .edit-btn,:host-context(body.light) .catalog-btn{background:#f8fafc}:host-context(body.light) .status-inline-card{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:2px 0 0;border:0;border-radius:0;background:transparent}
@@ -1048,20 +973,6 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
 
     .interpretation-panel{display:grid;gap:10px}
     .interpretation-toggle{width:max-content;min-width:220px}
-    .rich-toolbar{display:grid;gap:8px;padding:8px;border:1px solid var(--border);border-radius:12px;background:color-mix(in srgb,var(--row) 70%,transparent)}
-    .toolbar-line{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.table-line{flex-wrap:nowrap;overflow-x:auto;padding-top:8px;border-top:1px solid color-mix(in srgb,var(--border) 75%,transparent)}
-    .toolbar-section-label{height:30px;display:inline-flex;align-items:center;padding:0 10px;border-radius:9px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent);font-size:12px;font-weight:950;white-space:nowrap}
-    .toolbar-group{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);border-radius:10px;padding:3px;background:color-mix(in srgb,var(--input) 70%,transparent)}
-    .rich-toolbar button,.rich-toolbar select{height:30px;border:1px solid var(--border);border-radius:9px;background:color-mix(in srgb,var(--input) 84%,transparent);color:var(--text);font-size:12px;font-weight:850;padding:0 10px;outline:0;cursor:pointer}.toolbar-group button{height:24px;border:0;background:transparent;padding:0 8px}.toolbar-group button:hover{background:color-mix(in srgb,var(--accent) 11%,transparent)}
-    .rich-toolbar button.active,.toolbar-group button.active{background:color-mix(in srgb,var(--accent) 18%,var(--input));border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 10%,transparent)}
-    .colour-picker-control{height:30px;border:1px solid var(--border);border-radius:9px;background:color-mix(in srgb,var(--input) 84%,transparent);color:var(--text);font-size:12px;font-weight:850;padding:0 8px;display:inline-flex;align-items:center;gap:7px;white-space:nowrap}.colour-picker-control input{width:30px;height:22px;border:0;background:transparent;padding:0;cursor:pointer}
-    .print-colour-palette{height:30px;display:inline-flex;align-items:center;gap:4px;border:1px solid var(--border);border-radius:9px;padding:0 6px;background:color-mix(in srgb,var(--input) 84%,transparent)}.print-colour-palette button{width:20px;height:20px;border-radius:6px;border:1px solid color-mix(in srgb,var(--border) 70%,#000 10%);padding:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}.print-colour-palette button.active{outline:2px solid var(--accent);outline-offset:2px;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}
-    .table-size-control{height:30px;border:1px solid var(--border);border-radius:9px;background:color-mix(in srgb,var(--input) 84%,transparent);color:var(--text);font-size:12px;font-weight:850;padding:0 8px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.table-size-control select{height:24px;min-width:54px;border:0;background:transparent;color:var(--text);font-size:12px;font-weight:850;outline:0;padding:0}.insert-table-btn{white-space:nowrap}.clear-editor-btn{margin-left:auto}
-    .rich-toolbar button:hover,.rich-toolbar select:focus,.colour-picker-control:focus-within,.table-size-control:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}
-    .rich-editor{min-height:160px;border:1px solid color-mix(in srgb,var(--border) 72%,var(--text) 8%);border-radius:12px;background:color-mix(in srgb,var(--input) 88%,transparent);color:var(--text);font-size:13px;font-weight:600;line-height:1.55;padding:12px;outline:0;overflow:auto}
-    .rich-editor:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 15%,transparent)}
-    .rich-editor:empty:before{content:attr(data-placeholder);color:var(--muted);font-weight:700}
-    .rich-editor table{border-collapse:collapse;margin:8px 0;max-width:100%}.rich-editor td,.rich-editor th{border:1px solid var(--border);padding:6px 8px}.rich-editor th{background:color-mix(in srgb,var(--accent) 10%,transparent)}
     .editor-help{margin:0;color:var(--muted);font-size:12px;font-weight:700}
 
     .master-dialog-backdrop{
@@ -1115,10 +1026,8 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
     @keyframes mastersSpin{to{transform:rotate(360deg)}}
 `]
 })
-export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy {
+export class MastersPageComponent implements OnInit, OnDestroy {
   private static readonly PAGE_STATE_KEY = 'masters';
-  @ViewChild('interpretationEditor') interpretationEditor?: ElementRef<HTMLElement>;
-  @ViewChild('profileInterpretationEditor') profileInterpretationEditor?: ElementRef<HTMLElement>;
   activeTab: 'departments' | 'units' | 'tests' | 'profiles' | 'chartLinks' | 'equipment' = 'departments';
   testMasterView: 'list' | 'form' = 'list';
   testFormMode: 'create' | 'edit' = 'create';
@@ -1177,38 +1086,9 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
   ];
   test:any = this.emptyTest();
   testMasterStep = 0;
-  private interpretationEditorNeedsSync = false;
-  profileInterpretationEditorNeedsSync = false;
-  interpretationTableRows = 2;
-  interpretationTableCols = 2;
-  interpretationTableWidth = '50%';
-  interpretationTableAlign: 'left' | 'center' | 'right' = 'center';
-  interpretationTableBorder: 'full' | 'outer' | 'none' = 'full';
-  interpretationTextColour = '#111827';
-  interpretationHighlightColour = '#ffffff';
-  activeEditorCommands = { bold:false, italic:false, underline:false, unorderedList:false, orderedList:false };
-  selectedTextAlign: 'left' | 'center' | 'right' | 'justify' = 'left';
-  tableRowOptions = Array.from({ length: 12 }, (_, i) => i + 1);
-  tableColOptions = Array.from({ length: 8 }, (_, i) => i + 1);
-  printTextColours = [
-    { label: 'Black', value: '#111827' },
-    { label: 'Slate', value: '#334155' },
-    { label: 'Navy', value: '#1e3a8a' },
-    { label: 'Clinical blue', value: '#2563eb' },
-    { label: 'Green', value: '#047857' },
-    { label: 'Amber brown', value: '#92400e' },
-    { label: 'Red', value: '#b91c1c' },
-    { label: 'Purple', value: '#6d28d9' }
-  ];
-  printHighlightColours = [
-    { label: 'No highlight', value: '#ffffff' },
-    { label: 'Soft yellow', value: '#fef3c7' },
-    { label: 'Soft blue', value: '#dbeafe' },
-    { label: 'Soft green', value: '#dcfce7' },
-    { label: 'Soft red', value: '#fee2e2' },
-    { label: 'Soft purple', value: '#ede9fe' },
-    { label: 'Light grey', value: '#f1f5f9' }
-  ];
+  /** Same font and size the report uses for interpretations, so the editor matches the PDF. */
+  interpretationFontFamily = 'Roboto';
+  interpretationFontSize = 9;
   testMasterSteps = [
     { title:'Basic', caption:'Code, name, price' },
     { title:'Result', caption:'Type and output' },
@@ -1272,6 +1152,7 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
   profile:any = { break_page_after:false, active:true, billable:true, active_for_reporting:true, show_profile_name:true, ordering_mode:'MANUAL', price:0, running_cost:0, running_cost_mode:'AUTO', priority:0, billing_order:0, report_order:0, search_keywords:'', display_name:'', department_id:0, interpretation_enabled:false, interpretation_text:'', items:[] };
   async ngOnInit(){
     this.restorePageState();
+    void this.loadInterpretationFont();
     await this.reload();
   }
   ngOnDestroy() {
@@ -1279,7 +1160,13 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
     if (this.profileListSearchTimer) clearTimeout(this.profileListSearchTimer);
     this.persistPageState();
   }
-  ngAfterViewChecked(){ this.syncInterpretationEditorIfNeeded(); this.syncProfileInterpretationEditorIfNeeded(); }
+  private async loadInterpretationFont() {
+    try {
+      const settings = await window.limsApi.getSettings();
+      this.interpretationFontFamily = settings['report.simple.interpretationStyle.fontFamily'] || 'Roboto';
+      this.interpretationFontSize = Number(settings['report.simple.interpretationStyle.fontSize']) || 9;
+    } catch { /* keep report defaults */ }
+  }
 
   private persistPageState() {
     savePageListState(MastersPageComponent.PAGE_STATE_KEY, {
@@ -1621,6 +1508,21 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
     if(this.test.reference_mode === 'MALE_FEMALE'){
       if(!String(this.test.male_reference_text || '').trim()) add(3, 'Reference: Male reference text is required');
       if(!String(this.test.female_reference_text || '').trim()) add(3, 'Reference: Female reference text is required');
+    } else if(this.test.reference_mode === 'AGE_BASED'){
+      const rules = Array.isArray(this.test.reference_ranges) ? this.test.reference_ranges : [];
+      if(!rules.length) add(3, 'Reference: Add at least one age-based rule');
+      for(const [i, rr] of rules.entries()){
+        const min = rr?.age_min === '' || rr?.age_min === null || rr?.age_min === undefined ? null : Number(rr.age_min);
+        const max = rr?.age_max === '' || rr?.age_max === null || rr?.age_max === undefined ? null : Number(rr.age_max);
+        if(min === null || !Number.isFinite(min)) add(3, `Reference: Age min required on rule ${i + 1}`);
+        if(max === null || !Number.isFinite(max)) add(3, `Reference: Age max required on rule ${i + 1}`);
+        if(min !== null && max !== null && Number.isFinite(min) && Number.isFinite(max) && min > max) add(3, `Reference: Age min cannot exceed age max on rule ${i + 1}`);
+        if(!String(rr?.age_unit || '').trim()) add(3, `Reference: Age unit required on rule ${i + 1}`);
+        if(!['ALL','MALE','FEMALE','OTHER'].includes(String(rr?.gender || 'ALL').toUpperCase())) add(3, `Reference: Gender required on rule ${i + 1}`);
+        if(!String(rr?.reference_text || '').trim() && rr?.lower_limit == null && rr?.upper_limit == null) add(3, `Reference: Limits or reference text required on rule ${i + 1}`);
+      }
+      const dup = this.duplicateAgeGenderRuleMessage();
+      if(dup) add(3, `Reference: ${dup}`);
     } else if(!String(this.test.reference_text || this.test.normal_range || '').trim()) add(3, 'Reference: Reference text is required');
     if(this.usesOptions() && !String(this.test.options_text || '').split('\n').some(x => x.trim())) add(4, 'Options: At least one option is required');
     if(this.isCalculatedTest()){
@@ -1630,7 +1532,7 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
       if(!isPredefined && !(this.test.formula_variables || []).length) add(5, 'Formula: Select at least one source test variable');
       if(predefinedKey === 'EGFR_CKD_EPI_2021' && !+(this.test.formula_variables || []).find((v:any)=>String(v.variable_key || '').trim().toUpperCase() === 'SCR')?.source_test_id) add(5, 'Formula: Select the creatinine source test for eGFR');
     }
-    if(this.test.interpretation_enabled && !String(this.test.interpretation_text || '').replace(/<[^>]*>/g, '').trim()) add(6, 'Interpretation: Text is required when enabled');
+    if(this.test.interpretation_enabled && !hasNarrativeContent(this.test.interpretation_text)) add(6, 'Interpretation: Text is required when enabled');
     return issues;
   }
   firstInvalidStep(){ return this.validateTest()[0]?.step ?? -1; }
@@ -1694,9 +1596,8 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
     });
   }
   async saveTest(){
-    // Always pull the current contenteditable HTML before validation and save.
+    // The narrative editor keeps interpretation_text current; normalise it before validation and save.
     // Keep interpretation_enabled controlled only by the Test Master checkbox.
-    this.updateInterpretationFromEditor();
     this.test.interpretation_text = this.normalizeRichInterpretationHtml(this.test.interpretation_text || '');
     const issues = this.validateTest();
     if(issues.length){
@@ -1723,7 +1624,6 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
       details
     );
     if(!confirmed) return;
-    this.updateInterpretationFromEditor();
     this.test.interpretation_text = this.normalizeRichInterpretationHtml(this.test.interpretation_text || '');
     if(!+this.test.report_order) this.test.report_order = 0;
     if(!+this.test.billing_order) this.test.billing_order = 0;
@@ -1740,7 +1640,12 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
       update_targets: { ...this.testUpdateTargets },
       changed_fields: this.testChangeRows()
     };
-    await window.limsApi.saveTest(payload);
+    try {
+      await window.limsApi.saveTest(payload);
+    } catch (e: any) {
+      await this.showMasterAlert('Save failed', e?.message || 'Could not save test reference rules.');
+      return;
+    }
     await this.reload();
     this.changed.emit();
     await this.backToTestList(true);
@@ -1750,6 +1655,11 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
       const m = `M: ${this.test.male_critical_low ?? '-'} / ${this.test.male_critical_high ?? '-'}`;
       const f = `F: ${this.test.female_critical_low ?? '-'} / ${this.test.female_critical_high ?? '-'}`;
       return `${m}; ${f}`;
+    }
+    if(this.test.reference_mode === 'AGE_BASED') {
+      const rules = Array.isArray(this.test.reference_ranges) ? this.test.reference_ranges : [];
+      if(!rules.length) return '-';
+      return `${rules.length} age rule(s)`;
     }
     return `${this.test.critical_low ?? '-'} / ${this.test.critical_high ?? '-'}`;
   }
@@ -1772,7 +1682,11 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
       ]},
       { title:'Specimen & Reference', rows:[
         { label:'Specimens', value:specimenNames }, { label:'Reference mode', value:this.test.reference_mode || '-' },
-        { label:'Reference text', value:this.test.reference_mode === 'MALE_FEMALE' ? `M: ${this.test.male_reference_text || '-'} / F: ${this.test.female_reference_text || '-'}` : (this.test.reference_text || this.test.normal_range || '-') },
+        { label:'Reference text', value:this.test.reference_mode === 'MALE_FEMALE'
+          ? `M: ${this.test.male_reference_text || '-'} / F: ${this.test.female_reference_text || '-'}`
+          : (this.test.reference_mode === 'AGE_BASED'
+            ? `${(this.test.reference_ranges || []).length} age-based rule(s)`
+            : (this.test.reference_text || this.test.normal_range || '-')) },
         { label:'Critical limits', value:this.test.flag_enabled ? this.referenceCriticalSummary() : 'Flags disabled' },
         { label:'Flags', value:this.test.flag_enabled ? 'Enabled' : 'Disabled' }
       ]},
@@ -1839,8 +1753,8 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
   }
   collectionRuleLabel(v:any){ const x=String(v||'NORMAL').toUpperCase(); return x==='FASTING'?'Fasting':x==='POST_PRANDIAL'?'Post-prandial':x==='TIMED_INTERVAL'?'Timed interval':'Normal'; }
   emptyTest(){ return { active:true, billable:true, active_for_reporting:true, highlight_parameter:false, start_new_page:false, price:0, running_cost:0, commission_allowed:true, priority:0, display_name:'', result_data_type:'NUMBER', input_control_type:'TEXTBOX', result_mode:'DIRECT', reference_mode:'SINGLE', flag_enabled:true, ref_lower:null, ref_upper:null, critical_low:null, critical_high:null, male_lower:null, male_upper:null, male_critical_low:null, male_critical_high:null, female_lower:null, female_upper:null, female_critical_low:null, female_critical_high:null, specimen_ids:[], options_text:'', formula_expression:'', formula_variables:[], allow_manual_override:false, decimal_places:2, rounding_mode:'NEAREST', number_format:'NONE', predefined_formula_key:'', output_operator:'+', output_constant:0, interpretation_enabled:false, interpretation_text:'', collection_rule:'NORMAL', fasting_hours:8, collection_gap_minutes:120, collection_dependency:'NONE', same_specimen_allowed:true, collection_instruction:'', reference_ranges:[] }; }
-  resetTest(){ this.test=this.emptyTest(); this.testCodeTouched = false; this.testDisplayNameTouched = false; this.testMasterStep = 0; this.closeOrderHelper(); this.formulaTestResults.set([]); this.formulaTestQuery=''; this.constantFormulaValue=''; this.selectedPredefinedFormula=''; this.egfrSourceTestId=null; this.interpretationEditorNeedsSync = true; }
-  goToTestStep(index:number){ this.testMasterStep = Math.max(0, Math.min(index, this.testMasterSteps.length - 1)); if(this.testMasterStep === 6) this.interpretationEditorNeedsSync = true; }
+  resetTest(){ this.test=this.emptyTest(); this.testCodeTouched = false; this.testDisplayNameTouched = false; this.testMasterStep = 0; this.closeOrderHelper(); this.formulaTestResults.set([]); this.formulaTestQuery=''; this.constantFormulaValue=''; this.selectedPredefinedFormula=''; this.egfrSourceTestId=null; }
+  goToTestStep(index:number){ this.testMasterStep = Math.max(0, Math.min(index, this.testMasterSteps.length - 1)); }
   nextTestStep(){ this.goToTestStep(this.testMasterStep + 1); }
   prevTestStep(){ this.goToTestStep(this.testMasterStep - 1); }
   syncInputTypeForDataType(){
@@ -1851,9 +1765,68 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
       this.test.allow_manual_override = true;
     }
   }
+  onReferenceModeChange(mode: string){
+    const next = String(mode || 'SINGLE').toUpperCase();
+    this.test.reference_mode = next === 'GENERAL' ? 'SINGLE' : next;
+    if(this.test.reference_mode === 'AGE_BASED'){
+      if(!Array.isArray(this.test.reference_ranges)) this.test.reference_ranges = [];
+      if(!this.test.reference_ranges.length) this.addReferenceRule();
+    }
+  }
+  onAgeRuleChanged(){ /* change detection for duplicate hints */ }
+  private normalizeAgeRuleGender(value:any){
+    const g = String(value || 'ALL').trim().toUpperCase();
+    if(g === 'MALE' || g === 'M') return 'MALE';
+    if(g === 'FEMALE' || g === 'F') return 'FEMALE';
+    if(g === 'OTHER' || g === 'OTHERS') return 'OTHER';
+    return 'ALL';
+  }
+  private normalizeAgeUnit(value:any){
+    const u = String(value || 'YEARS').trim().toUpperCase();
+    if(u.startsWith('DAY')) return 'DAYS';
+    if(u.startsWith('WEEK')) return 'WEEKS';
+    if(u.startsWith('MONTH')) return 'MONTHS';
+    return 'YEARS';
+  }
+  private ageRuleKey(rr:any){
+    const gender = this.normalizeAgeRuleGender(rr?.gender);
+    const unit = this.normalizeAgeUnit(rr?.age_unit);
+    const min = rr?.age_min === '' || rr?.age_min === null || rr?.age_min === undefined ? '' : String(Number(rr.age_min));
+    const max = rr?.age_max === '' || rr?.age_max === null || rr?.age_max === undefined ? '' : String(Number(rr.age_max));
+    return `${gender}|${unit}|${min}|${max}`;
+  }
+  isDuplicateAgeGenderRule(rr:any, index:number){
+    if(this.test.reference_mode !== 'AGE_BASED') return false;
+    const key = this.ageRuleKey(rr);
+    return (this.test.reference_ranges || []).some((other:any, i:number) => i !== index && this.ageRuleKey(other) === key);
+  }
+  duplicateAgeGenderRuleMessage(){
+    if(this.test.reference_mode !== 'AGE_BASED') return '';
+    const seen = new Set<string>();
+    for(const rr of (this.test.reference_ranges || [])){
+      const key = this.ageRuleKey(rr);
+      if(seen.has(key)) return 'Duplicate age + gender rule — each gender/age range/unit must be unique.';
+      seen.add(key);
+    }
+    return '';
+  }
   addReferenceRule(){
     if(!Array.isArray(this.test.reference_ranges)) this.test.reference_ranges = [];
-    this.test.reference_ranges.push({gender:'ALL', age_min:null, age_max:null, age_unit:'YEARS', lower_limit:null, upper_limit:null, reference_text:'', flag_enabled:true, critical_low:null, critical_high:null, is_active:true, display_order:(this.test.reference_ranges.length + 1) * 1000});
+    this.test.reference_ranges.push({
+      _uiKey: `ref-${Date.now()}-${this.test.reference_ranges.length}`,
+      gender:'ALL',
+      age_min: this.test.reference_mode === 'AGE_BASED' ? 0 : null,
+      age_max: this.test.reference_mode === 'AGE_BASED' ? 100 : null,
+      age_unit:'YEARS',
+      lower_limit:null,
+      upper_limit:null,
+      reference_text:'',
+      flag_enabled:true,
+      critical_low:null,
+      critical_high:null,
+      is_active:true,
+      display_order:(this.test.reference_ranges.length + 1) * 1000
+    });
   }
   trackReferenceRule(index:number, rr:any){ return rr?.id || rr?._uiKey || `${rr?.gender || 'ALL'}-${rr?.age_min ?? ''}-${rr?.age_max ?? ''}-${index}`; }
   private isPlainAllReferenceRule(r:any){
@@ -2013,38 +1986,10 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
     parts.pop();
     this.test.formula_expression = parts.join(' ');
   }
-  syncInterpretationEditorIfNeeded(){
-    const editor = this.interpretationEditor?.nativeElement;
-    if(!editor || !this.interpretationEditorNeedsSync) return;
-    const html = this.test.interpretation_text || '';
-    if(editor.innerHTML !== html) editor.innerHTML = html;
-    this.interpretationEditorNeedsSync = false;
-  }
-  onInterpretationInput(event: Event){
-    this.test.interpretation_text = this.normalizeRichInterpretationHtml((event.target as HTMLElement).innerHTML);
-    this.updateRichToolbarState();
-  }
-  focusInterpretationEditor(){ this.interpretationEditor?.nativeElement.focus(); }
-  updateInterpretationFromEditor(){
-    const editor = this.interpretationEditor?.nativeElement;
-    if(editor) this.test.interpretation_text = this.normalizeRichInterpretationHtml(editor.innerHTML);
-  }
-  hasMeaningfulRichText(html: string){
-    const text = String(html || '')
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/p>|<\/div>|<\/li>|<\/tr>/gi, '\n')
-      .replace(/<[^>]*>/g, '')
-      .replace(/&nbsp;/gi, ' ')
-      .replace(/&amp;/gi, '&')
-      .replace(/&lt;/gi, '<')
-      .replace(/&gt;/gi, '>')
-      .trim();
-    return !!text;
-  }
   normalizeRichInterpretationHtml(html: string){
     const doc = document.implementation.createHTMLDocument('interpretation');
     doc.body.innerHTML = html || '';
-    const fontSizeMap: Record<string, string> = { '1':'8px', '2':'10px', '3':'12px', '4':'14px', '5':'18px', '6':'24px', '7':'32px' };
+    const fontSizeMap: Record<string, string> = { '1':'8pt', '2':'10pt', '3':'12pt', '4':'14pt', '5':'18pt', '6':'24pt', '7':'32pt' };
     doc.body.querySelectorAll('font').forEach((font: Element) => {
       const span = doc.createElement('span');
       const styles: string[] = [];
@@ -2072,91 +2017,6 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
     });
     return doc.body.innerHTML.trim();
   }
-  formatInterpretation(command: string, value?: string){ this.focusInterpretationEditor(); document.execCommand(command, false, value || undefined); this.updateInterpretationFromEditor(); this.updateRichToolbarState(); }
-  setInterpretationFontSize(event: Event){ const select = event.target as HTMLSelectElement; if(select.value) this.formatInterpretation('fontSize', select.value); select.value = ''; }
-  setInterpretationColorValue(value: string){ if(value){ this.interpretationTextColour = value; this.formatInterpretation('foreColor', value); } }
-  setInterpretationBackgroundValue(value: string){ if(value){ this.interpretationHighlightColour = value; this.formatInterpretation('hiliteColor', value); } }
-  isSelectedColour(a:string,b:string){ return String(a || '').toLowerCase() === String(b || '').toLowerCase(); }
-  @HostListener('document:selectionchange')
-  onDocumentSelectionChange(){ this.updateRichToolbarState(false); }
-  private selectionInsideInterpretationEditor(){
-    const testEditor = this.interpretationEditor?.nativeElement;
-    const profileEditor = this.profileInterpretationEditor?.nativeElement;
-    const selection = document.getSelection();
-    if(!selection || selection.rangeCount === 0) return false;
-    const node = selection.anchorNode;
-    return !!node && ((!!testEditor && (node === testEditor || testEditor.contains(node))) || (!!profileEditor && (node === profileEditor || profileEditor.contains(node))));
-  }
-  updateRichToolbarState(force = true){
-    if(!force && !this.selectionInsideInterpretationEditor()) return;
-    try {
-      this.activeEditorCommands = {
-        bold: document.queryCommandState('bold'),
-        italic: document.queryCommandState('italic'),
-        underline: document.queryCommandState('underline'),
-        unorderedList: document.queryCommandState('insertUnorderedList'),
-        orderedList: document.queryCommandState('insertOrderedList')
-      };
-      this.selectedTextAlign = document.queryCommandState('justifyCenter') ? 'center'
-        : document.queryCommandState('justifyRight') ? 'right'
-        : document.queryCommandState('justifyFull') ? 'justify'
-        : 'left';
-    } catch { /* execCommand state is best-effort across Chromium versions */ }
-  }
-  insertInterpretationTable(){
-    const rows = Math.max(1, Math.min(12, Number(this.interpretationTableRows) || 2));
-    const cols = Math.max(1, Math.min(8, Number(this.interpretationTableCols) || 2));
-    const width = ['auto','35%','50%','75%','100%'].includes(this.interpretationTableWidth) ? this.interpretationTableWidth : '50%';
-    const align = ['left','center','right'].includes(this.interpretationTableAlign) ? this.interpretationTableAlign : 'center';
-    const borderMode = ['full','outer','none'].includes(this.interpretationTableBorder) ? this.interpretationTableBorder : 'full';
-    const margin = align === 'center' ? '8px auto' : align === 'right' ? '8px 0 8px auto' : '8px auto 8px 0';
-    const borderColour = '#94a3b8';
-    const tableBorder = borderMode === 'none' ? 'border:none;' : `border:1px solid ${borderColour};`;
-    const cellBorder = borderMode === 'full' ? `border:1px solid ${borderColour};` : 'border:none;';
-    const tableStyle = `width:${width};margin:${margin};border-collapse:collapse;${tableBorder}`;
-    const thStyle = `${cellBorder}padding:6px 8px;background:#eef4ff;font-weight:700;`;
-    const tdStyle = `${cellBorder}padding:6px 8px;`;
-    const header = '<thead><tr>' + Array.from({length: cols}, (_, i) => `<th style="${thStyle}">Header ${i + 1}</th>`).join('') + '</tr></thead>';
-    const body = '<tbody>' + Array.from({length: rows}, () => '<tr>' + Array.from({length: cols}, () => `<td style="${tdStyle}">&nbsp;</td>`).join('') + '</tr>').join('') + '</tbody>';
-    this.focusInterpretationEditor();
-    document.execCommand('insertHTML', false, `<table data-border-mode="${borderMode}" style="${tableStyle}">${header}${body}</table><p><br></p>`);
-    this.updateInterpretationFromEditor();
-  }
-  clearInterpretation(){ this.test.interpretation_text = ''; if(this.interpretationEditor?.nativeElement) this.interpretationEditor.nativeElement.innerHTML = ''; }
-  syncProfileInterpretationEditorIfNeeded(){
-    const editor = this.profileInterpretationEditor?.nativeElement;
-    if(!editor || !this.profileInterpretationEditorNeedsSync) return;
-    editor.innerHTML = this.profile.interpretation_text || '';
-    this.profileInterpretationEditorNeedsSync = false;
-  }
-  onProfileInterpretationInput(event: Event){
-    this.profile.interpretation_text = this.normalizeRichInterpretationHtml((event.target as HTMLElement).innerHTML);
-    this.updateRichToolbarState();
-  }
-  focusProfileInterpretationEditor(){ this.profileInterpretationEditor?.nativeElement.focus(); }
-  updateProfileInterpretationFromEditor(){
-    const editor = this.profileInterpretationEditor?.nativeElement;
-    if(editor) this.profile.interpretation_text = this.normalizeRichInterpretationHtml(editor.innerHTML);
-  }
-  formatProfileInterpretation(command: string, value?: string){ this.focusProfileInterpretationEditor(); document.execCommand(command, false, value || undefined); this.updateProfileInterpretationFromEditor(); this.updateRichToolbarState(); }
-  setProfileInterpretationFontSize(event: Event){ const select = event.target as HTMLSelectElement; if(select.value) this.formatProfileInterpretation('fontSize', select.value); select.value = ''; }
-  setProfileInterpretationColorValue(value: string){ if(value){ this.interpretationTextColour = value; this.formatProfileInterpretation('foreColor', value); } }
-  setProfileInterpretationBackgroundValue(value: string){ if(value){ this.interpretationHighlightColour = value; this.formatProfileInterpretation('hiliteColor', value); } }
-  insertProfileInterpretationTable(){
-    const rows = Math.max(1, Math.min(12, Number(this.interpretationTableRows) || 2));
-    const cols = Math.max(1, Math.min(8, Number(this.interpretationTableCols) || 2));
-    const width = ['auto','35%','50%','75%','100%'].includes(this.interpretationTableWidth) ? this.interpretationTableWidth : '50%';
-    const align = ['left','center','right'].includes(this.interpretationTableAlign) ? this.interpretationTableAlign : 'center';
-    const borderMode = ['full','outer','none'].includes(this.interpretationTableBorder) ? this.interpretationTableBorder : 'full';
-    const borderCss = borderMode === 'none' ? 'border:0;' : 'border:1px solid #475569;';
-    const cellBorder = borderMode === 'full' ? 'border:1px solid #475569;' : 'border:0;';
-    const margin = align === 'center' ? 'margin-left:auto;margin-right:auto;' : align === 'right' ? 'margin-left:auto;margin-right:0;' : 'margin-left:0;margin-right:auto;';
-    let html = `<table style="width:${width};${margin}${borderCss}border-collapse:collapse;"><tbody>`;
-    for(let r=0;r<rows;r++){ html += '<tr>'; for(let c=0;c<cols;c++) html += `<td style="${cellBorder}padding:4px 6px;min-width:40px;">&nbsp;</td>`; html += '</tr>'; }
-    html += '</tbody></table><p></p>';
-    this.focusProfileInterpretationEditor(); document.execCommand('insertHTML', false, html); this.updateProfileInterpretationFromEditor();
-  }
-  clearProfileInterpretation(){ this.profile.interpretation_text = ''; if(this.profileInterpretationEditor?.nativeElement) this.profileInterpretationEditor.nativeElement.innerHTML = ''; }
   usesOptions(){ return this.test.input_control_type === 'OPTION'; }
   isSpecimenSelected(id:number){ return (this.test.specimen_ids || []).map((x:any)=>+x).includes(+id); }
   toggleSpecimen(id:number){ const set = new Set((this.test.specimen_ids || []).map((x:any)=>+x)); set.has(+id) ? set.delete(+id) : set.add(+id); this.test.specimen_ids = Array.from(set); }
@@ -2533,7 +2393,6 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
     this.profileTestPickerResults = [];
     this.profileNestedPickerResults = [];
     this.profileMasterStep = 0;
-    this.profileInterpretationEditorNeedsSync = true;
   }
   async backToProfileList(force=false){
     if(!force){
@@ -2547,7 +2406,7 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
     this.resetProfile();
     await this.reload();
   }
-  goToProfileStep(index:number){ this.profileMasterStep = Math.max(0, Math.min(index, this.profileMasterSteps.length - 1)); if(this.profileMasterStep === 2) this.profileInterpretationEditorNeedsSync = true; }
+  goToProfileStep(index:number){ this.profileMasterStep = Math.max(0, Math.min(index, this.profileMasterSteps.length - 1)); }
   profileTestSearchResults(){
     return this.profileTestPickerResults;
   }
@@ -2769,7 +2628,6 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
     this.profileCodeTouched = true;
     this.profileDisplayNameTouched = true;
     this.profileMasterStep = 0;
-    this.profileInterpretationEditorNeedsSync = true;
   }
   testName(id:number){
     const t = this.tests().find(t=>+t.id===+id);
@@ -2778,13 +2636,11 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
   async saveProfile(){
     // Always pull the current profile editor HTML before validation and save.
     // Keep interpretation_enabled controlled only by the Profile Master checkbox.
-    this.updateProfileInterpretationFromEditor();
     this.profile.interpretation_text = this.normalizeRichInterpretationHtml(this.profile.interpretation_text || '');
     if(!String(this.profile.code || '').trim() || !String(this.profile.name || '').trim() || !String(this.profile.display_name || '').trim()) { await this.showMasterAlert('Profile details required', 'Enter profile code, profile name, and profile display name before saving.'); return; }
     if(!this.profileItems().length) { await this.showMasterAlert('Profile items required', 'Add at least one test, nested profile, or manual side header.'); return; }
-    this.updateProfileInterpretationFromEditor();
     this.profile.interpretation_text = this.normalizeRichInterpretationHtml(this.profile.interpretation_text || '');
-    if(this.profile.interpretation_enabled && !String(this.profile.interpretation_text || '').replace(/<[^>]*>/g, '').trim()) { await this.showMasterAlert('Profile interpretation required', 'Enter profile interpretation text or disable interpretation before saving.'); this.goToProfileStep(2); return; }
+    if(this.profile.interpretation_enabled && !hasNarrativeContent(this.profile.interpretation_text)) { await this.showMasterAlert('Profile interpretation required', 'Enter profile interpretation text or disable interpretation before saving.'); this.goToProfileStep(2); return; }
     if(String(this.profile.running_cost_mode || 'AUTO').toUpperCase() === 'MANUAL' && (+this.profile.running_cost || 0) < 0) { await this.showMasterAlert('Profile running cost invalid', 'Manual profile running cost must be zero or more.'); this.goToProfileStep(0); return; }
     if(this.profileFormMode === 'edit' && this.profileUpdateTargets.billing){
       if(!this.profileUpdateTargets.billingFromDate || !this.profileUpdateTargets.billingToDate){
@@ -2822,7 +2678,7 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
     await this.loadProfilesPage();
     this.changed.emit();
   }
-  resetProfile(){ this.profile={active:true,billable:true,active_for_reporting:true,show_profile_name:true,ordering_mode:'MANUAL',price:0,running_cost:0,running_cost_mode:'AUTO',priority:0,billing_order:0,report_order:0,search_keywords:'',display_name:'',department_id:0,interpretation_enabled:false,interpretation_text:'',items:[]}; this.profileUpdateTargets = { master:true, linkedProfiles:true, billing:false, billingFromDate:this.todayIso(), billingToDate:this.todayIso() }; this.profileCodeTouched = false; this.profileDisplayNameTouched = false; this.profileMasterStep = 0; this.profileInterpretationEditorNeedsSync = true; this.closeProfileOrderHelper(); }
+  resetProfile(){ this.profile={active:true,billable:true,active_for_reporting:true,show_profile_name:true,ordering_mode:'MANUAL',price:0,running_cost:0,running_cost_mode:'AUTO',priority:0,billing_order:0,report_order:0,search_keywords:'',display_name:'',department_id:0,interpretation_enabled:false,interpretation_text:'',items:[]}; this.profileUpdateTargets = { master:true, linkedProfiles:true, billing:false, billingFromDate:this.todayIso(), billingToDate:this.todayIso() }; this.profileCodeTouched = false; this.profileDisplayNameTouched = false; this.profileMasterStep = 0; this.closeProfileOrderHelper(); }
   editDepartment(d:any){
     this.department = { ...d, page_break_after: !!d.page_break_after, active: this.isDepartmentActive(d) };
     this.departmentOriginalName = String(d?.name || '').trim();
@@ -2839,13 +2695,26 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
     const all = refs.find((r:any)=>r.gender === 'ALL') || refs[0] || {};
     const male = refs.find((r:any)=>r.gender === 'MALE') || {};
     const female = refs.find((r:any)=>r.gender === 'FEMALE') || {};
+    const hasAgeRules = refs.some((r:any) =>
+      (r?.age_min !== null && r?.age_min !== undefined && r?.age_min !== '')
+      || (r?.age_max !== null && r?.age_max !== undefined && r?.age_max !== '')
+    );
+    const hasMaleFemaleOnly = !hasAgeRules && refs.some((r:any)=>['MALE','FEMALE'].includes(String(r.gender || '').toUpperCase()));
+    const detectedMode = String(t.reference_mode || '').toUpperCase() === 'AGE_BASED' || hasAgeRules
+      ? 'AGE_BASED'
+      : (String(t.reference_mode || '').toUpperCase() === 'MALE_FEMALE' || hasMaleFemaleOnly ? 'MALE_FEMALE' : 'SINGLE');
     const editableRules = (t.reference_ranges || [])
-      .map((r:any, i:number)=>({...r, _uiKey: r.id || `ref-${i}-${Date.now()}`, gender:r.gender || 'ALL', age_unit:r.age_unit || 'YEARS'}))
-      // Plain ALL row is the main General Reference fields above. Do not show it again under Age / Gender Rules; otherwise delete appears to fail because save recreates the main ALL row from the top fields.
-      .filter((r:any)=>!this.isPlainAllReferenceRule(r));
+      .map((r:any, i:number)=>({
+        ...r,
+        _uiKey: r.id || `ref-${i}-${Date.now()}`,
+        gender: this.normalizeAgeRuleGender(r.gender || 'ALL'),
+        age_unit: this.normalizeAgeUnit(r.age_unit || 'YEARS')
+      }))
+      // Plain ALL row is the main General Reference fields above (not for age-based mode).
+      .filter((r:any)=> detectedMode === 'AGE_BASED' ? true : !this.isPlainAllReferenceRule(r));
     const normalizedInputType = ['SEARCH_SELECT','SEARCHSELECT','DROPDOWN','RADIO','CHECKBOX','SELECT','OPTION_SELECT'].includes(String(t.input_control_type || '').trim().toUpperCase().replace(/[- ]+/g, '_')) ? 'OPTION' : String(t.input_control_type || 'TEXTBOX').trim().toUpperCase();
     this.test={...this.emptyTest(), ...t, input_control_type: normalizedInputType, display_name: t.display_name || t.name || '', reference_ranges: editableRules,
-      reference_mode: refs.some((r:any)=>['MALE','FEMALE'].includes(r.gender)) ? 'MALE_FEMALE' : 'SINGLE',
+      reference_mode: detectedMode,
       flag_enabled: all.flag_enabled !== 0,
       ref_lower: all.lower_limit, ref_upper: all.upper_limit, reference_text: all.reference_text || t.normal_range || '', critical_low: all.critical_low, critical_high: all.critical_high,
       male_lower: male.lower_limit, male_upper: male.upper_limit, male_reference_text: male.reference_text || '', male_critical_low: male.critical_low, male_critical_high: male.critical_high,
@@ -2872,7 +2741,6 @@ export class MastersPageComponent implements OnInit, AfterViewChecked, OnDestroy
     this.egfrSourceTestId = +savedEgfrSource?.source_test_id || null;
     this.testCodeTouched = true;
     this.testDisplayNameTouched = true;
-    this.interpretationEditorNeedsSync = true;
   }
 
   private resolvePredefinedFormulaKey(t:any): string {

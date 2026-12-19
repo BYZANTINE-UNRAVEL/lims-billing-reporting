@@ -97,6 +97,17 @@
               <span class="status-pill patient-id-pill" [ngClass]="editingBillNo ? billNoPaymentClass() : null">{{ editingBillNo ? 'Editing ' + editingBillNo : (bill.patient.patient_no || 'New patient ID will be generated') }}</span>
             </div>
 
+            <div class="bill-date-row">
+              <span class="bill-date-label">Bill date &amp; time</span>
+              <input type="date" [(ngModel)]="billDateEdit.date" (ngModelChange)="billDateChanged = true" [disabled]="isCancelledBill()" aria-label="Bill date">
+              <select [(ngModel)]="billDateEdit.hour" (ngModelChange)="billDateChanged = true" [disabled]="isCancelledBill()" aria-label="Bill hour"><option *ngFor="let h of billHourOptions" [ngValue]="h">{{ h }}</option></select>
+              <span>:</span>
+              <select [(ngModel)]="billDateEdit.minute" (ngModelChange)="billDateChanged = true" [disabled]="isCancelledBill()" aria-label="Bill minute"><option *ngFor="let m of billMinuteOptions" [ngValue]="m">{{ m }}</option></select>
+              <select [(ngModel)]="billDateEdit.meridiem" (ngModelChange)="billDateChanged = true" [disabled]="isCancelledBill()" aria-label="Bill AM or PM"><option value="AM">AM</option><option value="PM">PM</option></select>
+              <small>{{ billDatePreview() }}<ng-container *ngIf="billDateChanged && editingBillId"> · press Update Bill to save</ng-container><ng-container *ngIf="!billDateChanged && !editingBillId"> · current time</ng-container></small>
+              <button class="btn secondary tiny" type="button" *ngIf="billDateChanged && !editingBillId" (click)="useCurrentBillTime()">Use current time</button>
+            </div>
+
             <div class="patient-lookup-row">
               <div class="patient-lookup-search-bar">
                 <select class="patient-search-field" [(ngModel)]="patientSearchField" (ngModelChange)="onPatientSearchFieldChange()" aria-label="Search by">

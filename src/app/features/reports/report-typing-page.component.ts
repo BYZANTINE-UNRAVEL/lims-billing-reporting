@@ -48,7 +48,7 @@ type WhatsAppHandoffState = {
 } | null;
 type ApprovedAction = 'VIEW' | 'PDF' | 'PRINT' | 'EMAIL' | 'WHATSAPP' | 'SMS';
 type SingleTestPlacement = 'TOP' | 'DEPARTMENT' | 'CUSTOM';
-type ApprovedActionState = { action: ApprovedAction; sourceReportId: number; reports: any[]; pending: any[]; showProfileName: boolean; showSubHeader: boolean; withBackground: boolean; signatures: any[]; mergeMode: 'MERGE' | 'SEPARATE'; printGrouping: 'BILL' | 'REPORT'; singleTestPlacement: SingleTestPlacement; singleTestPlacementCustomAvailable: boolean; error: string } | null;
+type ApprovedActionState = { action: ApprovedAction; sourceReportId: number; reports: any[]; pending: any[]; showProfileName: boolean; showSubHeader: boolean; withBackground: boolean; includeCoverPage: boolean; coverPageAvailable: boolean; signatures: any[]; mergeMode: 'MERGE' | 'SEPARATE'; printGrouping: 'BILL' | 'REPORT'; singleTestPlacement: SingleTestPlacement; singleTestPlacementCustomAvailable: boolean; error: string } | null;
 type EmailRecipientChoice = { key: 'consultant' | 'institution'; label: string; email: string };
 type EmailComposeState = {
   reportId: number;
@@ -416,12 +416,12 @@ type HistoryState = {
             <section class="output-column settings-column">
               <div class="output-column-head"><div><h4>Output settings</h4><p>Choose how the final document should be prepared.</p></div></div>
               <div class="compact-setting-block" *ngIf="approvedSelectedCount(a)>1"><div class="setting-title"><b>Merge or separate</b></div><div class="choice-card-grid compact-choice-grid"><label [class.active]="a.mergeMode==='MERGE'"><input type="radio" value="MERGE" [formControl]="fieldControl(a,'mergeMode')"><span><b>Merge into one document</b></span></label><label [class.active]="a.mergeMode==='SEPARATE'"><input type="radio" value="SEPARATE" [formControl]="fieldControl(a,'mergeMode')"><span><b>Keep reports separate</b></span></label></div></div>
-              <div class="compact-setting-block"><div class="setting-title"><b>Document appearance</b><small>Header is always included.</small></div><div class="choice-card-grid compact-choice-grid"><label [class.active]="a.withBackground"><input type="radio" name="documentAppearance" [value]="true" [formControl]="fieldControl(a,'withBackground')"><span><b>With background</b></span></label><label [class.active]="!a.withBackground"><input type="radio" name="documentAppearance" [value]="false" [formControl]="fieldControl(a,'withBackground')"><span><b>Without background</b></span></label></div></div>
+              <div class="compact-setting-block"><div class="setting-title"><b>Document appearance</b><small>Header is always included.</small></div><div class="choice-card-grid compact-choice-grid"><label [class.active]="a.withBackground"><input type="radio" name="documentAppearance" [value]="true" [formControl]="fieldControl(a,'withBackground')"><span><b>With background</b></span></label><label [class.active]="!a.withBackground"><input type="radio" name="documentAppearance" [value]="false" [formControl]="fieldControl(a,'withBackground')"><span><b>Without background</b></span></label></div></div><div class="compact-setting-block"><div class="setting-title"><b>Cover page</b><small>{{a.coverPageAvailable ? 'Starts from Report Settings. This choice applies only to this print, export, email, or WhatsApp.' : 'Upload a cover image in Report Settings, then it can be included here.'}}</small></div><label class="signature-rich-include" [class.active]="a.includeCoverPage" [class.off]="!a.includeCoverPage"><input type="checkbox" [formControl]="coverPageControl(a)"><span class="signature-row-copy"><b>Include cover page</b><small>{{a.coverPageAvailable ? (a.includeCoverPage ? 'Printed as page 1' : 'Not included this time') : 'No cover image set'}}</small></span></label></div>
               <div class="compact-setting-block"><div class="setting-title"><b>Single tests position</b><small>{{a.singleTestPlacementCustomAvailable ? 'Typing order was customized. Choose Custom to keep it, or Beginning/End to override for this print.' : 'Applied inside each department.'}}</small></div><div class="choice-card-grid compact-choice-grid" [class.three]="a.singleTestPlacementCustomAvailable"><label [class.active]="a.singleTestPlacement==='TOP'"><input type="radio" name="singleTestPlacement" value="TOP" [formControl]="fieldControl(a,'singleTestPlacement')"><span><b>At the beginning</b></span></label><label [class.active]="a.singleTestPlacement==='DEPARTMENT'"><input type="radio" name="singleTestPlacement" value="DEPARTMENT" [formControl]="fieldControl(a,'singleTestPlacement')"><span><b>At the end</b></span></label><label *ngIf="a.singleTestPlacementCustomAvailable" [class.active]="a.singleTestPlacement==='CUSTOM'"><input type="radio" name="singleTestPlacement" value="CUSTOM" [formControl]="fieldControl(a,'singleTestPlacement')"><span><b>Custom</b><small>As arranged in report typing</small></span></label></div></div>
               <div class="compact-setting-block" *ngIf="a.signatures.length"><div class="setting-title"><b>Signatures</b><small>All Report Settings signs. Include each sign and choose image + text, image only, or text only.</small></div><div class="signature-rich-list"><article class="signature-rich-card" *ngFor="let sign of a.signatures" [class.active]="sign.selected" [class.off]="!sign.selected"><label class="signature-rich-include"><input type="checkbox" [formControl]="approvedSignatureControl(sign)"><span class="signature-row-copy"><b>{{sign.label}}</b><small>{{sign.hasImage ? 'Image available' : 'No image uploaded'}}</small></span><em>{{sign.selected ? (sign.contentMode==='TEXT_ONLY' ? 'Text only' : sign.contentMode==='IMAGE_ONLY' ? 'Image only' : 'Image + text') : 'Excluded'}}</em></label><div class="choice-card-grid compact-choice-grid signature-content-grid three" *ngIf="sign.selected"><label [class.active]="sign.contentMode==='IMAGE_TEXT'"><input type="radio" [name]="'signContent-' + sign.id" value="IMAGE_TEXT" [formControl]="fieldControl(sign,'contentMode')"><span><b>Image + text</b></span></label><label [class.active]="sign.contentMode==='IMAGE_ONLY'"><input type="radio" [name]="'signContent-' + sign.id" value="IMAGE_ONLY" [formControl]="fieldControl(sign,'contentMode')"><span><b>Image only</b></span></label><label [class.active]="sign.contentMode==='TEXT_ONLY'"><input type="radio" [name]="'signContent-' + sign.id" value="TEXT_ONLY" [formControl]="fieldControl(sign,'contentMode')"><span><b>Text only</b></span></label></div></article></div></div>
               <div class="notice danger" *ngIf="a.error">{{a.error}}</div>
             </section>
-            <aside class="output-column preview-column"><div class="preview-card"><div class="preview-document-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"></path><path d="M14 3v5h5M10 12h5M10 16h5"></path></svg></div><h4>Preview summary</h4><div class="preview-summary-row"><span>Reports</span><b>{{approvedSelectedCount(a)}} selected</b></div><div class="preview-summary-row"><span>Output</span><b>{{a.mergeMode==='MERGE' ? 'Merged document' : 'Separate reports'}}</b></div><div class="preview-summary-row"><span>Background</span><b>{{a.withBackground ? 'Enabled' : 'Plain'}}</b></div><div class="preview-summary-row"><span>Single tests</span><b>{{singleTestPlacementLabel(a.singleTestPlacement)}}</b></div><div class="preview-summary-row" *ngIf="a.signatures.length"><span>Signatures</span><b>{{approvedSelectedSignatures(a).length}} included</b></div><div class="preview-summary-row" *ngIf="approvedSelectedSignatures(a).length"><span>Sign content</span><b>{{signatureContentSummary(a)}}</b></div></div></aside>
+            <aside class="output-column preview-column"><div class="preview-card"><div class="preview-document-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"></path><path d="M14 3v5h5M10 12h5M10 16h5"></path></svg></div><h4>Preview summary</h4><div class="preview-summary-row"><span>Reports</span><b>{{approvedSelectedCount(a)}} selected</b></div><div class="preview-summary-row"><span>Output</span><b>{{a.mergeMode==='MERGE' ? 'Merged document' : 'Separate reports'}}</b></div><div class="preview-summary-row"><span>Background</span><b>{{a.withBackground ? 'Enabled' : 'Plain'}}</b></div><div class="preview-summary-row"><span>Cover page</span><b>{{a.includeCoverPage ? 'Included' : 'Not included'}}</b></div><div class="preview-summary-row"><span>Single tests</span><b>{{singleTestPlacementLabel(a.singleTestPlacement)}}</b></div><div class="preview-summary-row" *ngIf="a.signatures.length"><span>Signatures</span><b>{{approvedSelectedSignatures(a).length}} included</b></div><div class="preview-summary-row" *ngIf="approvedSelectedSignatures(a).length"><span>Sign content</span><b>{{signatureContentSummary(a)}}</b></div></div></aside>
           </div>
           <footer class="output-modal-footer"><div class="output-footer-summary"><b>{{approvedSelectedCount(a)}} report{{approvedSelectedCount(a)===1 ? '' : 's'}} selected</b><small>{{a.mergeMode==='MERGE' ? 'Will be merged into one document' : 'Will be generated separately'}}</small></div><div class="output-footer-actions"><button class="btn ghost" type="button" (click)="approvedActionState.set(null)">Cancel</button><button class="btn primary output-primary-action" type="button" [class.whatsapp-solid]="a.action==='WHATSAPP'" (click)="confirmApprovedAction()" [disabled]="busy() || approvedSelectedCount(a)===0">{{approvedActionButton(a.action)}}</button></div></footer>
         </div>
@@ -806,6 +806,10 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
   private readonly reactiveGroups = new WeakMap<object, FormGroup>();
   private readonly controlCallbacks = new WeakMap<FormControl<any>, (value:any)=>void>();
   private readonly searchControls = new WeakMap<object, FormControl<string>>();
+  private readonly collectionTimeGroups = new WeakMap<object, FormGroup>();
+  private readonly reportedTimeGroups = new WeakMap<object, FormGroup>();
+  readonly collectionHourOptions = Array.from({ length: 12 }, (_, i) => i + 1);
+  readonly collectionMinuteOptions = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
   private readonly searchSelectEngine = new SearchSelectInputEngine();
   private resultPanelCloseTimers: Record<string, any> = {};
   outsourceVendors: any[] = [];
@@ -1133,6 +1137,229 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
 
 
   openDatePicker(event: Event) { openNativeDatePicker(event); }
+
+  ensureReportCollectionDateTime(report: any): string {
+    const current = DateTimeSettingsService.toInputDateTime(report?.collected_at);
+    if (current) {
+      report.collected_at = current;
+      return current;
+    }
+    const fallback = DateTimeSettingsService.toInputDateTime(report?._collected_at_baseline || report?.bill_date) || DateTimeSettingsService.nowInputValue();
+    report.collected_at = fallback;
+    return fallback;
+  }
+  private reportCollectionTimeParts(report: any): { date: string; hour24: number; minute: string } {
+    const raw = String(this.ensureReportCollectionDateTime(report) || '').trim();
+    const match = raw.match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}):(\d{2})/);
+    if (match) return { date: match[1], hour24: Number(match[2]) || 0, minute: match[3] };
+    const now = DateTimeSettingsService.nowInputValue();
+    const fallback = now.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/);
+    return { date: fallback?.[1] || '', hour24: Number(fallback?.[2] || 0), minute: fallback?.[3] || '00' };
+  }
+  private writeReportCollectionDateTime(report: any, date: string, hour24: number, minute: string) {
+    if (!report._collected_at_baseline) report._collected_at_baseline = DateTimeSettingsService.toInputDateTime(report.collected_at) || report.collected_at;
+    const hour = Math.max(0, Math.min(23, Number(hour24) || 0));
+    const minutes = String(minute || '00').padStart(2, '0').slice(0, 2);
+    const day = String(date || '').slice(0, 10) || DateTimeSettingsService.nowInputValue().slice(0, 10);
+    report.collected_at = `${day}T${String(hour).padStart(2, '0')}:${minutes}`;
+    report.collected_at_overridden = 1;
+    report.collected_time_source = 'CURRENT';
+    report._collected_source_dirty = true;
+  }
+  setReportCollectionDateOnly(report: any, value: string) {
+    const parts = this.reportCollectionTimeParts(report);
+    this.writeReportCollectionDateTime(report, String(value || '').slice(0, 10), parts.hour24, parts.minute);
+  }
+  setReportCollectionHour12(report: any, value: number) {
+    const parts = this.reportCollectionTimeParts(report);
+    const hour12 = Math.max(1, Math.min(12, Number(value) || 12));
+    let hour24 = hour12 % 12;
+    if (parts.hour24 >= 12) hour24 += 12;
+    this.writeReportCollectionDateTime(report, parts.date, hour24, parts.minute);
+  }
+  setReportCollectionMinute(report: any, value: string | number) {
+    const parts = this.reportCollectionTimeParts(report);
+    this.writeReportCollectionDateTime(report, parts.date, parts.hour24, String(value ?? '00'));
+  }
+  setReportCollectionAmPm(report: any, value: string) {
+    const parts = this.reportCollectionTimeParts(report);
+    const hour12 = parts.hour24 % 12 || 12;
+    let hour24 = hour12 % 12;
+    if (String(value || '').toUpperCase() === 'PM') hour24 += 12;
+    this.writeReportCollectionDateTime(report, parts.date, hour24, parts.minute);
+  }
+  collectionTimeForm(report: any): FormGroup {
+    const parts = this.reportCollectionTimeParts(report);
+    const current = {
+      date: parts.date,
+      hour: parts.hour24 % 12 || 12,
+      minute: parts.minute,
+      meridiem: parts.hour24 >= 12 ? 'PM' : 'AM'
+    };
+    let group = this.collectionTimeGroups.get(report);
+    if (!group) {
+      group = new FormGroup({
+        date: new FormControl(current.date, { nonNullable: true }),
+        hour: new FormControl<number>(current.hour, { nonNullable: true }),
+        minute: new FormControl(current.minute, { nonNullable: true }),
+        meridiem: new FormControl(current.meridiem, { nonNullable: true })
+      });
+      group.controls['date'].valueChanges.subscribe(value => this.setReportCollectionDateOnly(report, value));
+      group.controls['hour'].valueChanges.subscribe(value => this.setReportCollectionHour12(report, +value));
+      group.controls['minute'].valueChanges.subscribe(value => this.setReportCollectionMinute(report, value));
+      group.controls['meridiem'].valueChanges.subscribe(value => this.setReportCollectionAmPm(report, value));
+      this.collectionTimeGroups.set(report, group);
+    }
+    const raw = group.getRawValue();
+    if (raw.date !== current.date || raw.hour !== current.hour || raw.minute !== current.minute || raw.meridiem !== current.meridiem) {
+      group.setValue(current, { emitEvent: false });
+    }
+    return group;
+  }
+  reportCollectionDateTimeLabel(report: any) {
+    this.ensureReportCollectionDateTime(report);
+    const parts = this.reportCollectionTimeParts(report);
+    const hour12 = parts.hour24 % 12 || 12;
+    return `${DateTimeSettingsService.date(report.collected_at)} ${String(hour12).padStart(2, '0')}:${parts.minute} ${parts.hour24 >= 12 ? 'PM' : 'AM'}`;
+  }
+  reportCollectedSourceLabel(report: any): string {
+    if (this.isCollectedSource(report, 'CURRENT')) return 'Active: Current';
+    if (this.isCollectedSource(report, 'COLLECTED')) return 'Active: Collected · from billing';
+    return 'Active: Custom';
+  }
+  isCollectedSource(report: any, source: 'COLLECTED' | 'CURRENT'): boolean {
+    if (source === 'CURRENT') return !!report?.collected_at_overridden && String(report?.collected_time_source || '').toUpperCase() === 'CURRENT';
+    return !report?.collected_at_overridden;
+  }
+  setReportCollectedSource(report: any, source: 'COLLECTED' | 'CURRENT') {
+    report.collected_time_source = source;
+    report._collected_source_dirty = true;
+    if (source === 'COLLECTED') {
+      report.collected_at_overridden = 0;
+      const baseline = DateTimeSettingsService.toInputDateTime(report._collected_at_baseline);
+      if (baseline) report.collected_at = baseline;
+      return;
+    }
+    report.collected_at = DateTimeSettingsService.nowInputValue();
+    report.collected_at_overridden = 1;
+  }
+  ensureReportReportedDateTime(report: any): string {
+    if (report?.reported_at_overridden) {
+      const current = DateTimeSettingsService.toInputDateTime(report?.reported_at);
+      if (current) {
+        report.reported_at = current;
+        return current;
+      }
+    }
+    const source = String(report?.reported_time_source || 'CREATED').toUpperCase();
+    if (source === 'PRINTED') {
+      const preview = DateTimeSettingsService.nowInputValue();
+      report.reported_at = preview;
+      return preview;
+    }
+    const created = DateTimeSettingsService.toInputDateTime(report?.created_at || report?.createdAt) || DateTimeSettingsService.nowInputValue();
+    report.reported_at = created;
+    return created;
+  }
+  private reportReportedTimeParts(report: any): { date: string; hour24: number; minute: string } {
+    const raw = String(this.ensureReportReportedDateTime(report) || '').trim();
+    const match = raw.match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}):(\d{2})/);
+    if (match) return { date: match[1], hour24: Number(match[2]) || 0, minute: match[3] };
+    const now = DateTimeSettingsService.nowInputValue();
+    const fallback = now.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/);
+    return { date: fallback?.[1] || '', hour24: Number(fallback?.[2] || 0), minute: fallback?.[3] || '00' };
+  }
+  private writeReportReportedDateTime(report: any, date: string, hour24: number, minute: string) {
+    const hour = Math.max(0, Math.min(23, Number(hour24) || 0));
+    const minutes = String(minute || '00').padStart(2, '0').slice(0, 2);
+    const day = String(date || '').slice(0, 10) || DateTimeSettingsService.nowInputValue().slice(0, 10);
+    report.reported_at = `${day}T${String(hour).padStart(2, '0')}:${minutes}`;
+    report.reported_at_overridden = 1;
+    report.reported_time_source = 'CURRENT';
+    report._reported_at_clear = false;
+    report._reported_source_dirty = true;
+  }
+  setReportReportedDateOnly(report: any, value: string) {
+    const parts = this.reportReportedTimeParts(report);
+    this.writeReportReportedDateTime(report, String(value || '').slice(0, 10), parts.hour24, parts.minute);
+  }
+  setReportReportedHour12(report: any, value: number) {
+    const parts = this.reportReportedTimeParts(report);
+    const hour12 = Math.max(1, Math.min(12, Number(value) || 12));
+    let hour24 = hour12 % 12;
+    if (parts.hour24 >= 12) hour24 += 12;
+    this.writeReportReportedDateTime(report, parts.date, hour24, parts.minute);
+  }
+  setReportReportedMinute(report: any, value: string | number) {
+    const parts = this.reportReportedTimeParts(report);
+    this.writeReportReportedDateTime(report, parts.date, parts.hour24, String(value ?? '00'));
+  }
+  setReportReportedAmPm(report: any, value: string) {
+    const parts = this.reportReportedTimeParts(report);
+    const hour12 = parts.hour24 % 12 || 12;
+    let hour24 = hour12 % 12;
+    if (String(value || '').toUpperCase() === 'PM') hour24 += 12;
+    this.writeReportReportedDateTime(report, parts.date, hour24, parts.minute);
+  }
+  reportedTimeForm(report: any): FormGroup {
+    const parts = this.reportReportedTimeParts(report);
+    const current = {
+      date: parts.date,
+      hour: parts.hour24 % 12 || 12,
+      minute: parts.minute,
+      meridiem: parts.hour24 >= 12 ? 'PM' : 'AM'
+    };
+    let group = this.reportedTimeGroups.get(report);
+    if (!group) {
+      group = new FormGroup({
+        date: new FormControl(current.date, { nonNullable: true }),
+        hour: new FormControl<number>(current.hour, { nonNullable: true }),
+        minute: new FormControl(current.minute, { nonNullable: true }),
+        meridiem: new FormControl(current.meridiem, { nonNullable: true })
+      });
+      group.controls['date'].valueChanges.subscribe(value => this.setReportReportedDateOnly(report, value));
+      group.controls['hour'].valueChanges.subscribe(value => this.setReportReportedHour12(report, +value));
+      group.controls['minute'].valueChanges.subscribe(value => this.setReportReportedMinute(report, value));
+      group.controls['meridiem'].valueChanges.subscribe(value => this.setReportReportedAmPm(report, value));
+      this.reportedTimeGroups.set(report, group);
+    }
+    const raw = group.getRawValue();
+    if (raw.date !== current.date || raw.hour !== current.hour || raw.minute !== current.minute || raw.meridiem !== current.meridiem) {
+      group.setValue(current, { emitEvent: false });
+    }
+    return group;
+  }
+  reportReportedDateTimeLabel(report: any) {
+    this.ensureReportReportedDateTime(report);
+    const parts = this.reportReportedTimeParts(report);
+    const hour12 = parts.hour24 % 12 || 12;
+    return `${DateTimeSettingsService.date(report.reported_at)} ${String(hour12).padStart(2, '0')}:${parts.minute} ${parts.hour24 >= 12 ? 'PM' : 'AM'}`;
+  }
+  reportReportedSourceLabel(report: any): string {
+    if (this.isReportedSource(report, 'CURRENT')) return 'Active: Current';
+    if (this.isReportedSource(report, 'PRINTED')) return 'Active: Printed';
+    if (this.isReportedSource(report, 'CREATED')) return 'Active: Reported (saved)';
+    return 'Active: Custom';
+  }
+  isReportedSource(report: any, source: 'CREATED' | 'PRINTED' | 'CURRENT'): boolean {
+    if (source === 'CURRENT') return !!report?.reported_at_overridden || String(report?.reported_time_source || '').toUpperCase() === 'CURRENT';
+    if (report?.reported_at_overridden) return false;
+    return String(report?.reported_time_source || 'CREATED').toUpperCase() === source;
+  }
+  setReportReportedSource(report: any, source: 'CREATED' | 'PRINTED' | 'CURRENT') {
+    report._reported_source_dirty = true;
+    if (source === 'CURRENT') {
+      report.reported_at = DateTimeSettingsService.nowInputValue();
+      report.reported_at_overridden = 1;
+      report._reported_at_clear = false;
+      report.reported_time_source = 'CURRENT';
+      return;
+    }
+    report.reported_time_source = source;
+    report.reported_at_overridden = 0;
+    report._reported_at_clear = true;
+    this.ensureReportReportedDateTime(report);
+  }
 
   setQueueDatePreset(key: keyof ReturnType<typeof dateRangePresets>) {
     const range = dateRangePresets()[key];
@@ -1925,8 +2152,14 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     const printDefaults = await this.loadPrintDefaults();
     const placementInfo = this.analyzeSingleTestPlacement(source?.safeItems || source?.items || [], printDefaults.singleTestPlacement);
     let signatures:any[] = [];
+    let coverPageAvailable = false;
+    let includeCoverPage = false;
     try {
       const settings:any = await window.limsApi.getSettings();
+      const coverPath = String(settings?.['report.simple.coverPageImagePath'] || '').trim();
+      const coverFlag = String(settings?.['report.simple.coverPageEnabled'] || '').trim().toLowerCase();
+      coverPageAvailable = !!coverPath;
+      includeCoverPage = coverPageAvailable && (coverFlag === 'true' || coverFlag === '1' || coverFlag === 'yes' || coverFlag === 'on');
       const parsed = JSON.parse(String(settings?.['report.simple.signatureRowsJson'] || '[]'));
       const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.signatures) ? parsed.signatures : [];
       signatures = rows
@@ -1954,6 +2187,8 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       showProfileName: true,
       showSubHeader: true,
       withBackground: printDefaults.withBackground,
+      includeCoverPage,
+      coverPageAvailable,
       signatures,
       mergeMode: printDefaults.mergeMode || (defaultPrintGrouping === 'BILL' ? 'MERGE' : 'SEPARATE'),
       printGrouping: defaultPrintGrouping,
@@ -2054,6 +2289,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     return parts.join(' · ') || 'Image + text';
   }
   approvedSignatureControl(sign:any): FormControl { return this.fieldControl(sign,'selected') as FormControl; }
+  coverPageControl(state:any): FormControl { return this.setControlDisabled(this.fieldControl(state,'includeCoverPage'), !state?.coverPageAvailable); }
   private buildApprovedOutputOptions(state:any, selected:any[]) {
     const selectedSigns = (state.signatures || []).filter((x:any)=>x.selected);
     const signature_content: Record<string, 'IMAGE_TEXT' | 'IMAGE_ONLY' | 'TEXT_ONLY'> = {};
@@ -2065,6 +2301,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
       show_sub_header: state.showSubHeader,
       show_header: true,
       withBackground: state.withBackground,
+      include_cover_page: !!state.includeCoverPage && !!state.coverPageAvailable,
       signature_ids: selectedSigns.map((x:any)=>String(x.id)),
       signature_content,
       show_signatures: selectedSigns.length > 0,
@@ -2480,6 +2717,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     report.profile_remarks = this.parseProfileRemarksMap(raw?.profile_remarks ?? raw?.profile_remarks_json);
     report.history_pages_on_report = (raw?.history_pages_on_report === 0 || raw?.history_pages_on_report === '0' || raw?.history_pages_on_report === false) ? 0 : 1;
     report.history_chart_links_json = this.normalizeHistoryChartLinksJson(raw?.history_chart_links_json ?? raw?.historyChartLinksJson);
+    if (this.quickReporting || String(raw?.report_scope || '').toUpperCase() === 'QUICK') this.hydrateQuickReportDateTimes(report, raw);
     report.safeItems = this.cleanItems(raw?.items || [], report);
     // Sync Auto flags on open (analyzer-filled / seeded rows may have value but empty flag_status).
     for (const item of report.safeItems) {
@@ -2489,6 +2727,35 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     this.prepareEntrySelection(report);
     this.refreshSelectedState(report);
     return report;
+  }
+  private hydrateQuickReportDateTimes(report: any, raw: any) {
+    const overridden = (value: any) => value === 1 || value === true || value === '1';
+    report.collected_at_overridden = overridden(raw?.collected_at_overridden) ? 1 : 0;
+    const collectedSource = String(raw?.collected_time_source || raw?.collectedTimeSource || '').toUpperCase();
+    report.collected_time_source = report.collected_at_overridden || collectedSource === 'CURRENT' ? 'CURRENT' : 'COLLECTED';
+    report._collected_source_dirty = false;
+    report._collected_at_baseline = DateTimeSettingsService.toInputDateTime(
+      raw?.collected_at_baseline || (!report.collected_at_overridden ? raw?.collected_at : null) || raw?.bill_date || raw?.created_at
+    ) || '';
+    report.collected_at = DateTimeSettingsService.toInputDateTime(
+      raw?.collected_at || report._collected_at_baseline || raw?.bill_date || DateTimeSettingsService.nowInputValue()
+    ) || DateTimeSettingsService.nowInputValue();
+    if (!report._collected_at_baseline) report._collected_at_baseline = report.collected_at;
+    report.reported_at_overridden = overridden(raw?.reported_at_overridden) ? 1 : 0;
+    const reportedSource = String(raw?.reported_time_source || raw?.reportedTimeSource || 'CREATED').toUpperCase();
+    report.reported_time_source = report.reported_at_overridden || reportedSource === 'CURRENT'
+      ? 'CURRENT'
+      : reportedSource === 'PRINTED' ? 'PRINTED' : 'CREATED';
+    report._reported_at_clear = false;
+    report._reported_source_dirty = false;
+    report.created_at = raw?.created_at || raw?.createdAt || report.created_at;
+    report.reported_at = DateTimeSettingsService.toInputDateTime(
+      report.reported_at_overridden
+        ? (raw?.reported_at || raw?.reported_at_override)
+        : (report.reported_time_source === 'PRINTED'
+          ? DateTimeSettingsService.nowInputValue()
+          : (raw?.reported_at || raw?.created_at || raw?.createdAt))
+    ) || DateTimeSettingsService.nowInputValue();
   }
   private parseProfileRemarksMap(raw: any): Record<string, string> {
     if (!raw) return {};
@@ -3491,7 +3758,6 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
   }
   /** Live hint: what Auto would set for the current value vs selected reference. */
   flagAutoHint(item:any): string {
-    if (!this.quickReporting) return '';
     const computed = this.computeAutoFlag(item);
     const range = this.selectedReferenceRangeLabel(item);
     const source = String(item?.flag_source || 'AUTO').toUpperCase();

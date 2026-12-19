@@ -6,6 +6,9 @@ const PdfPrinter = require('pdfmake');
 type ReportAlignment = 'left' | 'center' | 'right';
 import { app, BrowserWindow, shell } from 'electron';
 import { DatabaseService } from './database.service';
+import './pdfmake-justify-patch';
+import './pdfmake-breakable-row-patch';
+import { flattenNarrativePlainHtml, collapseNarrativeHtmlTextWhitespace, headingFontDelta, splitNarrativeHeadingChunks, splitNarrativeFlowBlocks, splitLastNarrativeIntro, captionAlignment, imageTagAlignment, takeCaptionedImageCells, dominantNarrativeLineHeight, narrativeTableColumnWidths, normalizeNestedParagraphs, cssMarginSides, countNarrativeBlankLines, cssPaddingSides, declaredTableColumnWidthsPt, fitDeclaredTableWidths, longestWordWidthPt, cssBorderSides, cssBorderColor, balancedListHtml, splitListItems, splitListItemParts } from './narrative-html';
 const REGISTERED_REPORT_FONTS: Record<string, any> = {
   Roboto: { normal: 'Roboto-Regular.ttf', bold: 'Roboto-Bold.ttf', italics: 'Roboto-Italic.ttf', bolditalics: 'Roboto-BoldItalic.ttf' },
   Inter: { normal: 'Inter-Regular.ttf', bold: 'Inter-Bold.ttf', italics: 'Inter-Italic.ttf', bolditalics: 'Inter-BoldItalic.ttf' },
@@ -278,7 +281,7 @@ export class ReportCoreService {
     doc: any,
     file: string,
     backgroundImagePath: string,
-    options: { fit?: string; opacity?: number; offsetXPt?: number; offsetYPt?: number; dpi?: number; onProgress?: (progress:any) => void } = {}
+    options: { fit?: string; opacity?: number; offsetXPt?: number; offsetYPt?: number; dpi?: number; coverPage?: boolean; onProgress?: (progress:any) => void } = {}
   ): Promise<void> {
     const { PDFDocument } = require('pdf-lib');
     const onProgress = typeof options.onProgress === 'function' ? options.onProgress : (_progress:any) => {};
@@ -335,6 +338,15 @@ export class ReportCoreService {
           viewport: renderViewport,
           canvas: reportCanvas
         }).promise;
+
+        if (options.coverPage && pageNumber === 1) {
+          const coverJpeg = await reportCanvas.encode('jpeg', 96);
+          const embeddedCover = await outputPdf.embedJpg(coverJpeg);
+          const coverOut = outputPdf.addPage([pointViewport.width, pointViewport.height]);
+          coverOut.drawImage(embeddedCover, { x: 0, y: 0, width: pointViewport.width, height: pointViewport.height });
+          sourcePage.cleanup();
+          continue;
+        }
 
         const mergedCanvas:any = createCanvas(widthPx, heightPx);
         const mergedContext:any = mergedCanvas.getContext('2d');
@@ -1132,7 +1144,7 @@ export class ReportCoreService {
 
   protected htmlToPlainText(value:any): string {
     return this.htmlEntityDecode(String(value || '')
-      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<br\b[^>]*>/gi, '\n')
       .replace(/<\/(p|div|h[1-6]|tr|table|ul|ol)>/gi, '\n')
       .replace(/<li[^>]*>/gi, '• ')
       .replace(/<\/(li|td|th)>/gi, '  ')
@@ -1144,6 +1156,7 @@ export class ReportCoreService {
   }
 
   protected hasPrintableHtml(value:any): boolean {
+    if (/<img\b[^>]*\bsrc\s*=\s*["']?data:image\//i.test(String(value || ''))) return true;
     return !!this.htmlToPlainText(value).trim();
   }
 
@@ -1205,6 +1218,30 @@ export class ReportCoreService {
     return /^#[0-9a-f]+$/i.test(raw) ? raw : undefined;
   }
 
+  protected cssLetterSpacing(value:any, fontSize:number): number | undefined {
+    const raw = String(value || '').trim().toLowerCase();
+    if (!raw || raw === 'normal') return undefined;
+    const n = parseFloat(raw.replace(/px|pt|em|rem|;/gi, '').trim());
+    if (!Number.isFinite(n)) return undefined;
+    if (raw.includes('em') || raw.includes('rem')) return n * Math.max(1, fontSize || 10);
+    if (raw.includes('px')) return n * 0.75;
+    if (raw.includes('pt')) return n;
+    return n * 0.75;
+  }
+
+  protected cssLineHeight(value:any, fontSize:number): number | undefined {
+    const raw = String(value || '').trim().toLowerCase();
+    if (!raw) return undefined;
+    // `normal` (Word's "Single", the browser default) is the font's own line height, which is pdfmake's 1.
+    if (raw === 'normal') return 1;
+    const n = parseFloat(raw.replace(/px|pt|em|rem|%;/gi, '').trim());
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    if (raw.includes('%')) return n / 100;
+    if (raw.includes('em') || raw.includes('rem')) return n;
+    if (raw.includes('px') || raw.includes('pt')) return n / Math.max(1, fontSize || 12);
+    return n;
+  }
+
   protected htmlStyleFromAttrs(attrs:string, baseStyle:any = {}): any {
     const out:any = {};
     const css = this.htmlCssMap(attrs);
@@ -1221,6 +1258,8 @@ export class ReportCoreService {
       textAlign = className.match(/\bql-align-(center|right|justify)\b/i)?.[1] || '';
     }
     let fontSize = this.cssNumber(css['font-size']);
+    // Interpretations saved by the old Masters editor carry print points labelled px (12px printed at 12pt).
+    // The narrative editor always saves pt, so px is read as-is and older text keeps its printed size.
     if (!fontSize && legacySize) {
       const legacy = parseInt(String(legacySize).replace(/[+\s]/g, ''), 10);
       const legacyMap:Record<number, number> = { 1:8, 2:10, 3:12, 4:14, 5:18, 6:24, 7:32 };
@@ -1242,16 +1281,27 @@ export class ReportCoreService {
     else if (fontStyle === 'normal') out.italics = false;
     if (textDecoration.includes('underline')) out.decoration = 'underline';
     if (textDecoration.includes('line-through')) out.decoration = 'lineThrough';
-    if (face) out.font = this.reportFont(String(face).split(',')[0].replace(/["']/g, '').trim());
+    if (face) out.font = this.narrativeFont(String(face).split(',')[0].replace(/["']/g, '').trim());
     const indentMatch = className.match(/\bql-indent-(\d+)\b/i);
-    const paddingLeft = this.cssMmToPt(css['padding-left'] || css['margin-left'] || css['text-indent'], NaN);
+    const sides = cssMarginSides(css);
+    const paddingLeft = this.cssMmToPt(css['padding-left'] || sides.left || css['text-indent'], NaN);
     const indent = indentMatch ? Math.min(60, Math.max(0, parseInt(indentMatch[1], 10) * 18)) : (Number.isFinite(paddingLeft) ? paddingLeft : undefined);
     if (indent !== undefined) out._marginLeft = indent;
+    const clampPad = (n: number) => Math.max(0, Math.min(72, n));
+    const marginTop = this.cssMmToPt(sides.top, NaN);
+    if (Number.isFinite(marginTop)) out._marginTop = clampPad(marginTop);
+    const marginBottom = this.cssMmToPt(sides.bottom, NaN);
+    if (Number.isFinite(marginBottom)) out._marginBottom = clampPad(marginBottom);
+    const resolvedFontSize = Number(out.fontSize || baseStyle.fontSize || 10);
+    const lineHeight = this.cssLineHeight(css['line-height'], resolvedFontSize);
+    if (lineHeight) out.lineHeight = lineHeight;
+    const letterSpacing = this.cssLetterSpacing(css['letter-spacing'], resolvedFontSize);
+    if (letterSpacing !== undefined) out.characterSpacing = letterSpacing;
     return { ...baseStyle, ...out };
   }
 
   protected richTextFromHtml(html:any, baseStyle:any): any[] {
-    const input = String(html || '').replace(/<br\s*\/?>/gi, '<br>');
+    const input = collapseNarrativeHtmlTextWhitespace(String(html || '')).replace(/<br\b[^>]*>/gi, '<br>');
     const parts = input.match(/<[^>]+>|[^<]+/g) || [];
     const stack:any[] = [{ ...baseStyle }];
     const out:any[] = [];
@@ -1259,12 +1309,35 @@ export class ReportCoreService {
     const pushText = (text:string, style:any) => {
       const decoded = this.htmlEntityDecode(text).replace(/\r/g, '');
       if (!decoded) return;
-      const chunks = decoded.split('\n');
-      chunks.forEach((chunk, idx) => {
-        const normalized = chunk.replace(/\t/g, '    ');
-        if (normalized) out.push({ text: normalized, ...style });
-        if (idx < chunks.length - 1) out.push({ text:'\n', ...style });
-      });
+      if (style?.preserveLeadingSpaces) {
+        const chunks = decoded.split('\n');
+        chunks.forEach((chunk, idx) => {
+          if (chunk) {
+            const run:any = { text: chunk.replace(/\t/g, '    '), ...style };
+            if (style.bold === false) delete run.bold;
+            if (style.italics === false) delete run.italics;
+            out.push(run);
+          }
+          if (idx < chunks.length - 1) out.push({ text:'\n', ...style });
+        });
+        return;
+      }
+      const normalized = decoded.replace(/[ \t\n\f]+/g, ' ');
+      if (!normalized.replace(/\u00A0/g, ' ').trim() && !/\u00A0/.test(normalized)) {
+        // A lone space between differently formatted words (`<b>a.</b> <u>b</u>`) is a real word gap, as in the
+        // browser. Skip it only at the start of a line or after another space.
+        const prevText = String(out[out.length - 1]?.text ?? '');
+        if (!out.length || /[\s\n]$/.test(prevText)) return;
+        const gap:any = { text: ' ', ...style };
+        if (style.bold === false) delete gap.bold;
+        if (style.italics === false) delete gap.italics;
+        out.push(gap);
+        return;
+      }
+      const run:any = { text: normalized, ...style };
+      if (style.bold === false) delete run.bold;
+      if (style.italics === false) delete run.italics;
+      out.push(run);
     };
     for (const part of parts) {
       if (!part.startsWith('<')) { pushText(part, current()); continue; }
@@ -1276,22 +1349,33 @@ export class ReportCoreService {
       const selfClose = /\/\s*>$/.test(part) || ['br','hr','img','input','meta','link'].includes(tag);
       if (closing) { if (stack.length > 1) stack.pop(); continue; }
       if (tag === 'br') { out.push({ text:'\n', ...current() }); continue; }
-      let next:any = { ...current(), ...this.htmlStyleFromAttrs(attrs, {}) };
+      let next:any = { ...current(), ...this.htmlStyleFromAttrs(attrs, current()) };
       if (tag === 'b' || tag === 'strong') next.bold = true;
       if (tag === 'i' || tag === 'em') next.italics = true;
       if (tag === 'u' || tag === 'ins') next.decoration = 'underline';
       if (tag === 's' || tag === 'strike' || tag === 'del') next.decoration = 'lineThrough';
       if (tag === 'mark' && !next.background) next.background = '#fff59d';
+      if (tag === 'a') { next.decoration = next.decoration || 'underline'; if (!next.color) next.color = '#1d4ed8'; }
+      if (tag === 'blockquote') { next.italics = true; next._marginLeft = Number(next._marginLeft || 0) + 16; }
+      if (tag === 'pre') { next.preserveLeadingSpaces = true; }
       if (tag === 'sup') { next.sup = true; next.fontSize = Math.max(5, Number(next.fontSize || baseStyle.fontSize || 9) - 2); }
       if (tag === 'sub') { next.sub = true; next.fontSize = Math.max(5, Number(next.fontSize || baseStyle.fontSize || 9) - 2); }
-      if (/^h[1-6]$/.test(tag)) { next.bold = true; next.fontSize = Math.max(Number(baseStyle.fontSize || 9) + (tag === 'h1' ? 6 : tag === 'h2' ? 5 : tag === 'h3' ? 4 : 3), Number(next.fontSize || 0)); }
+      if (/^h[1-6]$/.test(tag)) {
+        // Default heading look, unless the heading carries its own weight/size (Word heading styles do).
+        const css = this.htmlCssMap(attrs);
+        if (!css['font-weight']) next.bold = true;
+        if (!css['font-size']) next.fontSize = Math.max(Number(baseStyle.fontSize || 9) + (tag === 'h1' ? 6 : tag === 'h2' ? 5 : tag === 'h3' ? 4 : 3), Number(next.fontSize || 0));
+      }
       if (!selfClose) stack.push(next);
     }
     const merged:any[] = [];
-    for (const node of out) {
+    for (const [idx, node] of out.entries()) {
       if (!node.text) continue;
+      if (node.text === ' ' && (idx === out.length - 1 || String(out[idx + 1]?.text ?? '').startsWith('\n'))) continue;
       const clean = { ...node };
       delete clean._marginLeft;
+      delete clean._marginTop;
+      delete clean._marginBottom;
       const prev = merged[merged.length - 1];
       const a = { ...prev }; const b = { ...clean }; delete a.text; delete b.text;
       if (prev && JSON.stringify(a) === JSON.stringify(b)) prev.text += clean.text;
@@ -1307,56 +1391,258 @@ export class ReportCoreService {
 
   protected blockMargin(style:any, fallback:[number,number,number,number] = [0,1,0,1]): [number,number,number,number] {
     const left = Number(style?._marginLeft || 0) || fallback[0];
-    return [left, fallback[1], fallback[2], fallback[3]];
+    const top = style?._marginTop != null && Number.isFinite(Number(style._marginTop)) ? Number(style._marginTop) : fallback[1];
+    const bottom = style?._marginBottom != null && Number.isFinite(Number(style._marginBottom)) ? Number(style._marginBottom) : fallback[3];
+    return [left, top, fallback[2], bottom];
   }
 
   protected stripOuterTag(html:string): string {
     return String(html || '').replace(/^\s*<\s*[a-z0-9]+[^>]*>/i, '').replace(/<\/\s*[a-z0-9]+\s*>\s*$/i, '');
   }
 
-  protected parseInterpretationTables(html:string, baseStyle:any): any[] {
+  protected flattenNarrativePlainHtml(html:string): string {
+    return flattenNarrativePlainHtml(html);
+  }
+
+  protected headingBlockStyle(chunk:string, baseStyle:any): any {
+    const tag = String(chunk.match(/^\s*<(h[1-6]|blockquote|pre)\b/i)?.[1] || '').toLowerCase();
+    const style:any = { ...this.blockStyleFromHtml(chunk, baseStyle) };
+    const delta = headingFontDelta(tag);
+    if (delta) {
+      const open = String(chunk.match(/^\s*<h[1-6]\b([^>]*)>/i)?.[1] || '');
+      const css = this.htmlCssMap(open);
+      if (!css['font-weight']) style.bold = true;
+      if (!css['font-size']) style.fontSize = Math.max(Number(baseStyle.fontSize || 9) + delta, Number(style.fontSize || 0));
+    }
+    if (tag === 'blockquote') style.italics = true;
+    return style;
+  }
+
+  protected narrativeBlankLine(style:any): any {
+    const fontSize = Math.max(8, Number(style?.fontSize || 10));
+    return {
+      text: ' ',
+      fontSize,
+      lineHeight: Number(style?.lineHeight || 1.15) || 1.15,
+      margin: [0, 0, 0, 0]
+    };
+  }
+
+  protected narrativePlainLineNodes(rich: any[], style: any): any[] {
+    const lines: any[][] = [[]];
+    for (const run of rich || []) {
+      const parts = String(run?.text ?? '').split('\n');
+      parts.forEach((part, idx) => {
+        if (idx) lines.push([]);
+        if (part) lines[lines.length - 1].push({ ...run, text: part });
+      });
+    }
+    const printableLines: any[][] = [];
+    const blanksBefore: number[] = [];
+    let pendingBlanks = 0;
+    for (const line of lines) {
+      const printable = line.some((run) => String(run?.text || '').replace(/\u00A0/g, ' ').trim());
+      if (!printable) {
+        if (printableLines.length) pendingBlanks += 1;
+        continue;
+      }
+      printableLines.push(line);
+      blanksBefore.push(pendingBlanks);
+      pendingBlanks = 0;
+    }
+    const nodes: any[] = [];
+    const fontSize = Math.max(8, Number(style?.fontSize || 10));
+    const lineHeight = Number(style?.lineHeight || 1.15) || 1.15;
+    const lineBoxPad = Math.max(0, fontSize * (lineHeight - 1));
+    const left = Number(style?._marginLeft || 0) || 0;
+    const paraTop = style?._marginTop != null && Number.isFinite(Number(style._marginTop)) ? Number(style._marginTop) : 0;
+    const paraBottom = style?._marginBottom != null && Number.isFinite(Number(style._marginBottom)) ? Number(style._marginBottom) : 0;
+    printableLines.forEach((line, i) => {
+      for (let n = 0; n < (blanksBefore[i] || 0); n++) nodes.push(this.narrativeBlankLine(style));
+      const wrapper: any = { ...style };
+      delete wrapper._marginLeft;
+      delete wrapper._marginTop;
+      delete wrapper._marginBottom;
+      if (line.some((run) => run.bold === true)) delete wrapper.bold;
+      if (line.some((run) => run.italics === true)) delete wrapper.italics;
+      wrapper.lineHeight = lineHeight;
+      const top = i === 0 ? paraTop : 0;
+      const bottom = (i === printableLines.length - 1 ? paraBottom : 0) + lineBoxPad;
+      wrapper.margin = [left, top, 0, bottom];
+      nodes.push({ text: line, ...wrapper });
+    });
+    for (let n = 0; n < pendingBlanks; n++) nodes.push(this.narrativeBlankLine(style));
+    return nodes;
+  }
+
+  protected narrativeCellText(cell: any): string {
+    if (typeof cell?.text === 'string') return cell.text;
+    if (Array.isArray(cell?.text)) return cell.text.map((run: any) => String(run?.text || '')).join('');
+    if (Array.isArray(cell?.stack)) return cell.stack.map((node: any) => this.narrativeCellText(node)).join(' ');
+    return '';
+  }
+
+  /** Width tables may use: page content width, or the enclosing table cell while building nested content. */
+  protected narrativeWidthStack: number[] = [];
+
+  protected narrativeAvailableWidthPt(): number {
+    const top = this.narrativeWidthStack[this.narrativeWidthStack.length - 1];
+    return Number.isFinite(top) && top > 0 ? top : this.reportPageContentWidthPt();
+  }
+
+  /** Cell width in pt from CSS width (pt/cm/mm/in/px) or the legacy width attribute (px). Percent widths are ignored. */
+  protected narrativeCellWidthPt(attrs: string): number | null {
+    const css = this.htmlCssMap(attrs);
+    const raw = String(css['width'] || '').trim().toLowerCase();
+    if (raw && !raw.includes('%') && raw !== 'auto') {
+      const pt = this.cssMmToPt(raw, NaN);
+      if (Number.isFinite(pt) && pt > 0) return pt;
+    }
+    const attr = String(this.htmlAttr(attrs, 'width') || '').trim();
+    if (attr && !attr.includes('%')) {
+      const px = parseFloat(attr);
+      if (Number.isFinite(px) && px > 0) return px * 0.75;
+    }
+    return null;
+  }
+
+  protected parseInterpretationTables(html:string, baseStyle:any, opts: { centered?: boolean } = {}): any[] {
     const tables:any[] = [];
+    const tableLineHeight = Number(baseStyle.lineHeight || 1.15) || 1.15;
+    const tableStyle = { ...baseStyle, lineHeight: tableLineHeight };
+    const cellPadX = 6;
+    const cellPadY = 4.5;
+    const cellMargin:[number,number,number,number] = [0, 0, 0, 0];
     const tableRegex = /<table([^>]*)>[\s\S]*?<\/table>/gi;
     let match:RegExpExecArray | null;
     while ((match = tableRegex.exec(String(html || '')))) {
       const tableHtml = match[0];
       const tableAttrs = match[1] || '';
       const tableCss = this.htmlCssMap(tableAttrs);
-      const borderMode = (this.htmlAttr(tableAttrs, 'data-border-mode') || (/border\s*:\s*(0|none)/i.test(tableCss['border'] || '') ? 'none' : 'full')).toLowerCase();
-      const rows:any[] = [];
+      let borderMode = (this.htmlAttr(tableAttrs, 'data-border-mode') || (/border\s*:\s*(0|none)/i.test(tableCss['border'] || '') ? 'none' : 'full')).toLowerCase();
+      type RawCell = { isHeader: boolean; attrs: string; html: string; css: Record<string, string>; widthPt: number | null; colspan: number; pad: number[] };
+      const rawRows: Array<{ attrs: string; cells: RawCell[] }> = [];
       const trRegex = /<tr([^>]*)>[\s\S]*?<\/tr>/gi;
       let trMatch:RegExpExecArray | null;
       while ((trMatch = trRegex.exec(tableHtml))) {
-        const rowHtml = trMatch[0];
-        const rowStyle = this.htmlStyleFromAttrs(trMatch[1] || '', baseStyle);
-        const cells:any[] = [];
+        const cells: RawCell[] = [];
         const cellRegex = /<(td|th)([^>]*)>([\s\S]*?)<\/\1>/gi;
         let cellMatch:RegExpExecArray | null;
-        while ((cellMatch = cellRegex.exec(rowHtml))) {
-          const isHeader = String(cellMatch[1]).toLowerCase() === 'th';
-          const cellStyle = this.htmlStyleFromAttrs(cellMatch[2] || '', { ...baseStyle, ...rowStyle });
-          const rich = this.richTextFromHtml(cellMatch[3], { ...cellStyle, bold: isHeader ? true : cellStyle.bold });
-          cells.push({ text: rich, margin:[3,2,3,2], alignment: cellStyle.alignment || rowStyle.alignment || baseStyle.alignment || 'left', fillColor: cellStyle.background || rowStyle.background || undefined });
+        while ((cellMatch = cellRegex.exec(trMatch[0]))) {
+          const attrs = cellMatch[2] || '';
+          const css = this.htmlCssMap(attrs);
+          const colspan = Math.max(1, parseInt(this.htmlAttr(attrs, 'colspan') || '1', 10) || 1);
+          const pad = cssPaddingSides(css).map((side) => (side ? this.cssMmToPt(side, NaN) : NaN));
+          cells.push({ isHeader: String(cellMatch[1]).toLowerCase() === 'th', attrs, html: cellMatch[3], css, widthPt: this.narrativeCellWidthPt(attrs), colspan, pad });
         }
+        if (cells.length) rawRows.push({ attrs: trMatch[1] || '', cells });
+      }
+      if (!rawRows.length) continue;
+      const maxCols = Math.max(...rawRows.map(r => r.cells.reduce((sum, c) => sum + c.colspan, 0)));
+      const isEditorTable = /\bnarrative-table\b/i.test(this.htmlAttr(tableAttrs, 'class'));
+      // Word's borderless (layout) tables: border="0" on the table and no border styles on any cell.
+      if (!isEditorTable && !this.htmlAttr(tableAttrs, 'data-border-mode') && String(this.htmlAttr(tableAttrs, 'border')).trim() === '0'
+        && rawRows.every((r) => r.cells.every((c) => cssBorderSides(c.css) === null))) borderMode = 'none';
+      const declared = isEditorTable ? null : declaredTableColumnWidthsPt(rawRows.map((r) => r.cells), maxCols);
+      const widthRow = declared ? rawRows.find((r) => r.cells.length === maxCols && r.cells.every((c) => c.colspan === 1 && Number(c.widthPt) > 0)) : undefined;
+      const hasCellPadding = !isEditorTable && rawRows.some((r) => r.cells.some((c) => c.pad.some((n) => Number.isFinite(n))));
+      const finitePad = (n: number, fallback: number) => (Number.isFinite(n) ? Math.max(0, Math.min(36, n)) : fallback);
+      const padLeft = Array.from({ length: maxCols }, (_, i) => (hasCellPadding ? finitePad(widthRow?.cells[i]?.pad[3] ?? rawRows[0].cells[i]?.pad[3] ?? NaN, cellPadX) : cellPadX));
+      const padRight = Array.from({ length: maxCols }, (_, i) => (hasCellPadding ? finitePad(widthRow?.cells[i]?.pad[1] ?? rawRows[0].cells[i]?.pad[1] ?? NaN, cellPadX) : cellPadX));
+      const padTop = rawRows.map((r) => (hasCellPadding ? Math.max(...r.cells.map((c) => finitePad(c.pad[0], cellPadY))) : cellPadY));
+      const padBottom = rawRows.map((r) => (hasCellPadding ? Math.max(...r.cells.map((c) => finitePad(c.pad[2], cellPadY))) : cellPadY));
+      const lineWidth = borderMode === 'none' ? 0 : borderMode === 'outer' ? 0.7 : 0.5;
+      const minContent = Array.from({ length: maxCols }, () => 0);
+      if (declared) {
+        const fontSize = Number(tableStyle.fontSize || 10);
+        for (const r of rawRows) {
+          let c = 0;
+          for (const cell of r.cells) {
+            if (cell.colspan === 1 && c < maxCols) {
+              const bold = cell.isHeader || /<(b|strong|h[1-6])\b|font-weight\s*:\s*(bold|[6-9]00)/i.test(cell.html);
+              minContent[c] = Math.max(minContent[c], longestWordWidthPt(this.htmlToPlainText(cell.html), fontSize, bold));
+            }
+            c += cell.colspan;
+          }
+        }
+      }
+      const fitted = declared ? fitDeclaredTableWidths(declared, padLeft.map((l, i) => l + padRight[i]), this.narrativeAvailableWidthPt(), lineWidth, minContent) : null;
+
+      // Word sets borders per cell (layout tables have none, some cells only a bottom line). Follow them when declared.
+      const explicitBorderMode = !!this.htmlAttr(tableAttrs, 'data-border-mode') || isEditorTable;
+      const cellBorders = explicitBorderMode ? null : rawRows.map((r) => r.cells.map((c) => cssBorderSides(c.css)));
+      const useCellBorders = !!cellBorders && cellBorders.some((r) => r.some((b) => b !== null));
+      const rows:any[] = [];
+      for (const [rowIndex, raw] of rawRows.entries()) {
+        const rowStyle = this.htmlStyleFromAttrs(raw.attrs, tableStyle);
+        const cells:any[] = [];
+        let col = 0;
+        for (const [cellIndex, cell] of raw.cells.entries()) {
+          const cellStyle = this.htmlStyleFromAttrs(cell.attrs, { ...tableStyle, ...rowStyle });
+          const runStyle = { ...cellStyle, bold: cell.isHeader ? true : cellStyle.bold };
+          delete runStyle.background;
+          const span = Math.min(cell.colspan, Math.max(1, maxCols - col));
+          if (fitted) {
+            let inner = 0;
+            for (let k = col; k < col + span; k++) inner += fitted.widths[k] + (k > col ? padLeft[k] + padRight[k - 1] + lineWidth : 0);
+            this.narrativeWidthStack.push(inner);
+          }
+          let content: any[];
+          try { content = this.buildInterpretationContentNodes(cell.html, runStyle); }
+          finally { if (fitted) this.narrativeWidthStack.pop(); }
+          const node: any = {
+            stack: content.length ? content : [{ text: ' ', ...runStyle }],
+            margin: cellMargin,
+            alignment: cellStyle.alignment || rowStyle.alignment || tableStyle.alignment || 'left',
+            fillColor: cellStyle.background || rowStyle.background || undefined,
+          };
+          if (span > 1) node.colSpan = span;
+          if (useCellBorders) {
+            node.border = cellBorders![rowIndex][cellIndex] || [true, true, true, true];
+            const color = cssBorderColor(cell.css);
+            if (color) node.borderColor = [color, color, color, color];
+          }
+          cells.push(node);
+          for (let k = 1; k < span; k++) cells.push({});
+          col += span;
+        }
+        // A row taller than the page must be allowed to split, or pdfmake drops it.
+        if (cells.length && this.narrativeHeightEstimatePt(cells, this.narrativeAvailableWidthPt() / maxCols) > 200) cells[0].breakableRow = true;
         if (cells.length) rows.push(cells);
       }
       if (rows.length) {
-        const maxCols = Math.max(...rows.map(r => r.length));
-        rows.forEach(r => { while (r.length < maxCols) r.push({ text:' ', ...baseStyle, margin:[3,2,3,2] }); });
-        const layout = borderMode === 'none' ? 'noBorders' : {
+        rows.forEach(r => { while (r.length < maxCols) r.push({ text:' ', ...tableStyle, margin:cellMargin }); });
+        // Tables made in the editor (old or new) show equal columns there, so print them equal.
+        const equalColumns = isEditorTable || !!this.htmlAttr(tableAttrs, 'data-border-mode');
+        const maxChars = Array.from({ length: maxCols }, (_, i) => Math.max(0, ...rows.map((row) => this.narrativeCellText(row[i]).replace(/\s+/g, ' ').trim().length)));
+        const cellPad = {
+          paddingLeft: (i:number) => padLeft[i] ?? cellPadX,
+          paddingRight: (i:number) => padRight[i] ?? cellPadX,
+          paddingTop: (i:number) => padTop[i] ?? cellPadY,
+          paddingBottom: (i:number) => padBottom[i] ?? cellPadY,
+        };
+        const layout = borderMode === 'none' ? { ...cellPad, hLineWidth: () => 0, vLineWidth: () => 0 } : {
           hLineWidth: (i:number, node:any) => borderMode === 'outer' ? (i === 0 || i === node.table.body.length ? 0.7 : 0) : 0.5,
           vLineWidth: (i:number, node:any) => borderMode === 'outer' ? (i === 0 || i === node.table.widths.length ? 0.7 : 0) : 0.5,
           hLineColor: () => '#94a3b8',
           vLineColor: () => '#94a3b8',
-          paddingLeft: () => 3,
-          paddingRight: () => 3,
-          paddingTop: () => 2,
-          paddingBottom: () => 2
+          ...cellPad,
         };
-        const tableNode:any = { table:{ headerRows: rows.length > 1 ? 1 : 0, widths:Array(maxCols).fill('*'), body:rows }, layout, margin:[0,2,0,3] }; // headerRows lets interpretation tables continue cleanly across pages
+        const tableNode:any = { table:{ headerRows: rows.length > 1 && !rows[0][0]?.breakableRow ? 1 : 0, dontBreakRows: true, keepWithHeaderRows: rows.length > 1 && !rows[0][0]?.breakableRow && !rows[1][0]?.breakableRow ? 1 : 0, widths: fitted ? fitted.widths : equalColumns ? Array(maxCols).fill('*') : narrativeTableColumnWidths(maxCols, maxChars), body:rows }, layout, margin:[0,2,0,3] };
         const width = String(tableCss['width'] || '').trim();
         const margin = String(tableCss['margin'] || '').toLowerCase();
-        const align = margin.includes('auto') && margin.includes('0 8px auto') ? 'right' : (margin.includes('auto') ? 'center' : 'left');
+        const tableAlignAttr = String(this.htmlAttr(tableAttrs, 'align') || '').toLowerCase();
+        const align = margin.includes('auto') && margin.includes('0 8px auto') ? 'right'
+          : (margin.includes('auto') || tableAlignAttr === 'center' || opts.centered ? 'center' : tableAlignAttr === 'right' ? 'right' : 'left');
+        if (fitted) {
+          // Word gave exact column widths: keep them, and centre/right-align the narrower table like Word does.
+          const room = this.narrativeAvailableWidthPt();
+          const slack = room - fitted.totalPt;
+          if (slack > 1 && align === 'center') { tables.push({ columns:[{ width:'*', text:'' }, { width:fitted.totalPt, stack:[tableNode] }, { width:'*', text:'' }], columnGap:0 }); continue; }
+          if (slack > 1 && align === 'right') { tables.push({ columns:[{ width:'*', text:'' }, { width:fitted.totalPt, stack:[tableNode] }], columnGap:0 }); continue; }
+          tables.push(tableNode);
+          continue;
+        }
         if (width && width !== 'auto' && width !== '100%') {
           const spacer = width.endsWith('%') ? Math.max(0, Math.min(100, parseFloat(width))) : 100;
           if (spacer > 0 && spacer < 100) {
@@ -1371,21 +1657,119 @@ export class ReportCoreService {
     return tables;
   }
 
-  protected parseInterpretationList(listHtml:string, baseStyle:any): any[] {
-    const ordered = /^\s*<\s*ol/i.test(listHtml);
+  protected parseInterpretationList(listHtml:string, baseStyle:any, depth = 1): any[] {
+    const open = String(listHtml || '').match(/<(ul|ol)([^>]*)>/i);
+    const tag = String(open?.[1] || 'ul').toLowerCase();
+    const attrs = open?.[2] || '';
+    const css = this.htmlCssMap(attrs);
+    const typeAttr = this.htmlAttr(attrs, 'type');
+    const styleToken = `${css['list-style-type'] || ''} ${css['list-style'] || ''}`.toLowerCase();
+    const kind = /upper-roman/.test(styleToken) || typeAttr === 'I' ? 'upper-roman'
+      : /lower-roman/.test(styleToken) || typeAttr === 'i' ? 'lower-roman'
+      : /upper-alpha|upper-latin/.test(styleToken) || typeAttr === 'A' ? 'upper-alpha'
+      : /lower-alpha|lower-latin/.test(styleToken) || typeAttr === 'a' ? 'lower-alpha'
+      : /circle/.test(styleToken) ? 'circle'
+      : /square/.test(styleToken) ? 'square'
+      : tag === 'ul' || /disc/.test(styleToken) ? 'disc'
+      : 'decimal';
+    const startRaw = parseInt(this.htmlAttr(attrs, 'start') || '1', 10);
+    const start = Number.isFinite(startRaw) && startRaw > 0 ? startRaw : 1;
     const listStyle = this.blockStyleFromHtml(listHtml, baseStyle);
+    const firstLiInner = String(listHtml.match(/<li[^>]*>([\s\S]*?)<\/li>/i)?.[1] || '');
+    const sampleRun = this.richTextFromHtml(this.flattenNarrativePlainHtml(firstLiInner), listStyle).find((run: any) => String(run?.text || '').replace(/\s+/g, ''));
+    const fontSize = Math.max(8, Number(sampleRun?.fontSize || listStyle.fontSize || baseStyle.fontSize || 12));
+    const lineHeight = Number(sampleRun?.lineHeight || listStyle.lineHeight || baseStyle.lineHeight || 1.15) || 1.15;
+    const indent = 18;
+    const lineBoxPad = Math.max(0, fontSize * (lineHeight - 1));
+    const itemStyle: any = {
+      ...listStyle,
+      font: sampleRun?.font || listStyle.font,
+      fontSize,
+      lineHeight,
+    };
     const nodes:any[] = [];
-    const liRegex = /<li([^>]*)>([\s\S]*?)<\/li>/gi;
-    let index = 1;
-    let m:RegExpExecArray | null;
-    while ((m = liRegex.exec(listHtml))) {
-      const liStyle = this.htmlStyleFromAttrs(m[1] || '', listStyle);
-      if (!this.hasPrintableHtml(m[2])) { index++; continue; }
-      const rich = this.richTextFromHtml(m[2], liStyle);
-      nodes.push({ text:[{ text: ordered ? `${index}. ` : '• ', ...liStyle, bold:true }, ...rich], ...liStyle, margin:this.blockMargin(liStyle, [12,1,0,1]) });
+    const nestedIndent = indent * depth;
+    const shifted = (node: any, left: number) => {
+      const margin = Array.isArray(node?.margin) ? node.margin : [0, 0, 0, 0];
+      return { ...node, margin: [Number(margin[0] || 0) + left, margin[1] || 0, margin[2] || 0, margin[3] || 0] };
+    };
+    let index = 0;
+    for (const item of splitListItems(listHtml)) {
+      // Chrome's indent command puts a nested list directly inside the parent list.
+      if (item.kind === 'list') {
+        nodes.push(...this.parseInterpretationList(item.html, baseStyle, depth + 1));
+        continue;
+      }
+      const liStyle = { ...itemStyle, ...this.htmlStyleFromAttrs(item.attrs, itemStyle), lineHeight };
+      const marker = { text: this.listMarkerText(kind, start + index), ...liStyle, bold: liStyle.bold === true };
       index++;
+      let marked = false;
+      const pushText = (html: string) => {
+        const lineNodes = this.narrativePlainLineNodes(this.richTextFromHtml(this.flattenNarrativePlainHtml(html), liStyle), liStyle);
+        for (const node of lineNodes) {
+          const body = Array.isArray(node.text) ? node.text : [{ text: String(node.text || ' '), ...liStyle }];
+          nodes.push({ ...node, ...liStyle, text: marked ? body : [marker, ...body], margin: [nestedIndent, 0, 0, lineBoxPad] });
+          marked = true;
+        }
+      };
+      for (const part of splitListItemParts(item.html)) {
+        if (part.kind === 'html') {
+          if (this.hasPrintableHtml(part.html)) pushText(part.html);
+          continue;
+        }
+        if (!marked) {
+          nodes.push({ text: [marker, { text: ' ', ...liStyle }], ...liStyle, margin: [nestedIndent, 0, 0, lineBoxPad] });
+          marked = true;
+        }
+        if (part.kind === 'list') {
+          nodes.push(...this.parseInterpretationList(part.html, baseStyle, depth + 1));
+          continue;
+        }
+        this.narrativeWidthStack.push(Math.max(60, this.narrativeAvailableWidthPt() - nestedIndent));
+        try {
+          const inner = part.kind === 'table' ? this.parseInterpretationTables(part.html, baseStyle) : this.narrativeImageRowNodes([part.html], baseStyle);
+          nodes.push(...inner.map((node: any) => shifted(node, nestedIndent)));
+        } finally { this.narrativeWidthStack.pop(); }
+      }
+      if (!marked) nodes.push({ text: [marker, { text: ' ', ...liStyle }], ...liStyle, margin: [nestedIndent, 0, 0, lineBoxPad] });
     }
     return nodes;
+  }
+
+  protected listMarkerText(kind: string, index: number): string {
+    if (kind === 'disc') return '• ';
+    if (kind === 'circle') return '○ ';
+    if (kind === 'square') return '■ ';
+    if (kind === 'upper-alpha') return `${this.alphaListMarker(index, true)}. `;
+    if (kind === 'lower-alpha') return `${this.alphaListMarker(index, false)}. `;
+    if (kind === 'upper-roman') return `${this.romanListMarker(index).toUpperCase()}. `;
+    if (kind === 'lower-roman') return `${this.romanListMarker(index)}. `;
+    return `${index}. `;
+  }
+
+  protected romanListMarker(index: number): string {
+    const map: Array<[number, string]> = [
+      [1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'],
+      [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i'],
+    ];
+    let n = Math.max(1, Math.trunc(index));
+    let out = '';
+    for (const [value, token] of map) {
+      while (n >= value) { out += token; n -= value; }
+    }
+    return out || 'i';
+  }
+
+  protected alphaListMarker(index: number, upper: boolean): string {
+    let n = Math.max(1, Math.trunc(index));
+    let out = '';
+    const base = upper ? 65 : 97;
+    while (n > 0) {
+      n -= 1;
+      out = String.fromCharCode(base + (n % 26)) + out;
+      n = Math.floor(n / 26);
+    }
+    return out || (upper ? 'A' : 'a');
   }
 
   protected buildInterpretationContentNodes(html:any, baseStyle:any): any[] {
@@ -1393,38 +1777,284 @@ export class ReportCoreService {
     const nodes:any[] = [];
 
     const pushPlain = (raw:string) => {
-      if (!this.hasPrintableHtml(raw)) return;
-      // Keep block breaks from the editor while still allowing inline styles
-      // such as <i>, <u>, <span style="color:..."> to be parsed.
-      const prepared = String(raw || '')
-        .replace(/<\/(p|div|h[1-6]|blockquote|pre)>/gi, '</$1><br>')
-        .replace(/<(p|div|h[1-6]|blockquote|pre)([^>]*)>/gi, '<span$2>');
-      const rich = this.richTextFromHtml(prepared, baseStyle);
-      if (!rich.length) return;
-      // Avoid visual noise from wrapper-only blank lines, but keep meaningful
-      // line breaks inside rich text.
-      const printable = rich.some(x => String(x?.text || '').replace(/\u00A0/g, ' ').trim());
-      if (printable) nodes.push({ text:rich, ...baseStyle, margin:[0,1,0,1] });
+      for (const headingChunk of splitNarrativeHeadingChunks(raw)) {
+        for (const chunk of splitNarrativeFlowBlocks(headingChunk)) {
+          const style = this.headingBlockStyle(chunk, baseStyle);
+          if (!this.hasPrintableHtml(chunk)) {
+            if (nodes.length) {
+              const blanks = countNarrativeBlankLines(chunk);
+              for (let i = 0; i < blanks; i++) nodes.push(this.narrativeBlankLine(style));
+            }
+            continue;
+          }
+          const prepared = this.flattenNarrativePlainHtml(chunk);
+          const rich = this.richTextFromHtml(prepared, style);
+          if (!rich.length) {
+            if (nodes.length) {
+              const blanks = countNarrativeBlankLines(chunk);
+              for (let i = 0; i < blanks; i++) nodes.push(this.narrativeBlankLine(style));
+            }
+            continue;
+          }
+          const lineNodes = this.narrativePlainLineNodes(rich, style);
+          if (!lineNodes.length) {
+            if (nodes.length) {
+              const blanks = countNarrativeBlankLines(chunk);
+              for (let i = 0; i < blanks; i++) nodes.push(this.narrativeBlankLine(style));
+            }
+            continue;
+          }
+          nodes.push(...lineNodes);
+        }
+      }
     };
 
-    // Important: rich editors often wrap lists/tables inside many <div> tags.
-    // Parse semantic structures wherever they appear instead of allowing an
-    // outer <div> regex to flatten <ol>, <ul>, and <table> into plain text.
-    const structuralRegex = /<table[^>]*>[\s\S]*?<\/table>|<(ul|ol)[^>]*>[\s\S]*?<\/\1>/gi;
+    const structuralRegex = /<table[^>]*>[\s\S]*?<\/table>|<(ul|ol)[^>]*>[\s\S]*?<\/\1>|<img\b[^>]*>|<hr\b[^>]*>/gi;
+    const parts: Array<{ kind: 'html' | 'table' | 'list' | 'image' | 'hr'; html: string }> = [];
     let last = 0;
     let match:RegExpExecArray | null;
     while ((match = structuralRegex.exec(source))) {
-      pushPlain(source.slice(last, match.index));
-      const block = match[0];
-      if (/^\s*<table/i.test(block)) {
-        nodes.push(...this.parseInterpretationTables(block, baseStyle));
-      } else {
-        nodes.push(...this.parseInterpretationList(block, baseStyle));
+      if (match.index > last) parts.push({ kind: 'html', html: source.slice(last, match.index) });
+      let block = match[0];
+      if (match[1]) {
+        // Lists can be nested: take everything up to the matching end tag.
+        block = balancedListHtml(source, match.index);
+        structuralRegex.lastIndex = match.index + block.length;
       }
+      if (/^\s*<table/i.test(block)) parts.push({ kind: 'table', html: block });
+      else if (/^\s*<hr/i.test(block)) parts.push({ kind: 'hr', html: block });
+      else if (/^\s*<img/i.test(block)) parts.push({ kind: 'image', html: block });
+      else parts.push({ kind: 'list', html: block });
       last = structuralRegex.lastIndex;
     }
-    pushPlain(source.slice(last));
+    if (last < source.length) parts.push({ kind: 'html', html: source.slice(last) });
+
+    const imageBreak = (gap: string) => /<(br|p|div|h[1-6]|li|tr|table|ul|ol)\b/i.test(gap) || /<\/(p|div|h[1-6]|li|table|ul|ol)>/i.test(gap);
+
+    let i = 0;
+    while (i < parts.length) {
+      const part = parts[i];
+      if (part.kind === 'table') {
+        // Word wraps centred tables in <div align="center"> (or <center>); the table itself carries no alignment.
+        const prevHtml = i > 0 && parts[i - 1].kind === 'html' ? parts[i - 1].html : '';
+        const wrapper = prevHtml.match(/<(div|p|center)\b([^>]*)>\s*$/i);
+        const centered = !!wrapper && (wrapper[1].toLowerCase() === 'center'
+          || /^center$/i.test(this.htmlAttr(wrapper[2] || '', 'align'))
+          || /^center$/i.test(String(this.htmlCssMap(wrapper[2] || '')['text-align'] || '').trim()));
+        nodes.push(...this.parseInterpretationTables(part.html, baseStyle, { centered }));
+        i++;
+        continue;
+      }
+      if (part.kind === 'hr') {
+        if (/page-break/i.test(part.html)) nodes.push({ text: '', pageBreak: 'before' });
+        else nodes.push({
+          canvas: [{ type: 'line', x1: 0, y1: 0, x2: this.narrativeAvailableWidthPt(), y2: 0, lineWidth: 0.7, lineColor: '#94a3b8' }],
+          margin: [0, 6, 0, 6],
+        });
+        i++;
+        continue;
+      }
+      if (part.kind === 'list') {
+        nodes.push(...this.parseInterpretationList(part.html, baseStyle));
+        i++;
+        continue;
+      }
+      const captioned = takeCaptionedImageCells(parts, i, (html) => this.htmlToPlainText(html));
+      if (captioned && captioned.cells.length) {
+        nodes.push(...this.narrativeCaptionedImageRowNodes(captioned.cells, baseStyle));
+        i = captioned.next;
+        continue;
+      }
+      if (part.kind === 'html') {
+        let j = i + 1;
+        while (j < parts.length && parts[j].kind === 'html' && !this.htmlToPlainText(parts[j].html).trim()) j += 1;
+        if (j < parts.length && parts[j].kind === 'image') {
+          const { lead, intro } = splitLastNarrativeIntro(part.html);
+          if (lead) pushPlain(lead);
+          const before = nodes.length;
+          pushPlain(intro);
+          const introNodes = nodes.splice(before);
+          const row: string[] = [];
+          i = j;
+          while (i < parts.length) {
+            const next = parts[i];
+            if (next.kind === 'html' && !imageBreak(next.html) && !this.htmlToPlainText(next.html).trim()) {
+              i++;
+              continue;
+            }
+            if (next.kind === 'image') {
+              row.push(next.html);
+              i++;
+              continue;
+            }
+            break;
+          }
+          const imgNodes = this.narrativeImageRowNodes(row, baseStyle);
+          nodes.push({ unbreakable: true, stack: [...introNodes, ...imgNodes], margin: [0, 0, 0, 0] });
+          continue;
+        }
+        pushPlain(part.html);
+        i++;
+        continue;
+      }
+      if (part.kind === 'image') {
+        const row: string[] = [part.html];
+        i++;
+        while (i < parts.length) {
+          const next = parts[i];
+          if (next.kind === 'html' && !imageBreak(next.html) && !this.htmlToPlainText(next.html).trim()) {
+            i++;
+            continue;
+          }
+          if (next.kind === 'image') {
+            row.push(next.html);
+            i++;
+            continue;
+          }
+          break;
+        }
+        nodes.push(...this.narrativeImageRowNodes(row, baseStyle).map((node) => ({ ...node, unbreakable: true })));
+        continue;
+      }
+      pushPlain(part.html);
+      i++;
+    }
     return nodes;
+  }
+
+  protected narrativeImageSrc(raw: string): string {
+    const src = this.htmlEntityDecode(String(raw || '').trim());
+    if (!src || src.startsWith('placeholder:')) return '';
+    // pdfmake embeds PNG and JPEG only; anything else throws and would fail the whole report.
+    const data = src.match(/^data:image\/(?:png|jpe?g);base64,([a-z0-9+/=\s]+)$/i);
+    if (!data) return '';
+    const head = Buffer.from(data[1].slice(0, 64), 'base64');
+    const isPng = head.length > 8 && head.readUInt32BE(0) === 0x89504e47;
+    const isJpeg = head.length > 3 && head[0] === 0xff && head[1] === 0xd8;
+    return isPng || isJpeg ? src : '';
+  }
+
+  protected narrativeImageWidthPt(tag: string, usablePt: number): number {
+    const attrs = String(tag.match(/<img\b([^>]*)>/i)?.[1] || '');
+    const css = this.htmlCssMap(attrs);
+    const attrW = parseFloat(this.htmlAttr(attrs, 'width') || '');
+    const styleW = this.cssNumber(css['width']);
+    const px = Number.isFinite(attrW) && attrW > 0 ? attrW : (styleW || 220);
+    const pt = Math.max(24, px * 0.75);
+    return Math.min(usablePt, pt);
+  }
+
+  protected narrativeCaptionedImageRowNodes(cells: Array<{ caption: string; image: string }>, baseStyle: any = {}): any[] {
+    const usable = this.narrativeAvailableWidthPt();
+    const gap = 12;
+    const built = cells.map((cell) => {
+      const width = this.narrativeImageWidthPt(cell.image, usable);
+      const capAlign = captionAlignment(cell.caption);
+      const imgAlign = imageTagAlignment(cell.image);
+      const attrs = String(cell.image.match(/<img\b([^>]*)>/i)?.[1] || '');
+      const src = this.narrativeImageSrc(this.htmlAttr(attrs, 'src'));
+      const capStyle: any = { ...baseStyle, alignment: 'center' };
+      const rich = this.richTextFromHtml(this.flattenNarrativePlainHtml(cell.caption), capStyle);
+      const imgNode = src
+        ? { image: src, width, margin: [0, 2, 0, 0] }
+        : { text: ' ', width };
+      return {
+        width,
+        centerGroup: capAlign === 'center' || imgAlign === 'center' || cells.length >= 2,
+        stack: [
+          { text: rich.length ? rich : ' ', ...capStyle, alignment: 'center', margin: [0, 0, 0, 3] },
+          imgNode,
+        ],
+      };
+    });
+    const columns = built.map((cell) => ({ width: cell.width, stack: cell.stack, unbreakable: true }));
+    const centerGroup = built.some((cell) => cell.centerGroup);
+    return [{
+      unbreakable: true,
+      stack: [{
+        columns: centerGroup ? [{ width: '*', text: '' }, ...columns, { width: '*', text: '' }] : columns,
+        columnGap: gap,
+      }],
+      margin: [0, 2, 0, 6],
+    }];
+  }
+
+  protected narrativeImageRowNodes(tags: string[], _baseStyle: any = {}): any[] {
+    const usable = this.narrativeAvailableWidthPt();
+    const gap = 8;
+    const items = tags.map((tag) => {
+      const attrs = String(tag.match(/<img\b([^>]*)>/i)?.[1] || '');
+      const src = this.narrativeImageSrc(this.htmlAttr(attrs, 'src'));
+      const width = this.narrativeImageWidthPt(tag, usable);
+      const align = imageTagAlignment(tag);
+      const alignment = align === 'center' || align === 'right' ? align : undefined;
+      if (!src) return null;
+      return { image: src, width, margin: [0, 2, 0, 4], alignment };
+    }).filter(Boolean) as any[];
+    const rows: any[][] = [];
+    let current: any[] = [];
+    let used = 0;
+    for (const item of items) {
+      const w = Number(item.width) || usable;
+      if (current.length && used + gap + w > usable + 0.5) {
+        rows.push(current);
+        current = [item];
+        used = w;
+      } else {
+        current.push(item);
+        used += (current.length > 1 ? gap : 0) + w;
+      }
+    }
+    if (current.length) rows.push(current);
+    return rows.map((row) => {
+      if (row.length === 1) {
+        const node = { ...row[0], margin: [0, 2, 0, 6] };
+        if (node.alignment === 'center' || node.alignment === 'right') {
+          const side = Math.max(0, usable - Number(node.width || 0));
+          if (node.alignment === 'center') {
+            const half = side / 2;
+            return { columns: [{ width: half, text: '' }, { width: node.width, stack: [{ ...node, margin: [0, 0, 0, 0] }] }, { width: half, text: '' }], columnGap: 0, margin: [0, 2, 0, 6] };
+          }
+          return { columns: [{ width: side, text: '' }, { width: node.width, stack: [{ ...node, margin: [0, 0, 0, 0] }] }], columnGap: 0, margin: [0, 2, 0, 6] };
+        }
+        return node;
+      }
+      return {
+        columns: this.centerNarrativeColumns(row.map((item) => ({ width: item.width, stack: [{ ...item, margin: [0, 0, 0, 0] }] })), usable, gap, row.some((item) => item.alignment === 'center')),
+        columnGap: gap,
+        margin: [0, 2, 0, 6],
+      };
+    });
+  }
+
+  protected centerNarrativeColumns(columns: any[], usable: number, gap: number, center: boolean): any[] {
+    if (!center || !columns.length) return columns;
+    const used = columns.reduce((sum, col) => sum + Number(col.width || 0), 0) + gap * Math.max(0, columns.length - 1);
+    if (used >= usable - 1) return columns;
+    return [{ width: '*', text: '' }, ...columns, { width: '*', text: '' }];
+  }
+
+  /** Word font names that have a close bundled match; everything else follows the report font rules. */
+  protected narrativeFont(value: string): string {
+    const key = String(value || '').toLowerCase().replace(/[\s_-]+/g, '');
+    return this.reportFont(['cambria', 'georgia', 'times', 'timesnewroman', 'serif'].includes(key) ? 'NotoSerif' : value);
+  }
+
+  /** Rough printed height, used only to decide whether a row may split across pages. Images and tables count as tall. */
+  protected narrativeHeightEstimatePt(nodes: any, widthPt: number): number {
+    const list: any[] = Array.isArray(nodes) ? nodes : [nodes];
+    let total = 0;
+    for (const node of list) {
+      if (!node || typeof node !== 'object') continue;
+      if (node.image || node.table || node.columns || node.pageBreak) return Number.POSITIVE_INFINITY;
+      if (node.stack) { total += this.narrativeHeightEstimatePt(node.stack, widthPt); continue; }
+      const fontSize = Number(node.fontSize || 10);
+      const chars = this.narrativeCellText(node).length;
+      const lines = Math.max(1, Math.ceil((chars * fontSize * 0.6) / Math.max(20, widthPt)));
+      const margin = Array.isArray(node.margin) ? Number(node.margin[1] || 0) + Number(node.margin[3] || 0) : 0;
+      total += lines * fontSize * 1.25 * Number(node.lineHeight || 1) + margin;
+    }
+    return total;
   }
 
   protected buildInterpretationPdfNodes(html:any, sourceLabel:string): any[] {
@@ -1434,8 +2064,12 @@ export class ReportCoreService {
     const showLabel = this.reportBool('report.simple.interpretationShowLabel', true) && label;
     const stack:any[] = [];
     if (showLabel) stack.push({ text: sourceLabel ? `${label} - ${sourceLabel}` : label, ...baseStyle, bold:true, margin:[0,0,0,2] });
-    const contentNodes = this.buildInterpretationContentNodes(html, baseStyle);
-    stack.push(...contentNodes);
+    const body = normalizeNestedParagraphs(String(html || ''));
+    baseStyle.lineHeight = dominantNarrativeLineHeight(body, 1.15);
+    // Interpretations print inside one results-table cell, so tables, images and lines use that inner width.
+    this.narrativeWidthStack.push(this.interpretationWidthPt());
+    try { stack.push(...this.buildInterpretationContentNodes(body, baseStyle)); }
+    finally { this.narrativeWidthStack.pop(); }
     const bg = this.reportColor('report.simple.interpretationBgColor', '#ffffff');
     const showBorder = this.reportBool('report.simple.interpretationShowBorder', false);
     const top = this.mmToPt(this.reportNumber('report.simple.interpretationMarginTopMm', 1.5, 0, 30));
@@ -1452,6 +2086,18 @@ export class ReportCoreService {
       ...node,
       margin: blockMargin(node, index === 0, index === nodes.length - 1)
     }));
+  }
+
+  /** Inner width of the full-width results-table cell. The layout service subtracts the configured cell padding. */
+  protected interpretationWidthPt(): number {
+    return this.reportAvailableWidthPt();
+  }
+
+  /** One results-table cell for an interpretation. Short ones stay together; long ones may continue on the next page. */
+  protected buildInterpretationCell(html:any, sourceLabel:string, colSpan:number): any {
+    const stack = this.buildInterpretationPdfNodes(html, sourceLabel);
+    const tall = this.narrativeHeightEstimatePt(stack, this.interpretationWidthPt()) > 200;
+    return { stack, colSpan, ...(tall ? { breakableRow: true } : {}) };
   }
 
   protected interpretationAllowed(source:'test'|'profile'): boolean {
@@ -1515,6 +2161,52 @@ export class ReportCoreService {
     } catch {
       return {};
     }
+  }
+
+  protected includeCoverPageOption(options: any): boolean | undefined {
+    const raw = options?.include_cover_page ?? options?.includeCoverPage;
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    const text = String(raw).trim().toLowerCase();
+    if (raw === false || raw === 0 || text === '0' || text === 'false' || text === 'no' || text === 'off') return false;
+    if (raw === true || raw === 1 || text === '1' || text === 'true' || text === 'yes' || text === 'on') return true;
+    return undefined;
+  }
+
+  protected reportCoverImage(includeCover?: boolean): string {
+    const image = this.safeImagePath(this.reportSetting('report.simple.coverPageImagePath', ''));
+    if (!image) return '';
+    if (includeCover === false) return '';
+    if (includeCover === true) return image;
+    if (!this.reportBool('report.simple.coverPageEnabled', false)) return '';
+    return image;
+  }
+
+  protected reportPageSizePt(): { width: number; height: number } {
+    const size = this.reportPageSize();
+    const landscape = String(this.reportSetting('report.simple.orientation', 'portrait')) === 'landscape';
+    let width = 595.28;
+    let height = 841.89;
+    if (size && typeof size === 'object') {
+      width = Number(size.width) || width;
+      height = Number(size.height) || height;
+    } else {
+      const key = String(size || 'A4').toUpperCase();
+      const map: Record<string, [number, number]> = {
+        A4: [595.28, 841.89],
+        A5: [419.53, 595.28],
+        LETTER: [612, 792],
+        LEGAL: [612, 1008]
+      };
+      const pair = map[key] || map.A4;
+      width = pair[0];
+      height = pair[1];
+    }
+    if (landscape && width < height) {
+      const swap = width;
+      width = height;
+      height = swap;
+    }
+    return { width, height };
   }
 
   protected reportPageSize(): any {

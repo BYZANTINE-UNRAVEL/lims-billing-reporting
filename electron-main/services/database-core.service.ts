@@ -257,6 +257,10 @@ CREATE INDEX IF NOT EXISTS idx_quick_report_items_bill_test ON quick_report_item
     this.ensureColumn('quick_reports', 'history_pages_on_report', 'INTEGER NOT NULL DEFAULT 1');
     // JSON array of Masters Chart Link group ids enabled for this report's PDF (empty = none).
     this.ensureColumn('quick_reports', 'history_chart_links_json', "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn('quick_reports', 'collected_at_override', 'TEXT');
+    this.ensureColumn('quick_reports', 'collected_time_source', "TEXT NOT NULL DEFAULT 'COLLECTED'");
+    this.ensureColumn('quick_reports', 'reported_at_override', 'TEXT');
+    this.ensureColumn('quick_reports', 'reported_time_source', "TEXT NOT NULL DEFAULT 'CREATED'");
     this.quickBarcode?.ensureSchema();
   }
 
@@ -685,6 +689,8 @@ CREATE TABLE IF NOT EXISTS outsource_cases(id INTEGER PRIMARY KEY AUTOINCREMENT,
     this.ensureColumn('report_items', 'source_profile_id', 'INTEGER');
     this.ensureColumn('report_items', 'source_profile_name', 'TEXT');
     this.ensureColumn('report_items', 'flag_status', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('report_items', 'flag_source', "TEXT NOT NULL DEFAULT 'AUTO'");
+    this.ensureColumn('report_items', 'flag_display', "TEXT NOT NULL DEFAULT 'ARROW'");
     this.ensureColumn('report_items', 'is_critical', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('report_items', 'critical_message', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('report_items', 'formula_status', "TEXT NOT NULL DEFAULT ''");
@@ -2528,8 +2534,18 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     return mode === 'SINGLE' || mode === 'GENERAL' || mode === 'ALL' || mode === 'NORMAL' || mode === 'COMMON';
   }
 
+  protected isAgeBasedReferenceMode(t: any) {
+    const mode = this.normalizedReferenceMode(t);
+    if (mode === 'AGE_BASED' || mode === 'AGE' || mode.includes('AGE_BASED')) return true;
+    const rows = Array.isArray(t?.reference_ranges) ? t.reference_ranges : [];
+    return rows.some((r: any) =>
+      (r?.age_min !== null && r?.age_min !== undefined && r?.age_min !== '')
+      || (r?.age_max !== null && r?.age_max !== undefined && r?.age_max !== '')
+    );
+  }
+
   protected usesMaleFemaleReferencePayload(t: any) {
-    if (this.isSingleReferenceMode(t)) return false;
+    if (this.isSingleReferenceMode(t) || this.isAgeBasedReferenceMode(t)) return false;
     const mode = this.normalizedReferenceMode(t);
     const hasMode = mode.includes('MALE') && mode.includes('FEMALE');
     if (hasMode) return true;
@@ -2542,14 +2558,65 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
   }
 
   protected defaultReferenceTextFromPayload(t: any) {
+    if (this.isAgeBasedReferenceMode(t)) {
+      const rows = Array.isArray(t.reference_ranges) ? t.reference_ranges : [];
+      const texts = rows.map((r: any) => String(r?.reference_text || '').trim()).filter(Boolean);
+      if (texts.length) return texts.join('\n');
+      return t.reference_text || t.normal_range || 'Age-based reference';
+    }
     if (this.usesMaleFemaleReferencePayload(t)) {
       return t.reference_text || t.normal_range || t.male_reference_text || t.female_reference_text || '';
     }
     return t.reference_text || t.normal_range || t.male_reference_text || t.female_reference_text || '';
   }
 
+  protected normalizeAgeUnitForSave(value: any) {
+    const u = String(value || 'YEARS').trim().toUpperCase();
+    if (u.startsWith('DAY')) return 'DAYS';
+    if (u.startsWith('WEEK')) return 'WEEKS';
+    if (u.startsWith('MONTH')) return 'MONTHS';
+    return 'YEARS';
+  }
+
   protected referenceRangesForSave(t: any) {
     if (this.usesMaleFemaleReferencePayload(t)) return this.buildReferenceRangesFromPayload({ ...t, reference_ranges: undefined });
+
+    if (this.isAgeBasedReferenceMode(t)) {
+      const flagsOn = t.flag_enabled !== false;
+      const incoming = Array.isArray(t.reference_ranges) ? t.reference_ranges : [];
+      const seen = new Set<string>();
+      const rows: any[] = [];
+      for (let i = 0; i < incoming.length; i++) {
+        const r = incoming[i] || {};
+        const gender = this.normalizeReferenceGender(r.gender || 'ALL');
+        const age_unit = this.normalizeAgeUnitForSave(r.age_unit);
+        const age_min = r.age_min === '' || r.age_min === null || r.age_min === undefined ? null : Number(r.age_min);
+        const age_max = r.age_max === '' || r.age_max === null || r.age_max === undefined ? null : Number(r.age_max);
+        if (age_min === null || age_max === null || !Number.isFinite(age_min) || !Number.isFinite(age_max)) {
+          throw new Error(`Age-based rule ${i + 1}: age min and max are required.`);
+        }
+        if (age_min > age_max) throw new Error(`Age-based rule ${i + 1}: age min cannot exceed age max.`);
+        const key = `${gender}|${age_unit}|${age_min}|${age_max}`;
+        if (seen.has(key)) throw new Error('Duplicate age + gender reference rule. Each gender/age range/unit must be unique.');
+        seen.add(key);
+        rows.push({
+          gender,
+          age_min,
+          age_max,
+          age_unit,
+          lower_limit: r.lower_limit === '' ? null : r.lower_limit ?? null,
+          upper_limit: r.upper_limit === '' ? null : r.upper_limit ?? null,
+          reference_text: String(r.reference_text || '').trim(),
+          flag_enabled: flagsOn && r.flag_enabled !== false,
+          critical_low: flagsOn ? (r.critical_low ?? null) : null,
+          critical_high: flagsOn ? (r.critical_high ?? null) : null,
+          display_order: +r.display_order || (i + 1) * 1000,
+          is_active: r.is_active === false ? 0 : 1
+        });
+      }
+      if (!rows.length) throw new Error('Age-based reference mode requires at least one rule.');
+      return rows;
+    }
 
     const incoming = Array.isArray(t.reference_ranges) ? t.reference_ranges.map((r:any) => ({ ...r, gender: this.normalizeReferenceGender(r.gender || 'ALL') })) : [];
     const isPlainAll = (r:any) => this.normalizeReferenceGender(r.gender || 'ALL') === 'ALL'
