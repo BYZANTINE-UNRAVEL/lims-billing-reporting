@@ -222,9 +222,9 @@ export interface LimsApi {
   setReportHistoryChartLinks?(payload: { reportId?: number; id?: number; history_chart_links_json?: any; enabledGroupIds?: number[]; groupIds?: number[] }): Promise<any>;
   billPdf(billId: number, includeReceipts?: boolean): Promise<string>;
   receiptPdf(billId: number, receiptId?: number): Promise<string>;
-  statement(filters?: any): Promise<any>;
-  statementExcel(filters?: any): Promise<string>;
-  statementPdf(filters?: any): Promise<string>;
+  billsRegister(filters?: any): Promise<any>;
+  billsRegisterExport(filters: any, format: 'pdf' | 'excel' | 'csv'): Promise<string>;
+  billsPdf(billIds: number[], includeReceipts?: boolean): Promise<string>;
   createBackup(reason?: string): Promise<any>;
   listBackups(): Promise<any[]>;
   /** Opens a file picker and copies the chosen database into the backup folder; null when cancelled. */

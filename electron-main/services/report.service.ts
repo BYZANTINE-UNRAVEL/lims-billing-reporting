@@ -415,69 +415,110 @@ export class ReportService extends ReportDocumentService {  async createBillPdf(
     return trimmed ? text.toUpperCase() : text;
   }
 
-  protected statementTitle(filters:any) {
-    const from = filters?.from || '';
-    const to = filters?.to || '';
-    const consultant = filters?.consultant_id && filters.consultant_id !== 'ALL' ? ` | Consultant filter: ${filters.consultant_id === 'NONE' ? 'No consultant' : filters.consultant_id}` : '';
-    return `Period: ${from || '-'} to ${to || '-'}${consultant}`;
-  }
+  /** The bills on the Bills page (every page of them, or the ticked ones) as a PDF, Excel or CSV file. */
+  async exportBillsRegister(filters:any={}, format:string='pdf') {
+    const data = this.db.billsRegister({ ...filters, all: true });
+    const rows = data.rows as any[];
+    if (!rows.length) throw new Error('There are no bills to export.');
+    const picked = Array.isArray(filters?.ids) && filters.ids.length > 0;
+    const period = picked ? `${rows.length} selected bills` : `${this.fmtDateOnly(filters.from)} to ${this.fmtDateOnly(filters.to)}`;
+    const notes = String(filters?.filters_line || '').slice(0, 300);
+    const state = (r:any) => r.cancelled ? (r.refund > 0 ? 'Cancelled, refunded' : 'Cancelled') : ({ paid:'Paid', part:'Part paid', none:'Not paid', over:'Over-collected' } as any)[r.state];
+    const paidBy = (r:any) => r.receipts.length ? r.receipts.map((x:any) => `${x.payment_mode} ${this.inr(x.amount)}`).join(' + ') : r.modes.join(', ');
+    const file = path.join(this.db.reportsDir, `bills-${Date.now()}.${format === 'excel' ? 'xlsx' : format === 'csv' ? 'csv' : 'pdf'}`);
 
-  async createStatementPdf(filters:any={}) {
-    const statement = this.db.statement(filters);
-    const bills = statement.bills || [];
-    const org = this.org();
-    const type = filters.type === 'consolidated' ? 'consolidated' : 'detailed';
-    const title = type === 'consolidated' ? 'CONSOLIDATED BILLING STATEMENT' : 'DETAILED BILLING STATEMENT';
-    const header:any[] = [
-      {text:org.name,bold:true,fontSize:18,alignment:'center'},
-      {text:org.address,alignment:'center',fontSize:9,margin:[0,0,0,10]},
-      {text:title,bold:true,alignment:'center',margin:[0,4,0,8]},
-      {text:this.statementTitle(filters),fontSize:9,alignment:'center',margin:[0,0,0,14]}
-    ];
-
-    let body:any[];
-    if (type === 'consolidated') {
-      const grouped = new Map<string, any>();
-      for (const b of bills) {
-        const date = this.fmtDateOnly(b.bill_date);
-        const consultant = b.consultant_name || 'No consultant';
-        const key = `${date} | ${consultant}`;
-        const row = grouped.get(key) || { date, consultant, bills:0, total:0, paid:0, due:0, cancelled:0 };
-        row.bills += 1;
-        row.total += +b.total || 0;
-        row.paid += +b.paid || 0;
-        row.due += +b.due || 0;
-        if (b.status === 'CANCELLED') row.cancelled += 1;
-        grouped.set(key, row);
+    if (format === 'excel' || format === 'csv') {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('Bills');
+      const columns:Array<[string, number, (r:any) => any]> = [
+        ['Bill no', 14, r => r.bill_no], ['Date', 20, r => this.fmtDate(r.bill_date)], ['Patient', 28, r => r.patient], ['Patient ID', 14, r => r.patient_no],
+        ['Age / sex', 16, r => r.age_sex], ['Mobile', 15, r => r.mobile], ['Referred by', 24, r => r.referrer || 'Walk-in'], ['Tests', 8, r => r.tests.length],
+        ['Test names', 40, r => r.tests.join(', ')], ['Subtotal', 12, r => r.subtotal], ['Discount', 12, r => r.discount], ['Total', 12, r => r.total],
+        ['Collected', 12, r => r.paid], ['Due', 12, r => r.due], ['Status', 20, state], ['Paid by', 32, paidBy], ['Refunded', 12, r => r.refund], ['Refund mode', 14, r => r.refund_mode]
+      ];
+      if (format === 'excel') {
+        ws.addRow([`Bills: ${period}${notes ? ` (${notes})` : ''}`]).font = { bold: true, size: 13 };
+        ws.views = [{ state: 'frozen', ySplit: 2 }];
       }
-      body = [[{text:'Date',bold:true},{text:'Consultant',bold:true},{text:'Bills',bold:true},{text:'Total',bold:true},{text:'Paid',bold:true},{text:'Due',bold:true},{text:'Cancelled',bold:true}],
-        ...Array.from(grouped.values()).map((r:any)=>[r.date, r.consultant, String(r.bills), this.money(r.total), this.money(r.paid), this.money(r.due), String(r.cancelled)]),
-        [{text:'TOTAL',bold:true,colSpan:3},'', '', {text:this.money(statement.totals.total),bold:true}, {text:this.money(statement.totals.paid),bold:true}, {text:this.money(statement.totals.due),bold:true}, '']
-      ];
-    } else {
-      body = [[{text:'Bill No',bold:true},{text:'Date',bold:true},{text:'Patient',bold:true},{text:'Consultant',bold:true},{text:'Total',bold:true},{text:'Paid',bold:true},{text:'Due/Excess',bold:true},{text:'Status',bold:true}],
-        ...bills.map((b:any)=>{
-          const excess = Math.max(0,(+b.paid||0)-(+b.total||0));
-          const paymentStatus = b.status === 'CANCELLED' ? 'Cancelled' : excess > 0 ? 'Overpaid' : (+b.paid||0)<=0 ? 'Pending' : (+b.paid||0)>=(+b.total||0) ? 'Paid' : 'Partial';
-          return [b.bill_no, this.fmtDate(b.bill_date), `${this.billPatientText(b.patient_name || '')}\n${b.mobile || b.patient_no || ''}`, this.billPatientText(b.consultant_name || '-'), this.money(b.total), this.money(b.paid), excess>0 ? `+${this.money(excess)}` : this.money(b.due), paymentStatus];
-        }),
-        [{text:'TOTAL',bold:true,colSpan:4},'', '', '', {text:this.money(statement.totals.total),bold:true}, {text:this.money(statement.totals.paid),bold:true}, {text:this.money(statement.totals.due),bold:true}, '']
-      ];
+      ws.addRow(columns.map(c => c[0])).font = { bold: true };
+      columns.forEach((c, i) => { ws.getColumn(i + 1).width = c[1]; });
+      for (const r of rows) {
+        const row = ws.addRow(columns.map(c => c[2](r)));
+        if (format === 'excel') [10, 11, 12, 13, 14, 17].forEach(c => { row.getCell(c).numFmt = '#,##0.00'; });
+        if (r.cancelled) row.font = { color: { argb: 'FF94A3B8' }, strike: true };
+      }
+      if (format === 'csv') {
+        // The mark at the start lets Excel read Indian names and the rupee sign correctly.
+        fs.writeFileSync(file, '\uFEFF' + Buffer.from(await wb.csv.writeBuffer() as any).toString('utf8'));
+        return file;
+      }
+      const total = ws.addRow([]);
+      total.getCell(9).value = 'TOTAL (not cancelled)';
+      [[12, data.shownTotals.total], [13, data.shownTotals.paid], [14, data.shownTotals.due]].forEach(([c, v]) => { total.getCell(c).value = v; total.getCell(c).numFmt = '#,##0.00'; });
+      total.font = { bold: true };
+      await wb.xlsx.writeFile(file);
+      return file;
     }
 
-
+    const org = this.org();
+    const byMode = new Map<string, number>();
+    for (const r of rows) {
+      if (r.cancelled) continue;
+      if (r.receipts.length) for (const x of r.receipts) byMode.set(x.payment_mode, (byMode.get(x.payment_mode) || 0) + x.amount);
+      else if (r.paid > 0) byMode.set(r.modes[0] || 'Cash', (byMode.get(r.modes[0] || 'Cash') || 0) + r.paid);
+    }
+    const refunds = rows.reduce((t, r) => t + r.refund, 0);
+    const cancelled = rows.filter(r => r.cancelled).length;
+    const right = (text:any, extra:any = {}) => ({ text, alignment: 'right', ...extra });
+    const small = (text:string) => ({ text, fontSize: 7.5, color: '#475569' });
     const doc:any = {
-      pageOrientation: 'landscape',
-      pageMargins:[30,30,30,35],
-      footer:(current:number,count:number)=>({margin:[30,0,30,12],columns:[{text:org.footer,fontSize:8},{text:`Page ${current} / ${count}`,alignment:'right',fontSize:8}]}),
-      content:[...header, {table:{headerRows:1,widths:type==='consolidated'?['auto','*','auto','auto','auto','auto','auto']:['auto','auto','*','*','auto','auto','auto','auto'],body},layout:'lightHorizontalLines'}]
+      pageOrientation: 'landscape', pageMargins: [28, 28, 28, 34], defaultStyle: { fontSize: 9 },
+      footer: (current:number, count:number) => ({ margin: [28, 0, 28, 12], text: `Page ${current} / ${count}`, alignment: 'right', fontSize: 8 }),
+      content: [
+        { text: org.name, bold: true, fontSize: 16, alignment: 'center' },
+        { text: org.address, alignment: 'center', fontSize: 9 },
+        { text: `BILLS: ${period}`, bold: true, fontSize: 11, alignment: 'center', margin: [0, 8, 0, notes ? 2 : 8] },
+        ...(notes ? [{ text: notes, alignment: 'center', fontSize: 8, margin: [0, 0, 0, 8] }] : []),
+        { layout: 'lightHorizontalLines', table: {
+          headerRows: 1, dontBreakRows: true, widths: [62, 72, '*', 110, 62, 62, 58, 74],
+          body: [
+            ['Bill no', 'Date', 'Patient', 'Referred by'].map(text => ({ text, bold: true })).concat([right('Total', { bold: true }), right('Collected', { bold: true }), right('Due', { bold: true }), { text: 'Status', bold: true }] as any),
+            ...rows.map(r => [
+              r.bill_no, this.fmtDate(r.bill_date),
+              { stack: [this.billPatientText(r.patient), small([r.patient_no, r.age_sex, r.mobile].filter(Boolean).join(' | ')), ...(r.receipts.length || r.paid > 0 ? [small(`Paid by ${paidBy(r)}`)] : [])] },
+              this.billPatientText(r.referrer || 'Walk-in'), right(this.money(r.total)), right(this.money(r.paid)), right(r.excess > 0 ? `+${this.money(r.excess)}` : this.money(r.due)), state(r)
+            ]),
+            [{ text: `TOTAL of ${rows.length - cancelled} bills (cancelled not counted)`, bold: true, colSpan: 4 }, '', '', '', right(this.money(data.shownTotals.total), { bold: true }), right(this.money(data.shownTotals.paid), { bold: true }), right(this.money(data.shownTotals.due), { bold: true }), '']
+          ]
+        } },
+        { margin: [0, 10, 0, 0], text: [
+          { text: 'Collected by: ', bold: true }, [...byMode].map(([m, v]) => `${m} ${this.inr(v)}`).join('   ') || 'Nothing collected',
+          ...(cancelled ? [{ text: '     Cancelled: ', bold: true }, String(cancelled)] : []), ...(refunds > 0 ? [{ text: '     Refunded: ', bold: true }, this.inr(refunds)] : [])
+        ] }
+      ]
     };
-    const file=path.join(this.db.reportsDir,`statement-${type}-${Date.now()}.pdf`);
     await this.writePdfFile(doc, file);
     return file;
   }
 
-  async createStatementExcel(filters:any={}) { const s=this.db.statement(filters); const wb=new ExcelJS.Workbook(); const ws=wb.addWorksheet('Statement'); ws.columns=[{header:'Bill No',key:'bill_no',width:14},{header:'Date',key:'bill_date',width:22},{header:'Patient',key:'patient_name',width:28},{header:'Consultant',key:'consultant_name',width:22},{header:'Total',key:'total',width:12},{header:'Paid',key:'paid',width:12},{header:'Due',key:'due',width:12},{header:'Mode',key:'payment_mode',width:14}]; s.bills.forEach((b:any)=>ws.addRow(b)); ws.addRow({patient_name:'TOTAL',total:s.totals.total,paid:s.totals.paid,due:s.totals.due}); const file=path.join(this.db.reportsDir,`statement-${Date.now()}.xlsx`); await wb.xlsx.writeFile(file); return file; }
+  /** The ticked bills joined into one PDF for printing. */
+  async createBillsPdf(billIds:any[], includeReceipts = false) {
+    const ids = [...new Set((Array.isArray(billIds) ? billIds : []).map(Number).filter(n => n > 0))];
+    if (!ids.length) throw new Error('Tick at least one bill.');
+    if (ids.length > 100) throw new Error('Print 100 bills or fewer at a time.');
+    const { PDFDocument } = require('pdf-lib');
+    const joined = await PDFDocument.create();
+    for (const id of ids) {
+      const one = await this.createBillPdf(id, includeReceipts);
+      const source = await PDFDocument.load(fs.readFileSync(one));
+      (await joined.copyPages(source, source.getPageIndices())).forEach((p:any) => joined.addPage(p));
+      fs.rmSync(one, { force: true });
+    }
+    const file = path.join(this.db.reportsDir, `bills-print-${Date.now()}.pdf`);
+    fs.writeFileSync(file, await joined.save());
+    return file;
+  }
+
   async createReportExcel(reportOrBillId:number) { const r=this.db.getReport(reportOrBillId); if(!r) throw new Error('Report not found'); const wb=new ExcelJS.Workbook(); const ws=wb.addWorksheet('Report'); ws.addRow(['Patient',r.patient_name,'Bill',r.bill_no]); ws.addRow(['Test','Result','Unit','Reference','Method']); r.items.forEach((i:any)=>ws.addRow([i.test_name,i.result_value||'',i.unit||'',i.normal_range||'',i.method||''])); const file=path.join(this.db.reportsDir,`report-${r.bill_no}-${Date.now()}.xlsx`); await wb.xlsx.writeFile(file); return file; }
 
   async createCommissionSettlementPdf(settlementId:number) {

@@ -18,6 +18,7 @@ import { hasNarrativeContent } from '../../shared/narrative-html-cleanup';
 import { QuickBarcodeModalComponent } from './quick-barcode-modal.component';
 import { ReportTypingQueueComponent } from './report-typing-queue.component';
 import { ReportTypingEntryComponent } from './report-typing-entry.component';
+import { ReportFindTestComponent } from './report-find-test.component';
 import { ReportTypingApproveComponent } from './report-typing-approve.component';
 import {
   normalizeHistoryChartLinksJson as normalizeHistoryChartLinksJsonUtil,
@@ -114,7 +115,7 @@ type HistoryState = {
 @Component({
   selector: 'app-report-typing-page',
   standalone: true,
-  imports: [CommonModule, RecordStampComponent, FormsModule, ReactiveFormsModule, MatMenuModule, MatSnackBarModule, OverlayModule, QuickBarcodeModalComponent, ReportTypingQueueComponent, ReportTypingEntryComponent, ReportTypingApproveComponent],
+  imports: [CommonModule, RecordStampComponent, FormsModule, ReactiveFormsModule, MatMenuModule, MatSnackBarModule, OverlayModule, QuickBarcodeModalComponent, ReportTypingQueueComponent, ReportTypingEntryComponent, ReportFindTestComponent, ReportTypingApproveComponent],
   template: `
     <section class="reporting-page">
       <ng-container *ngIf="!selectedReport(); else reportWorkspace">
@@ -128,6 +129,7 @@ type HistoryState = {
               <div><h3>{{workspaceTitle()}}</h3><p>{{r.bill_no}} · {{r.patient_name}} · {{reportableItems(r).length}} report items</p></div>
               <div class="entry-head-tools">
                 <strong class="entry-count" *ngIf="entryGridActive()">{{enteredCount(r)}} of {{r.selectedCount}} entered</strong>
+                <app-report-find-test *ngIf="workspaceMode()==='ENTRY'" [page]="this" [report]="r" (jump)="typingEntry?.goToItem($event)"></app-report-find-test>
                 <div class="entry-layout-switch" role="group" aria-label="Typing layout" *ngIf="workspaceMode()==='ENTRY'">
                   <button type="button" [class.active]="entryGrid()" [attr.aria-pressed]="entryGrid()" (click)="setEntryGrid(true)">Grid</button>
                   <button type="button" [class.active]="!entryGrid()" [attr.aria-pressed]="!entryGrid()" (click)="setEntryGrid(false)">Detailed</button>
@@ -614,6 +616,7 @@ type HistoryState = {
 })
 export class ReportTypingPageComponent implements OnInit, OnDestroy {
   private readonly uiDialog = inject(UiDialogService);
+  @ViewChild(ReportTypingEntryComponent) typingEntry?: ReportTypingEntryComponent;
   @ViewChild(QuickBarcodeModalComponent) private quickBarcodeModal?: QuickBarcodeModalComponent;
 
   private static readonly PAGE_STATE_KEY = 'report-typing-queue';

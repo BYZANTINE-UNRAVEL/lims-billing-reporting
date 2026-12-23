@@ -10,7 +10,7 @@ import { ConsultantsPageComponent } from './features/consultants/consultants-pag
 import { CommissionsWorkspaceComponent } from './features/commissions/commissions-workspace.component';
 import { OperationsPageComponent } from './features/operations/operations-page.component';
 import { CollectionPageComponent } from './features/collection-page.component';
-import { StatementsPageComponent } from './features/statements/statements-page.component';
+import { BillsListComponent } from './features/billing/bills-list.component';
 import { AnalyticsPageComponent } from './features/analytics/analytics-page.component';
 import { PatientHistoryPageComponent, PatientQuickReportNav } from './features/patients/patient-history-page.component';
 import { SettingsBackupPageComponent } from './features/settings/settings-backup-page.component';
@@ -61,7 +61,7 @@ type ExitProgressState = {
     CommissionsWorkspaceComponent,
     OperationsPageComponent,
     CollectionPageComponent,
-    StatementsPageComponent,
+    BillsListComponent,
     AnalyticsPageComponent,
     PatientHistoryPageComponent,
     SettingsBackupPageComponent,
@@ -117,8 +117,8 @@ type ExitProgressState = {
       <app-operations-page *ngIf="tab()==='operations'" (changed)="reload()"></app-operations-page>
       <app-collection-page *ngIf="tab()==='collection'" (changed)="reload()"></app-collection-page>
       <app-analytics-page *ngIf="tab()==='analytics'"></app-analytics-page>
-      <app-statements-page *ngIf="tab()==='statements'" (editBill)="openBillFromStatement($event)" (newBill)="newBillFromTopbar()"></app-statements-page>
-      <app-patient-history-page *ngIf="tab()==='patients'" (editBill)="openBillFromStatement($event)" (openQuickReportNav)="openQuickReportFromPatient($event)"></app-patient-history-page>
+      <app-bills-list *ngIf="tab()==='statements'" (editBill)="openBillFromList($event)" (newBill)="newBillFromTopbar()" (changed)="reload()"></app-bills-list>
+      <app-patient-history-page *ngIf="tab()==='patients'" (editBill)="openBillFromList($event)" (openQuickReportNav)="openQuickReportFromPatient($event)"></app-patient-history-page>
       <app-report-settings *ngIf="tab()==='reportSettings'"></app-report-settings>
       <app-billing-settings *ngIf="tab()==='billingSettings'"></app-billing-settings>
       <app-settings-backup-page *ngIf="tab()==='settings'" (changed)="onSettingsChanged($event)"></app-settings-backup-page>
@@ -465,7 +465,8 @@ export class AppComponent implements OnInit, OnDestroy {
     { id: 'analytics', label: 'Analytics', icon: '◒' },
     { id: 'operations', label: 'Operations', icon: '▤' },
     { id: 'collection', label: 'Lab Workflow', icon: '◈' },
-    { id: 'statements', label: 'Billing & Statements', icon: '☷' },
+    // The Bills page. The id is older than the page; saved roles use it.
+    { id: 'statements', label: 'Bills', icon: '☷' },
     { id: 'patients', label: 'Patient', icon: '☤' },
     { id: 'reportSettings', label: 'Report Settings', icon: '▧' },
     { id: 'billingSettings', label: 'Billing Settings', icon: '₹' },
@@ -538,6 +539,7 @@ export class AppComponent implements OnInit, OnDestroy {
   exitProgress = signal<ExitProgressState | null>(null);
 
   @ViewChild(BillingStepperComponent) billingComponent?: BillingStepperComponent;
+  @ViewChild(BillsListComponent) billsList?: BillsListComponent;
   @ViewChild(CollectionPageComponent) collectionComponent?: CollectionPageComponent;
   @ViewChild(ReportTypingPageComponent) reportComponent?: ReportTypingPageComponent;
   private pendingQuickReportNav: PatientQuickReportNav | null = null;
@@ -651,6 +653,7 @@ export class AppComponent implements OnInit, OnDestroy {
   async onTopRefresh(){
     await this.reload();
     if (this.tab() === 'collection') await this.collectionComponent?.load();
+    if (this.tab() === 'statements') await this.billsList?.load();
   }
 
   async reload(){
@@ -1149,7 +1152,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   closeBillSearchResults(){ this.billSearchResults.set([]); }
 
-  async openBillFromStatement(id: number){
+  async openBillFromList(id: number){
     await this.openBill(Number(id));
   }
 

@@ -1,6 +1,6 @@
 # LIMS Professional
 
-Offline-first laboratory billing, specimen workflow, result reporting, analyzer integration, statements, commissions, and backup management for Windows.
+Offline-first laboratory billing, specimen workflow, result reporting, analyzer integration, commissions, and backup management for Windows.
 
 ## Stack
 

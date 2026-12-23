@@ -954,6 +954,113 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
       WHERE ${whereParts.join(' AND ')} ORDER BY b.id DESC LIMIT 1000`;
     return (this.db.prepare(sql).all(...params) as any[]).map(row => this.applyPatientSnapshotToRow(row));
   }
+
+  /** Bills of a date range (or the given ids) as rows for the Bills page, newest first. */
+  protected billRegisterRows(filters:any={}): any[] {
+    this.ensureBillingSchema();
+    const ids = [...new Set((Array.isArray(filters.ids) ? filters.ids : []).map((x:any) => Math.floor(Number(x))).filter((n:number) => n > 0))].slice(0, 500) as number[];
+    let where = `b.id IN (${ids.map(() => '?').join(',')})`;
+    let params:any[] = ids;
+    if (!ids.length) {
+      this.assertFilterDateRange(filters.from, filters.to, { required: true });
+      const next = new Date(`${String(filters.to).slice(0, 10)}T00:00:00Z`);
+      next.setUTCDate(next.getUTCDate() + 1);
+      where = 'b.bill_date >= ? AND b.bill_date < ?';
+      params = [String(filters.from).slice(0, 10), next.toISOString().slice(0, 10)];
+    }
+    const group = (rows:any[]) => {
+      const map = new Map<number, any[]>();
+      for (const r of rows) { const list = map.get(+r.bill_id); if (list) list.push(r); else map.set(+r.bill_id, [r]); }
+      return map;
+    };
+    const items = group(this.db.prepare(`SELECT i.bill_id,i.name,i.discount_amount FROM bill_items i JOIN bills b ON b.id=i.bill_id WHERE ${where} ORDER BY i.priority,i.name`).all(...params) as any[]);
+    const receipts = group(this.db.prepare(`SELECT r.id,r.bill_id,r.receipt_no,r.amount,r.payment_mode,r.received_at FROM receipts r JOIN bills b ON b.id=r.bill_id WHERE ${where} ORDER BY r.id`).all(...params) as any[]);
+    const bills = this.db.prepare(`SELECT b.id,b.bill_no,b.bill_date,b.consultant_id,b.subtotal,b.discount,b.round_off,b.total,b.paid,b.payment_mode,b.cash_received,b.cash_return,b.status,b.cancel_reason,b.refund_amount,b.refund_mode,b.patient_snapshot_json,
+        p.patient_no,p.title patient_title,p.name patient_name,p.age,p.age_value,p.age_unit,p.gender,p.mobile,c.name consultant_name
+      FROM bills b JOIN patients p ON p.id=b.patient_id LEFT JOIN consultants c ON c.id=b.consultant_id
+      WHERE ${where} ORDER BY b.bill_date DESC,b.id DESC`).all(...params) as any[];
+    const r2 = (n:any) => Math.round((Number(n) || 0) * 100) / 100;
+    return bills.map(raw => {
+      const b = this.applyPatientSnapshotToRow(raw);
+      const lines = items.get(+b.id) || [];
+      const paidIn = receipts.get(+b.id) || [];
+      const cancelled = ['CANCELLED', 'CANCELED'].includes(String(b.status || '').toUpperCase());
+      const total = r2(b.total), paid = r2(b.paid);
+      const due = cancelled ? 0 : r2(Math.max(0, total - paid));
+      const excess = cancelled ? 0 : r2(Math.max(0, paid - total));
+      const modes = [...new Set<string>((paidIn.length ? paidIn.map(x => x.payment_mode) : paid > 0 ? [b.payment_mode] : []).map((m:any) => String(m || 'Cash').trim()).filter(Boolean))];
+      return {
+        id: +b.id, bill_no: b.bill_no, bill_date: b.bill_date,
+        patient: [b.patient_title, b.patient_name].filter(Boolean).join(' ').trim() || '-',
+        patient_no: String(b.patient_no || ''), mobile: String(b.mobile || ''),
+        age_sex: [b.age, b.gender].map((x:any) => String(x || '').trim()).filter(Boolean).join(' / '),
+        consultant_id: +b.consultant_id || 0, referrer: b.consultant_id ? String(b.consultant_name || '') : '',
+        tests: lines.map(x => String(x.name || '').trim()).filter(Boolean),
+        subtotal: r2(b.subtotal), discount: r2(lines.reduce((t, x) => t + (+x.discount_amount || 0), +b.discount || 0)), round_off: r2(b.round_off),
+        total, paid, due, excess, refund: r2(b.refund_amount), refund_mode: String(b.refund_mode || ''),
+        cash_received: r2(b.cash_received), cash_return: r2(b.cash_return),
+        modes, receipts: paidIn.map(x => ({ id: +x.id, receipt_no: x.receipt_no, amount: r2(x.amount), payment_mode: String(x.payment_mode || 'Cash'), received_at: x.received_at })),
+        cancelled, cancel_reason: String(b.cancel_reason || ''),
+        state: cancelled ? 'cancelled' : paid <= 0 && total > 0 ? 'none' : excess > 0 ? 'over' : due > 0 ? 'part' : 'paid'
+      };
+    });
+  }
+
+  /** The Bills page: search, filters and sort, one page of rows (all: every row) and the totals of everything that matches. */
+  billsRegister(filters:any={}) {
+    const f = filters || {};
+    const everything = this.billRegisterRows(f);
+    const q = String(f.q || '').trim().toLowerCase();
+    const digits = q.replace(/\D/g, '');
+    const test = String(f.test || '').trim().toLowerCase();
+    const fields:Record<string, (r:any) => boolean> = {
+      NAME: r => r.patient.toLowerCase().includes(q),
+      BILL_NO: r => String(r.bill_no).toLowerCase().includes(q),
+      MOBILE: r => !!digits && r.mobile.replace(/\D/g, '').includes(digits),
+      PATIENT_ID: r => r.patient_no.toLowerCase().includes(q)
+    };
+    const found = fields[String(f.field || '').toUpperCase()] || ((r:any) => [r.bill_no, r.patient, r.patient_no, r.mobile, r.referrer, ...r.tests].join(' ').toLowerCase().includes(q));
+    const matching = everything.filter(r => (!q || found(r))
+      && (!f.referrer || (f.referrer === 'NONE' ? !r.consultant_id : r.consultant_id === Number(f.referrer)))
+      && (!f.pay || r.state === f.pay)
+      && (!f.mode || r.modes.includes(f.mode))
+      && (!f.status || (f.status === 'CANCELLED') === r.cancelled)
+      && (!test || r.tests.some((t:string) => t.toLowerCase().includes(test))));
+    const cards:Record<string, (r:any) => boolean> = {
+      active: r => !r.cancelled, paid: r => r.state === 'paid', due: r => r.due > 0, cancelled: r => r.cancelled,
+      refunded: r => r.refund > 0, discount: r => !r.cancelled && r.discount > 0
+    };
+    const values:Record<string, (r:any) => string | number> = {
+      bill: r => r.id, date: r => r.bill_date, patient: r => r.patient.toLowerCase(), ref: r => r.referrer.toLowerCase(), tests: r => r.tests.length,
+      total: r => r.total, paid: r => r.paid, due: r => r.due, status: r => r.state
+    };
+    const value = values[f.sort] || values['date'];
+    const dir = Number(f.dir) === 1 ? 1 : -1;
+    const rows = matching.filter(cards[f.card] || (() => true))
+      .sort((x, y) => { const a = value(x), b = value(y); return (a < b ? -dir : a > b ? dir : 0) || (y.id - x.id); });
+    const sum = (list:any[], key:string) => Math.round(list.reduce((t, r) => t + (+r[key] || 0), 0) * 100) / 100;
+    const live = matching.filter(r => !r.cancelled), gone = matching.filter(r => r.cancelled), refunded = matching.filter(r => r.refund > 0);
+    const shown = rows.filter(r => !r.cancelled);
+    const size = [25, 50, 100].includes(Number(f.size)) ? Number(f.size) : 25;
+    const pages = Math.max(1, Math.ceil(rows.length / size));
+    const page = Math.min(Math.max(0, Math.floor(Number(f.page) || 0)), pages - 1);
+    return {
+      rows: f.all ? rows : rows.slice(page * size, page * size + size), count: rows.length, page, pages,
+      kpis: {
+        bills: live.length, tests: live.reduce((t, r) => t + r.tests.length, 0), sales: sum(live, 'total'),
+        collected: sum(live, 'paid'), paidBills: live.filter(r => r.state === 'paid').length,
+        due: sum(live, 'due'), dueBills: live.filter(r => r.due > 0).length,
+        discount: sum(live, 'discount'), discountBills: live.filter(r => r.discount > 0).length,
+        cancelled: gone.length, cancelledValue: sum(gone, 'total'), refunded: sum(refunded, 'refund'), refundBills: refunded.length
+      },
+      shownTotals: { total: sum(shown, 'total'), paid: sum(shown, 'paid'), due: sum(shown, 'due') },
+      options: {
+        referrers: [...new Map(everything.filter(r => r.consultant_id).map(r => [r.consultant_id, { id: r.consultant_id, name: r.referrer }])).values()].sort((a, b) => a.name.localeCompare(b.name)),
+        modes: [...new Set(everything.flatMap(r => r.modes))].sort()
+      }
+    };
+  }
+
   analytics(filters:any={}) {
     this.ensureBillingSchema();
     this.assertFilterDateRange(filters?.from, filters?.to, { required: true });

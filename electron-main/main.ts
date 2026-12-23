@@ -1010,9 +1010,9 @@ function registerIpc() {
   safeIpcHandle('reports:set-history-chart-links', (_e, payload) => db.setReportHistoryChartLinks(payload || {}));
   safeIpcHandle('billing:pdf', async (_e, billId, includeReceipts) => reports.createBillPdf(Number(billId), !!includeReceipts));
   safeIpcHandle('receipts:pdf', async (_e, billId, receiptId) => reports.createReceiptPdf(Number(billId), receiptId ? Number(receiptId) : undefined));
-  safeIpcHandle('statement', (_e, filters={}) => db.statement(filters));
-  safeIpcHandle('statement:excel', async (_e, filters={}) => reports.createStatementExcel(filters));
-  safeIpcHandle('statement:pdf', async (_e, filters={}) => reports.createStatementPdf(filters));
+  safeIpcHandle('billing:register', (_e, filters={}) => db.billsRegister(filters));
+  safeIpcHandle('billing:register:export', async (_e, filters={}, format='pdf') => reports.exportBillsRegister(filters, String(format)));
+  safeIpcHandle('billing:pdf:joined', async (_e, billIds, includeReceipts) => reports.createBillsPdf(billIds, !!includeReceipts));
   safeIpcHandle('backup:create', (_e, reason) => {
     const cleaned = String(reason || 'manual').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
     return backups.createBackup(cleaned || 'manual');

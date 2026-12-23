@@ -1,14 +1,15 @@
 import { CommonModule } from '@angular/common';
-import { AfterViewInit, ChangeDetectorRef, Component, DoCheck, ElementRef, Input, NgZone, OnDestroy } from '@angular/core';
+import { AfterViewInit, ChangeDetectorRef, Component, DoCheck, ElementRef, HostListener, Input, NgZone, OnDestroy } from '@angular/core';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { MatMenuModule } from '@angular/material/menu';
 import { OverlayModule } from '@angular/cdk/overlay';
+import { IconComponent } from '../../shared/icon.component';
 import { NarrativeReportEditorComponent } from '../../shared/narrative-report-editor.component';
 
 @Component({
   selector: 'app-report-typing-entry',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, MatMenuModule, OverlayModule, NarrativeReportEditorComponent],
+  imports: [CommonModule, IconComponent, FormsModule, ReactiveFormsModule, MatMenuModule, OverlayModule, NarrativeReportEditorComponent],
   template: `
                 <div class="tool-row">
                   <label class="plain-check"><input type="checkbox" [checked]="page.allEntrySelected(report)" (change)="page.toggleEntrySelection(report, $any($event.target).checked)"><span>Select all tests for result entry</span></label>
@@ -315,15 +316,18 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                 </ng-template>
 
                 <div class="button-row">
+                  <span class="entry-keys"><kbd>Enter</kbd> next result</span>
                   <span class="entry-left" *ngIf="page.entryGrid()">{{leftText()}}</span>
-                  <button class="btn ghost" *ngIf="!page.quickReporting" type="button" (click)="page.saveResultDraft()" [disabled]="page.busy() || !report.selectedCount">Save Draft</button>
-                  <button class="btn primary" *ngIf="!page.quickReporting" type="button" (click)="page.submitForApproval()" [disabled]="page.busy() || !report.selectedCount">Submit for Approval</button>
-                  <button class="btn primary" *ngIf="page.quickReporting" type="button" (click)="page.quickFinishSelected()" [disabled]="page.busy() || !report.selectedCount">{{page.quickFinishButtonLabel(report)}}</button>
+                  <button class="btn ghost" data-shortcut="save" *ngIf="!page.quickReporting" type="button" (click)="page.saveResultDraft()" [disabled]="page.busy() || !report.selectedCount"><app-icon name="save"></app-icon>Save Draft<kbd>Ctrl S</kbd></button>
+                  <button class="btn primary" *ngIf="!page.quickReporting" type="button" data-shortcut="finish" (click)="page.submitForApproval()" [disabled]="page.busy() || !report.selectedCount"><app-icon name="check"></app-icon>Submit for Approval<kbd>Ctrl Enter</kbd></button>
+                  <button class="btn primary" *ngIf="page.quickReporting" type="button" data-shortcut="finish" (click)="page.quickFinishSelected()" [disabled]="page.busy() || !report.selectedCount"><app-icon name="check"></app-icon>{{page.quickFinishButtonLabel(report)}}<kbd>Ctrl Enter</kbd></button>
                 </div>
   `,
   styleUrls: ['./report-typing-page.component.scss'],
   styles: [`
     :host { display: contents; }
+    .button-row .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+    .entry-keys { color: var(--muted); font-size: 12px; font-weight: 700; white-space: nowrap; }
     .interp-row { margin: 2px 0 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--row); }
     .interp-row.off { opacity: .75; }
     .interp-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
@@ -467,7 +471,6 @@ export class ReportTypingEntryComponent implements AfterViewInit, DoCheck, OnDes
 
   /** After a choice, put the cursor back in the box (so Enter goes on) with the buttons closed. */
   closeChips(event: Event, item: any) {
-    if (!this.page.entryGrid()) return;
     (event.currentTarget as HTMLElement).closest('.rt-chips-wrap')?.querySelector<HTMLInputElement>('.rt-field')?.focus({ preventScroll: true });
     this.chipsClosedFor = this.page.trackItem(0, item);
   }
@@ -491,6 +494,7 @@ export class ReportTypingEntryComponent implements AfterViewInit, DoCheck, OnDes
   goToItem(item: any) {
     const row = this.rows().find(x => x.dataset['entryKey'] === String(this.page.trackItem(0, item)));
     if (!row) return;
+    if (!this.page.entryGrid()) row.scrollIntoView({ block: 'center' });
     this.zone.runOutsideAngular(() => this.glideTo(row, () => {
       const field = row.querySelector<HTMLInputElement>('.rt-field');
       if (field && !field.disabled && !row.classList.contains('off')) this.zone.run(() => { field.focus({ preventScroll: true }); field.select(); });
@@ -500,7 +504,8 @@ export class ReportTypingEntryComponent implements AfterViewInit, DoCheck, OnDes
   private glideTo(row: HTMLElement, arrived: () => void) {
     const scroller = this.scroller;
     const stick = scroller?.querySelector<HTMLElement>('.entry-stick');
-    if (!scroller || !stick) return;
+    if (!scroller) return;
+    if (!stick) { arrived(); return; }
     cancelAnimationFrame(this.glide);
     const length = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 500;
     const ease = (t: number) => t < .5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);
@@ -596,10 +601,24 @@ export class ReportTypingEntryComponent implements AfterViewInit, DoCheck, OnDes
     else if (box.bottom > bottom) this.scroller.scrollTop += Math.min(box.bottom - bottom, box.top - top);
   }
 
-  /** Enter goes to the next result; Up and Down move between plain result boxes. */
+  /** Ctrl+S saves the draft, Ctrl+Enter submits or finishes. */
+  @HostListener('document:keydown', ['$event'])
+  onSaveKey(event: KeyboardEvent) {
+    const save = event.key.toLowerCase() === 's', finish = event.key === 'Enter';
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || (!save && !finish)) return;
+    if (document.querySelector('dialog[open], .modal-backdrop, div.dialog-backdrop')) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    // Leaving the box first keeps what was just typed.
+    (document.activeElement as HTMLElement | null)?.blur();
+    this.scroller?.querySelector<HTMLButtonElement>(`[data-shortcut="${save ? 'save' : 'finish'}"]`)?.click();
+  }
+
+  /** Enter goes to the next result, in both layouts; Up and Down move between plain result boxes. */
   private handleKey(event: KeyboardEvent) {
     const field = event.target as HTMLInputElement;
-    if (!this.page.entryGrid() || !field.classList?.contains('rt-field') || event.isComposing) return;
+    if (!field.classList?.contains('rt-field') || event.isComposing) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) { if (event.key === 'Enter' && field.closest('.rt-picker')) { event.stopPropagation(); this.onSaveKey(event); } return; }
     const picker = !!field.closest('.rt-picker');
     const arrow = event.key === 'ArrowDown' || event.key === 'ArrowUp';
     if (picker && arrow) { this.pickedByArrow = true; return; }
@@ -616,5 +635,6 @@ export class ReportTypingEntryComponent implements AfterViewInit, DoCheck, OnDes
     const next = fields[fields.indexOf(field) + step];
     if (!next || !fields.includes(field)) return;
     this.zone.run(() => { next.focus({ preventScroll: true }); next.select(); });
+    if (!this.page.entryGrid()) next.closest('[data-entry-key]')?.scrollIntoView({ block: 'nearest' });
   }
 }

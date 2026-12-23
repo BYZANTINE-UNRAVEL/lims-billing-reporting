@@ -2910,3 +2910,6 @@ body:has(.quick-barcode-backdrop) .side-menu {
   color: var(--muted);
   margin-top: 2px;
 }
+
+/* Shortcut key shown on a button or beside a box. */
+kbd { font: 800 10px/1 ui-monospace, Consolas, monospace; padding: 3px 5px; border-radius: 5px; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); background: color-mix(in srgb, currentColor 10%, transparent); color: inherit; opacity: .85; text-transform: none; letter-spacing: 0; white-space: nowrap; }

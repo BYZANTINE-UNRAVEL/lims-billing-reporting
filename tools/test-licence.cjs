@@ -57,7 +57,7 @@ st = svc(d, at('2026-06-30T22:00:00')).status(); assert.equal(st.state, 'active'
 st = svc(d, at('2026-07-03T10:00:00')).status(); assert.equal(st.state, 'grace'); assert.equal(st.grace_days_left, 5);
 svc(d, at('2026-07-03T10:00:00')).guard('billing:create');
 s = svc(d, at('2026-07-08T10:00:00')); assert.equal(s.status().state, 'view_only');
-for (const ch of ['billing:list', 'billing:get', 'reports:get', 'reports:pdf', 'reports:approved-print', 'reports:print', 'billing:pdf', 'statement:pdf', 'backup:create', 'backup:list', 'auth:status', 'auth:login', 'settings:get-all', 'patients:history', 'licence:activate',
+for (const ch of ['billing:list', 'billing:get', 'reports:get', 'reports:pdf', 'reports:approved-print', 'reports:print', 'billing:pdf', 'billing:register:export', 'backup:create', 'backup:list', 'auth:status', 'auth:login', 'settings:get-all', 'patients:history', 'licence:activate',
   // Read-only screens whose names look like changes, and the ways back into a locked sign-in.
   'collection:accepted-pending', 'commissions:settlements', 'commissions:settlement:get', 'commissions:settlement:pdf', 'commissions:settlement:excel',
   'auth:recover', 'auth:change-password', 'auth:user:reset-password', 'auth:user:save', 'analyzer-api:status', 'analyzer-api:restart']) s.guard(ch);

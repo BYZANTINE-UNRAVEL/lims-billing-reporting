@@ -1,0 +1,223 @@
+<section class="bl" data-testid="bills-list">
+  <header class="bl-head">
+    <div class="bl-title">
+      <span class="bl-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 3h8l3 3v15H5V3h3z"/><path d="M16 3v4h4"/><path d="M8 12h8"/><path d="M8 16h5"/></svg></span>
+      <div><h2>Bills</h2><small>{{ rangeLabel() }} · {{ count() }} bill{{ count() === 1 ? '' : 's' }}</small></div>
+    </div>
+
+    <div class="bl-search">
+      <select [formControl]="form.controls.field" aria-label="Search by">
+        <option *ngFor="let f of searchFields" [ngValue]="f.value">{{ f.label }}</option>
+      </select>
+      <div class="bl-search-in">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input #searchBox [formControl]="form.controls.q" (keydown.escape)="form.controls.q.setValue('')"
+          placeholder="Name, mobile, patient ID, bill no or test" autocomplete="off" data-testid="bills-search">
+        <span class="bl-search-spin" *ngIf="busy()" aria-hidden="true"></span>
+        <kbd>F3</kbd>
+      </div>
+    </div>
+
+    <div class="bl-tools">
+      <button type="button" class="bl-btn" (click)="openFilters()" data-testid="bills-filters-btn">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
+        Filters<b class="bl-count" *ngIf="filterCount()">{{ filterCount() }}</b>
+      </button>
+      <button type="button" class="bl-btn bl-icon" (click)="load()" [disabled]="busy()" title="Refresh" aria-label="Refresh">
+        <svg viewBox="0 0 24 24" aria-hidden="true" [class.spin]="busy()"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+      </button>
+      <button type="button" class="bl-btn" appNeed="statements:export" [matMenuTriggerFor]="exportMenu" [disabled]="!count() || !!working()" data-testid="bills-export-btn">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>Export</button>
+      <button type="button" class="bl-new" appNeed="bills:create" (click)="newBill.emit()" data-testid="bills-new" title="New bill (N or F8)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>New bill <kbd>F8</kbd>
+      </button>
+    </div>
+  </header>
+  <mat-menu #exportMenu="matMenu" xPosition="before">
+    <button mat-menu-item type="button" (click)="exportList('pdf')">Print list / PDF</button>
+    <button mat-menu-item type="button" (click)="exportList('excel')">Excel</button>
+    <button mat-menu-item type="button" (click)="exportList('csv')">CSV</button>
+  </mat-menu>
+
+  <div class="date-range-filters">
+    <input type="date" aria-label="From date" [formControl]="form.controls.from" (click)="openPicker($event)">
+    <span class="range-arrow">→</span>
+    <input type="date" aria-label="To date" [formControl]="form.controls.to" (click)="openPicker($event)">
+    <button type="button" *ngFor="let r of ranges" [class.active]="rangeOn(r.id)" (click)="setRange(r.id)">{{ r.label }}</button>
+  </div>
+
+  <div class="bl-kpis" [class.is-loading]="busy()" data-testid="bills-kpis">
+    <button type="button" class="bl-kpi" *ngFor="let c of cards()" [ngClass]="c.tone" [class.on]="card() === c.id" [attr.data-card]="c.id" (click)="pickCard(c.id)">
+      <span>{{ c.label }}</span><b>{{ c.value }}</b><em>{{ c.note }}</em></button>
+  </div>
+
+  <div class="bl-chips" *ngIf="chips().length">
+    <button type="button" class="bl-fchip" *ngFor="let c of chips()" (click)="dropChip(c.key)" [attr.aria-label]="'Remove ' + c.label">{{ c.label }} <span aria-hidden="true">✕</span></button>
+    <button type="button" class="bl-link" (click)="clearAll()">Clear all</button>
+  </div>
+  <p class="bl-error" *ngIf="error()" role="alert">{{ error() }}</p>
+
+  <div class="bl-bulk" *ngIf="ticked().size" data-testid="bills-bulk">
+    <b>{{ ticked().size }} ticked</b>
+    <button type="button" class="bl-link" (click)="clearTicks()">Clear</button>
+    <span class="bl-act-gap"></span>
+    <button type="button" class="bl-act" [matMenuTriggerFor]="bulkPrintMenu" [disabled]="!!working()"><app-icon name="print"></app-icon>Print as one PDF</button>
+    <button type="button" class="bl-act" appNeed="statements:export" [matMenuTriggerFor]="bulkExportMenu" [disabled]="!!working()"><app-icon name="download"></app-icon>Export</button>
+    <mat-menu #bulkPrintMenu="matMenu">
+      <button mat-menu-item type="button" (click)="printTicked(true)">With receipts</button>
+      <button mat-menu-item type="button" (click)="printTicked(false)">Without receipts</button>
+    </mat-menu>
+    <mat-menu #bulkExportMenu="matMenu">
+      <button mat-menu-item type="button" (click)="exportList('excel', true)">Excel</button>
+      <button mat-menu-item type="button" (click)="exportList('csv', true)">CSV</button>
+    </mat-menu>
+  </div>
+  <p class="bl-muted" *ngIf="working()" role="status">{{ working() }}</p>
+
+  <div class="bl-table-wrap" [class.is-loading]="busy()">
+    <table class="bl-table" data-testid="bills-table">
+      <thead><tr>
+        <th class="bl-tick"><input type="checkbox" [checked]="pageTicked()" (change)="togglePage()" aria-label="Tick this page"></th>
+        <th *ngFor="let c of columns" [class.n]="c.number" (click)="sortBy(c.id)">{{ c.label }} <i>{{ sortMark(c.id) }}</i></th>
+      </tr></thead>
+      <tbody>
+        <ng-container *ngFor="let r of rows(); trackBy: byId">
+          <tr class="bl-row" [attr.data-bill-row]="r.id" [class.sel]="selectedId() === r.id" [class.open]="openId() === r.id" [class.gone]="r.cancelled" [class.ticked]="ticked().has(r.id)"
+            (click)="clickRow(r)" (dblclick)="openBill(r)">
+            <td class="bl-tick" (click)="$event.stopPropagation()" (dblclick)="$event.stopPropagation()"><input type="checkbox" [checked]="ticked().has(r.id)" (change)="toggleTick(r)" [attr.aria-label]="'Tick ' + r.bill_no"></td>
+            <td><button type="button" class="bl-link bl-no" title="Open this bill" (click)="$event.stopPropagation(); openBill(r)">{{ r.bill_no }}</button></td>
+            <td><span>{{ dateOf(r.bill_date) }}</span><small>{{ timeOf(r.bill_date) }}</small></td>
+            <td class="bl-pat"><b>{{ r.patient }}</b><small>{{ rowMeta(r) }}</small></td>
+            <td>{{ r.referrer || 'Walk-in' }}</td>
+            <td class="n">{{ r.tests.length }}</td>
+            <td class="n"><b>₹{{ money(r.total) }}</b><small *ngIf="r.discount > 0">− ₹{{ money(r.discount) }}</small></td>
+            <td class="n">₹{{ money(r.paid) }}<small *ngIf="r.modes.length">{{ r.modes.join(', ') }}</small></td>
+            <td class="n"><b [class.bl-due]="r.due > 0">₹{{ money(r.due) }}</b></td>
+            <td><span class="bl-state" [ngClass]="r.state">{{ stateLabel(r) }}</span></td>
+          </tr>
+          <tr class="bl-actions-row" *ngIf="openId() === r.id">
+            <td colspan="10">
+              <div class="bl-actions" data-testid="bills-actions">
+                <div class="bl-act-btns">
+                  <button type="button" class="bl-act primary" (click)="openBill(r)"><app-icon name="edit"></app-icon>{{ r.cancelled ? 'Open' : 'Open / edit' }}<kbd>E</kbd></button>
+                  <button type="button" class="bl-act" (click)="askPrint(r)"><app-icon name="print"></app-icon>Print<kbd>P</kbd></button>
+                  <button type="button" class="bl-act" *ngIf="r.receipts.length" [matMenuTriggerFor]="receiptMenu"><app-icon name="receipt"></app-icon>Receipts ({{ r.receipts.length }})</button>
+                  <mat-menu #receiptMenu="matMenu">
+                    <button mat-menu-item type="button" *ngFor="let x of r.receipts" (click)="openReceipt(r, x.id)">{{ x.receipt_no }} · ₹{{ money(x.amount) }} · {{ x.payment_mode }}</button>
+                  </mat-menu>
+                  <button type="button" class="bl-act" (click)="whatsapp(r)"><app-icon name="chat"></app-icon>WhatsApp<kbd>W</kbd></button>
+                  <button type="button" class="bl-act due" appNeed="payments:create" *ngIf="r.due > 0" (click)="openBill(r)"><app-icon name="rupee"></app-icon>Collect ₹{{ money(r.due) }}<kbd>C</kbd></button>
+                  <span class="bl-act-gap"></span>
+                  <button type="button" class="bl-act warn" appNeed="bills:cancel" *ngIf="!r.cancelled" (click)="askCancel(r)"><app-icon name="clear"></app-icon>Cancel / refund</button>
+                  <button type="button" class="bl-act danger" appNeed="bills:delete" *ngIf="!r.cancelled && r.paid <= 0" (click)="remove(r)"><app-icon name="trash"></app-icon>Delete</button>
+                </div>
+                <div class="bl-detail">
+                  <div class="bl-tests"><span class="bl-lbl">Tests</span>
+                    <span class="bl-tag" *ngFor="let t of r.tests">{{ t }}</span><span *ngIf="!r.tests.length" class="bl-muted">No tests</span></div>
+                  <div class="bl-money">
+                    <span>Subtotal <b>₹{{ money(r.subtotal) }}</b></span>
+                    <span *ngIf="r.discount > 0">Discount <b>− ₹{{ money(r.discount) }}</b></span>
+                    <span *ngIf="r.round_off">Round off <b>₹{{ money(r.round_off) }}</b></span>
+                    <span>Total <b>₹{{ money(r.total) }}</b></span>
+                    <span>Collected <b>₹{{ money(r.paid) }}</b></span>
+                    <span *ngIf="r.excess > 0">Over-collected <b class="bl-over">₹{{ money(r.excess) }}</b></span>
+                    <span *ngIf="r.due > 0">Due <b class="bl-due">₹{{ money(r.due) }}</b></span>
+                    <span *ngIf="r.refund > 0">Refunded <b>₹{{ money(r.refund) }}</b> {{ r.refund_mode }}</span>
+                    <span *ngIf="r.cash_received > 0">Cash received <b>₹{{ money(r.cash_received) }}</b></span>
+                    <span *ngIf="r.cash_return > 0">Cash returned <b>₹{{ money(r.cash_return) }}</b></span>
+                  </div>
+                  <div class="bl-note" *ngIf="r.cancelled && r.cancel_reason"><span class="bl-lbl">Cancelled</span>{{ r.cancel_reason }}</div>
+                  <div class="bl-who">
+                    <span class="bl-lbl">Payments</span>
+                    <span *ngIf="!r.receipts.length">No receipts yet</span>
+                    <span class="bl-who-pay" *ngIf="r.receipts.length">
+                      <span class="bl-who-item" *ngFor="let x of r.receipts"><i class="bl-who-dot pay"></i>{{ x.receipt_no }} · ₹{{ money(x.amount) }} · {{ x.payment_mode }} · {{ dateOf(x.received_at) }} {{ timeOf(x.received_at) }}</span>
+                    </span>
+                    <app-record-stamp class="bl-stamp" type="bill" [recordId]="r.id" [name]="'Bill ' + r.bill_no" [full]="true"></app-record-stamp>
+                  </div>
+                </div>
+              </div>
+            </td>
+          </tr>
+        </ng-container>
+      </tbody>
+      <tfoot *ngIf="count()"><tr>
+        <td colspan="6">Totals of all {{ count() }} matching bills (cancelled not counted)</td>
+        <td class="n">₹{{ money(totals().total) }}</td><td class="n">₹{{ money(totals().paid) }}</td><td class="n">₹{{ money(totals().due) }}</td><td></td>
+      </tr></tfoot>
+    </table>
+    <div class="bl-empty" *ngIf="!busy() && !count() && !error()" data-testid="bills-empty">
+      <b>{{ narrowed() ? 'No bill matches the filters' : 'No bills on these dates' }}</b>
+      <span>{{ narrowed() ? 'Change the search or the filters.' : 'Pick other dates, or start a new bill.' }}</span>
+      <button type="button" class="bl-link" *ngIf="narrowed()" (click)="clearAll()">Clear the filters</button>
+    </div>
+  </div>
+
+  <footer class="bl-foot" *ngIf="count()">
+    <span>{{ page() * form.controls.size.value + 1 }}–{{ page() * form.controls.size.value + rows().length }} of {{ count() }}</span>
+    <span class="bl-keys">↑↓ pick · Space tick · Enter actions · E open · P print · W WhatsApp · N new</span>
+    <span class="bl-pager">
+      <select [formControl]="form.controls.size" aria-label="Rows per page"><option *ngFor="let s of [25, 50, 100]" [ngValue]="s">{{ s }} / page</option></select>
+      <button type="button" class="bl-btn bl-icon" (click)="goPage(page() - 1)" [disabled]="page() === 0" aria-label="Previous page">‹</button>
+      <b>{{ page() + 1 }} / {{ pages() }}</b>
+      <button type="button" class="bl-btn bl-icon" (click)="goPage(page() + 1)" [disabled]="page() >= pages() - 1" aria-label="Next page">›</button>
+    </span>
+  </footer>
+</section>
+
+<div class="modal-backdrop" *ngIf="filtersOpen()" (click)="filtersOpen.set(false)">
+  <form class="bl-dlg wide-dlg" role="dialog" aria-label="Filter bills" [formGroup]="filterForm" (ngSubmit)="applyFilters()" (click)="$event.stopPropagation()" data-testid="bills-filters">
+    <header class="bl-dlg-bar">
+      <div><b>Filter bills</b><small>{{ rangeLabel() }}</small></div>
+      <button class="bl-act" type="button" (click)="filterForm.reset()">Clear</button>
+      <button class="bl-act" type="button" (click)="filtersOpen.set(false)">Close</button>
+      <button class="bl-act primary" type="submit">Apply</button>
+    </header>
+    <div class="bl-dlg-body bl-fgrid">
+      <label><span>Referred by</span><select formControlName="referrer">
+        <option value="">Anyone</option><option value="NONE">Walk-in (no consultant)</option><option *ngFor="let c of options().referrers" [value]="c.id">{{ c.name }}</option></select></label>
+      <label><span>Payment</span><select formControlName="pay">
+        <option value="">Any</option><option *ngFor="let p of payStates" [value]="p.value">{{ p.label }}</option></select></label>
+      <label><span>Paid by</span><select formControlName="mode">
+        <option value="">Any mode</option><option *ngFor="let m of options().modes" [value]="m">{{ m }}</option></select></label>
+      <label><span>Bill status</span><select formControlName="status">
+        <option value="">All bills</option><option value="ACTIVE">Not cancelled</option><option value="CANCELLED">Cancelled only</option></select></label>
+      <label class="wide"><span>Has a test or profile</span><input formControlName="test" placeholder="e.g. CBC, lipid" autocomplete="off"></label>
+    </div>
+  </form>
+</div>
+
+<div class="modal-backdrop" *ngIf="printRow() as r" (click)="printRow.set(null)">
+  <section class="bl-dlg" role="dialog" aria-label="Print bill" (click)="$event.stopPropagation()" data-testid="bills-print-dlg">
+    <header class="bl-dlg-bar">
+      <div><b>Print bill {{ r.bill_no }}</b><small>{{ r.receipts.length ? r.receipts.length + (r.receipts.length === 1 ? ' receipt' : ' receipts') : 'No receipts on this bill' }}</small></div>
+      <button class="bl-act" type="button" (click)="printRow.set(null)">Close</button>
+      <button class="bl-act" type="button" *ngIf="r.receipts.length" (click)="print(r, true)">With receipts</button>
+      <button class="bl-act primary" type="button" (click)="print(r, false)">{{ r.receipts.length ? 'Without receipts' : 'Print bill' }}</button>
+    </header>
+    <div class="bl-dlg-body">
+      <div class="bl-pay" [ngClass]="r.state === 'part' ? 'due' : r.state"><b>{{ stateLabel(r) }}</b>
+        <span>Total ₹{{ money(r.total) }} · Collected ₹{{ money(r.paid) }} · Due ₹{{ money(r.due) }}</span></div>
+    </div>
+  </section>
+</div>
+
+<div class="modal-backdrop" *ngIf="cancelRow() as r">
+  <form class="bl-dlg" role="dialog" aria-label="Cancel bill" [formGroup]="cancelForm" (ngSubmit)="confirmCancel()" data-testid="bills-cancel-dlg">
+    <header class="bl-dlg-bar">
+      <div><b>Cancel bill {{ r.bill_no }}</b><small>{{ r.patient }} · ₹{{ money(r.total) }} · ₹{{ money(r.paid) }} collected</small></div>
+      <button class="bl-act" type="button" (click)="cancelRow.set(null)" [disabled]="cancelling()">Keep the bill</button>
+      <button class="bl-act go-danger" type="submit" [disabled]="cancelling()">{{ cancelling() ? 'Cancelling…' : 'Cancel bill' }}</button>
+    </header>
+    <div class="bl-dlg-body bl-fgrid">
+      <label class="wide"><span>Reason *</span><textarea formControlName="reason" rows="2" placeholder="Why the bill is cancelled"></textarea></label>
+      <ng-container *ngIf="r.paid > 0">
+        <label><span>Refund ₹ * (up to {{ money(r.paid) }})</span><input type="number" min="0" [max]="r.paid" step="0.01" formControlName="refund_amount"></label>
+        <label><span>Refund by *</span><select formControlName="refund_mode"><option value="">Choose…</option><option *ngFor="let m of refundModes" [value]="m">{{ m }}</option></select></label>
+      </ng-container>
+      <p class="bl-error wide" *ngIf="cancelError()" role="alert">{{ cancelError() }}</p>
+      <p class="bl-muted wide">The bill stays on record as cancelled and its reports stop. This cannot be undone.</p>
+    </div>
+  </form>
+</div>
+<app-whatsapp-contact-prompt></app-whatsapp-contact-prompt>

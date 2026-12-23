@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, OnDestroy, OnInit, Output, signal } from '@angular/core';
+import { Component, EventEmitter, HostListener, OnDestroy, OnInit, Output, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { DateTimeSettingsService } from '../../shared/date-time-settings.service';
 import { loadPageListState, savePageListState } from '../../shared/page-list-memory';
@@ -10,39 +10,24 @@ import { hasNarrativeContent } from '../../shared/narrative-html-cleanup';
 import { MatCardModule } from '@angular/material/card';
 import { MatTabsModule } from '@angular/material/tabs';
 import { RecordStampComponent } from '../../shared/record-stamp.component';
-import { NeedDirective } from '../../shared/login.service';
+import { LoginService, NeedDirective, plainError } from '../../shared/login.service';
+import { COMPACT_TABS_STYLES } from '../../shared/compact-tabs';
+import { IconComponent } from '../../shared/icon.component';
 
 @Component({
   selector: 'app-masters-page',
   standalone: true,
-  imports: [CommonModule, RecordStampComponent, NeedDirective, FormsModule, MatCardModule, MatTabsModule, EquipmentMasterComponent, HistoryChartLinksMasterComponent, NarrativeReportEditorComponent],
+  imports: [CommonModule, IconComponent, RecordStampComponent, NeedDirective, FormsModule, MatCardModule, MatTabsModule, EquipmentMasterComponent, HistoryChartLinksMasterComponent, NarrativeReportEditorComponent],
   template: `
     <section class="masters-shell">
-      <nav class="masters-tabs" aria-label="Masters sections">
-        <button type="button" [class.active]="activeTab==='departments'" (click)="setActiveTab('departments')">
-          <span class="tab-ico">▦</span>
-          Departments
-        </button>
-        <button type="button" [class.active]="activeTab==='units'" (click)="setActiveTab('units')">
-          <span class="tab-ico">◇</span>
-          Units
-        </button>
-        <button type="button" [class.active]="activeTab==='tests'" (click)="setActiveTab('tests')">
-          <span class="tab-ico">▵</span>
-          Tests
-        </button>
-        <button type="button" [class.active]="activeTab==='profiles'" (click)="setActiveTab('profiles')">
-          <span class="tab-ico">◎</span>
-          Profiles
-        </button>
-        <button type="button" [class.active]="activeTab==='chartLinks'" (click)="setActiveTab('chartLinks')">
-          <span class="tab-ico">⛓</span>
-          Chart Links
-        </button>
-        <button type="button" [class.active]="activeTab==='equipment'" (click)="setActiveTab('equipment')">
-          <span class="tab-ico">⌁</span>
-          Equipment
-        </button>
+      <nav class="masters-tabs lims-tabs" aria-label="Masters sections">
+        <button type="button" [class.active]="activeTab==='departments'" (click)="setActiveTab('departments')" data-testid="masters-tab-departments"><span class="tab-ico">▦</span>Departments</button>
+        <button type="button" [class.active]="activeTab==='units'" (click)="setActiveTab('units')" data-testid="masters-tab-units"><span class="tab-ico">◇</span>Units</button>
+        <button type="button" [class.active]="activeTab==='specimens'" (click)="setActiveTab('specimens')" data-testid="masters-tab-specimens"><span class="tab-ico">▭</span>Specimens</button>
+        <button type="button" [class.active]="activeTab==='tests'" (click)="setActiveTab('tests')" data-testid="masters-tab-tests"><span class="tab-ico">▵</span>Tests</button>
+        <button type="button" [class.active]="activeTab==='profiles'" (click)="setActiveTab('profiles')" data-testid="masters-tab-profiles"><span class="tab-ico">◎</span>Profiles</button>
+        <button type="button" [class.active]="activeTab==='chartLinks'" (click)="setActiveTab('chartLinks')" data-testid="masters-tab-chartLinks"><span class="tab-ico">⛓</span>Chart Links</button>
+        <button type="button" [class.active]="activeTab==='equipment'" (click)="setActiveTab('equipment')" data-testid="masters-tab-equipment"><span class="tab-ico">⌁</span>Equipment</button>
       </nav>
 
       <section class="master-panel" *ngIf="activeTab==='departments'">
@@ -101,8 +86,8 @@ import { NeedDirective } from '../../shared/login.service';
             </div>
           </div>
           <div class="form-actions">
-            <button class="action-btn primary" type="button" (click)="saveDepartment()">{{ department.id ? 'Save changes' : 'Save' }}</button>
-            <button class="action-btn ghost" type="button" (click)="clearDepartmentForm()">Clear</button>
+            <button class="action-btn primary" type="button" (click)="saveDepartment()"><app-icon name="save"></app-icon>{{ department.id ? 'Save changes' : 'Save' }}<kbd>Ctrl S</kbd></button>
+            <button class="action-btn ghost" type="button" (click)="clearDepartmentForm()"><app-icon name="clear"></app-icon>Clear</button>
           </div>
         </div>
 
@@ -118,7 +103,7 @@ import { NeedDirective } from '../../shared/login.service';
                 <td><span class="status-badge" [class.inactive]="!d.page_break_after"><i></i>{{d.page_break_after?'Yes':'No'}}</span></td>
                 <td><span class="status-badge" [class.inactive]="!isDepartmentActive(d)"><i></i>{{isDepartmentActive(d)?'Active':'Inactive'}}</span></td>
                 <td class="row-actions">
-                  <button class="edit-btn" type="button" (click)="editDepartment(d)">Edit</button>
+                  <button class="edit-btn" type="button" (click)="editDepartment(d)"><app-icon name="edit"></app-icon>Edit</button>
                   <button class="mini-status-action" *ngIf="isDepartmentActive(d)" type="button" title="Hide from future test/profile assignment" (click)="deactivateDepartment(d)">Deactivate</button>
                   <button class="mini-status-action activate" *ngIf="!isDepartmentActive(d)" type="button" title="Show again for future use" (click)="activateDepartment(d)">Activate</button>
                   <button class="icon-action delete" type="button" appNeed="lists:delete" title="Delete only if unused" aria-label="Delete department" (click)="deleteDepartment(d)">
@@ -140,9 +125,36 @@ import { NeedDirective } from '../../shared/login.service';
         <div class="entry-card compact-entry">
           <label class="master-field"><span>Unit</span><input [(ngModel)]="unit.name" placeholder="Enter unit name"></label>
           <label class="switch-field"><span>Active</span><span class="switch-line"><input type="checkbox" [(ngModel)]="unit.active"><span class="switch-visual"></span><b>{{ unit.active ? 'Yes' : 'No' }}</b></span></label>
-          <div class="form-actions"><button class="action-btn primary" type="button" (click)="saveUnit()">Save</button><button class="action-btn ghost" type="button" (click)="unit={name:'',active:true}">Clear</button></div>
+          <div class="form-actions"><button class="action-btn primary" type="button" (click)="saveUnit()"><app-icon name="save"></app-icon>Save<kbd>Ctrl S</kbd></button><button class="action-btn ghost" type="button" (click)="unit={name:'',active:true}"><app-icon name="clear"></app-icon>Clear</button></div>
         </div>
-        <div class="table-card"><table class="masters-table"><thead><tr><th>Unit</th><th>Status</th><th>Actions</th></tr></thead><tbody><tr *ngFor="let u of units()"><td><strong class="entity-name">{{u.name}}</strong><app-record-stamp type="unit" [recordId]="u.id" [name]="'Unit · ' + u.name"></app-record-stamp></td><td><span class="status-badge" [class.inactive]="!u.active"><i></i>{{u.active?'Active':'Inactive'}}</span></td><td><button class="edit-btn" type="button" (click)="editUnit(u)">Edit</button></td></tr></tbody></table><div class="table-footer"><span>Total Units: <b>{{ units().length }}</b></span></div></div>
+        <div class="table-card"><table class="masters-table"><thead><tr><th>Unit</th><th>Status</th><th>Actions</th></tr></thead><tbody><tr *ngFor="let u of units()"><td><strong class="entity-name">{{u.name}}</strong><app-record-stamp type="unit" [recordId]="u.id" [name]="'Unit · ' + u.name"></app-record-stamp></td><td><span class="status-badge" [class.inactive]="!u.active"><i></i>{{u.active?'Active':'Inactive'}}</span></td><td><button class="edit-btn" type="button" (click)="editUnit(u)"><app-icon name="edit"></app-icon>Edit</button></td></tr></tbody></table><div class="table-footer"><span>Total Units: <b>{{ units().length }}</b></span></div></div>
+      </section>
+
+      <section class="master-panel" *ngIf="activeTab==='specimens'">
+        <div class="panel-heading">
+          <div class="panel-heading-left"><div class="panel-icon">▭</div><div><h2>Specimen Master</h2><p>Specimen types used when mapping tests.</p></div></div>
+          <span class="info-pill">{{ specimens().length }} specimens</span>
+        </div>
+        <div class="entry-card compact-entry specimen-entry">
+          <label class="master-field"><span>Specimen</span><input [(ngModel)]="specimen.name" placeholder="e.g. Serum, Plasma, Tissue"></label>
+          <label class="master-field"><span>Code</span><input [(ngModel)]="specimen.code" placeholder="Optional short code" maxlength="16"></label>
+          <label class="switch-field"><span>Active</span><span class="switch-line"><input type="checkbox" [(ngModel)]="specimen.active"><span class="switch-visual"></span><b>{{ specimen.active ? 'Yes' : 'No' }}</b></span></label>
+          <div class="form-actions"><button class="action-btn primary" type="button" (click)="saveSpecimen()"><app-icon name="save"></app-icon>Save<kbd>Ctrl S</kbd></button><button class="action-btn ghost" type="button" (click)="specimen={name:'',code:'',active:true}"><app-icon name="clear"></app-icon>Clear</button></div>
+        </div>
+        <div class="table-card">
+          <table class="masters-table">
+            <thead><tr><th>Specimen</th><th>Code</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>
+              <tr *ngFor="let s of specimens()">
+                <td><strong class="entity-name">{{s.name}}</strong><app-record-stamp type="specimen" [recordId]="s.id" [name]="'Specimen · ' + s.name"></app-record-stamp></td>
+                <td>{{s.code || '—'}}</td>
+                <td><span class="status-badge" [class.inactive]="!s.is_active"><i></i>{{s.is_active ? 'Active' : 'Inactive'}}</span></td>
+                <td><button class="edit-btn" type="button" (click)="editSpecimen(s)"><app-icon name="edit"></app-icon>Edit</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="table-footer"><span>Total Specimens: <b>{{ specimens().length }}</b></span><span>Inactive specimens are not offered for new test mappings.</span></div>
+        </div>
       </section>
 
       <section class="master-panel" *ngIf="activeTab==='tests'">
@@ -154,8 +166,8 @@ import { NeedDirective } from '../../shared/login.service';
         <ng-container *ngIf="testMasterView === 'list'; else testMasterForm">
           <div class="test-list-toolbar">
             <div class="test-list-search">
-              <span>Search</span>
-              <input [(ngModel)]="testListSearch" (ngModelChange)="onTestListSearchChange()" placeholder="Search by code, test, report name, method, specimen">
+              <span>Search <kbd>F3</kbd></span>
+              <input data-master-search [(ngModel)]="testListSearch" (ngModelChange)="onTestListSearchChange()" placeholder="Search by code, test, report name, method, specimen">
             </div>
             <label class="test-list-filter">
               <span>Status</span>
@@ -168,9 +180,9 @@ import { NeedDirective } from '../../shared/login.service';
               </select>
             </label>
             <div class="test-list-actions">
-              <button class="action-btn ghost" type="button" (click)="exportTestsCsv()">Export CSV</button>
-              <button class="action-btn ghost" type="button" (click)="printTestsList()">PDF / Print</button>
-              <button class="action-btn primary" type="button" (click)="openCreateTest()">+ Create Test</button>
+              <button class="action-btn ghost" type="button" (click)="exportTestsCsv()"><app-icon name="download"></app-icon>Export CSV</button>
+              <button class="action-btn ghost" type="button" (click)="printTestsList()"><app-icon name="print"></app-icon>PDF / Print</button>
+              <button class="action-btn primary" type="button" appNeed="tests:create" (click)="openCreateTest()"><app-icon name="plus"></app-icon>Create Test<kbd>N</kbd></button>
             </div>
           </div>
 
@@ -260,7 +272,7 @@ import { NeedDirective } from '../../shared/login.service';
 
         <ng-template #testMasterForm>
           <div class="test-form-topbar">
-            <button class="action-btn ghost" type="button" (click)="backToTestList()">← Back to Test List</button>
+            <button class="action-btn ghost" type="button" (click)="backToTestList()"><app-icon name="back"></app-icon>Back to Test List</button>
             <div><strong>{{ testFormMode === 'edit' ? 'Edit Test Master' : 'Create Test Master' }}</strong><span>{{ test.display_name || test.name || 'Complete the stepper and save' }}</span></div>
           </div>
           <app-record-stamp type="test" [recordId]="test.id" [name]="'Test · ' + (test.display_name || test.name)" [full]="true"></app-record-stamp>
@@ -360,13 +372,13 @@ import { NeedDirective } from '../../shared/login.service';
             <div class="test-step-panel span-all" *ngIf="testMasterStep === 2">
               <div class="form-section-title">Specimen Mapping <b class="req" *ngIf="test.active_for_reporting">*</b></div>
               <div class="chip-picker">
-                <button type="button" *ngFor="let s of specimens()" class="specimen-chip" [class.selected]="isSpecimenSelected(s.id)" (click)="toggleSpecimen(s.id)">{{s.name}}</button>
+                <button type="button" *ngFor="let s of mappableSpecimens()" class="specimen-chip" [class.selected]="isSpecimenSelected(s.id)" (click)="toggleSpecimen(s.id)">{{s.name}}</button>
                 <span class="empty-inline" *ngIf="!specimens().length">No specimen master yet.</span>
               </div>
               <div class="required-hint" *ngIf="!(test.specimen_ids || []).length">Select at least one specimen.</div>
               <div class="inline-add">
                 <input [(ngModel)]="newSpecimenName" placeholder="Add specimen e.g. Serum, Plasma, Urine">
-                <button class="action-btn ghost" type="button" (click)="addSpecimen()">Add specimen</button>
+                <button class="action-btn ghost" type="button" (click)="addSpecimen()"><app-icon name="plus"></app-icon>Add specimen</button>
               </div>
 
               <div class="form-section-title timed-master-title">Timed Collection Rule</div>
@@ -410,18 +422,26 @@ Child: 5.0 - 12.0"></textarea><button class="reference-format-btn" type="button"
               <div class="test-step-grid" *ngIf="test.reference_mode === 'AGE_BASED'">
                 <div class="formula-help output-help span-all">Add one rule per age band. Pick gender for each band (Male / Female / Others / All). Duplicate gender + age range + unit is blocked. Flags and printed reference text use the matching rule on final reports.</div>
                 <div class="reference-rule-panel span-all">
-                  <div class="builder-title compact"><h3>Age-based rules</h3><span>Gender required per age group · Days / Weeks / Months / Years</span><button class="formula-chip-action" type="button" (click)="addReferenceRule()">+ Rule</button></div>
-                  <div class="reference-rule-row age-based-rule-row" *ngFor="let rr of test.reference_ranges; let ri = index; trackBy: trackReferenceRule" [class.duplicate]="isDuplicateAgeGenderRule(rr, ri)">
-                    <select [(ngModel)]="rr.gender" (ngModelChange)="onAgeRuleChanged()"><option value="ALL">All</option><option value="MALE">Male</option><option value="FEMALE">Female</option><option value="OTHER">Others</option></select>
-                    <input type="number" [(ngModel)]="rr.age_min" min="0" placeholder="Age min" (ngModelChange)="onAgeRuleChanged()">
-                    <input type="number" [(ngModel)]="rr.age_max" min="0" placeholder="Age max" (ngModelChange)="onAgeRuleChanged()">
-                    <select [(ngModel)]="rr.age_unit" (ngModelChange)="onAgeRuleChanged()"><option value="DAYS">Days</option><option value="WEEKS">Weeks</option><option value="MONTHS">Months</option><option value="YEARS">Years</option></select>
-                    <input type="number" [(ngModel)]="rr.lower_limit" placeholder="Low">
-                    <input type="number" [(ngModel)]="rr.upper_limit" placeholder="High">
-                    <textarea [(ngModel)]="rr.reference_text" rows="2" placeholder="Reference text (printed)"></textarea>
-                    <input type="number" *ngIf="test.flag_enabled" [(ngModel)]="rr.critical_low" placeholder="Critical low">
-                    <input type="number" *ngIf="test.flag_enabled" [(ngModel)]="rr.critical_high" placeholder="Critical high">
-                    <button class="icon-action delete" type="button" title="Remove rule" (click)="removeReferenceRule(ri, $event)">×</button>
+                  <div class="builder-title compact"><h3>Age-based rules</h3><span>Days / Weeks / Months / Years</span><button class="formula-chip-action" type="button" (click)="addReferenceRule()"><app-icon name="plus"></app-icon>Rule</button></div>
+                  <div class="age-based-rule-card" *ngFor="let rr of test.reference_ranges; let ri = index; trackBy: trackReferenceRule" [class.duplicate]="isDuplicateAgeGenderRule(rr, ri)">
+                    <div class="age-based-rule-meta">
+                      <label class="master-field"><span>Gender</span><select [(ngModel)]="rr.gender"><option value="ALL">All</option><option value="MALE">Male</option><option value="FEMALE">Female</option><option value="OTHER">Others</option></select></label>
+                      <label class="master-field"><span>Age min</span><input type="number" step="any" min="0" [(ngModel)]="rr.age_min" placeholder="Age min"></label>
+                      <label class="master-field"><span>Age max</span><input type="number" step="any" min="0" [(ngModel)]="rr.age_max" placeholder="Age max"></label>
+                      <label class="master-field"><span>Unit</span><select [(ngModel)]="rr.age_unit"><option value="DAYS">Days</option><option value="WEEKS">Weeks</option><option value="MONTHS">Months</option><option value="YEARS">Years</option></select></label>
+                      <label class="master-field"><span>Low</span><input type="number" step="any" [(ngModel)]="rr.lower_limit" placeholder="Low"></label>
+                      <label class="master-field"><span>High</span><input type="number" step="any" [(ngModel)]="rr.upper_limit" placeholder="High"></label>
+                      <ng-container *ngIf="test.flag_enabled">
+                        <label class="master-field"><span>Critical low</span><input type="number" step="any" [(ngModel)]="rr.critical_low" placeholder="Critical low"></label>
+                        <label class="master-field"><span>Critical high</span><input type="number" step="any" [(ngModel)]="rr.critical_high" placeholder="Critical high"></label>
+                      </ng-container>
+                      <button class="icon-action delete age-rule-remove" type="button" title="Remove rule" aria-label="Remove rule" (click)="removeReferenceRule(ri, $event)">×</button>
+                    </div>
+                    <div class="master-field reference-textarea-field reference-format-field age-rule-reference">
+                      <span>Reference text <b class="req" *ngIf="test.active_for_reporting">*</b></span>
+                      <textarea [(ngModel)]="rr.reference_text" rows="5" placeholder="Printed on the report, e.g.&#10;Child : 5.0 - 12.0"></textarea>
+                      <button class="reference-format-btn" type="button" (click)="rr.reference_text = alignReferenceLines(rr.reference_text)">Format / Align Reference</button>
+                    </div>
                   </div>
                   <div class="required-hint" *ngIf="duplicateAgeGenderRuleMessage()">{{ duplicateAgeGenderRuleMessage() }}</div>
                 </div>
@@ -614,11 +634,11 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
             </div>
 
             <div class="test-step-actions span-all">
-              <button class="action-btn ghost" type="button" (click)="prevTestStep()" [disabled]="testMasterStep === 0">Back</button>
+              <button class="action-btn ghost" type="button" (click)="prevTestStep()" [disabled]="testMasterStep === 0"><app-icon name="back"></app-icon>Back</button>
               <button class="action-btn ghost" type="button" (click)="resetTest()">Clear</button>
               <button class="action-btn ghost" type="button" (click)="backToTestList()">Cancel</button>
-              <button class="action-btn primary" type="button" *ngIf="testMasterStep < testMasterSteps.length - 1" (click)="nextTestStep()">Next</button>
-              <button class="action-btn primary" type="button" *ngIf="testMasterStep === testMasterSteps.length - 1" (click)="saveTest()">{{ testFormMode === 'edit' ? 'Update Test' : 'Save Test' }}</button>
+              <button class="action-btn primary" type="button" *ngIf="testMasterStep < testMasterSteps.length - 1" (click)="nextTestStep()">Next<app-icon name="next"></app-icon></button>
+              <button class="action-btn primary" type="button" *ngIf="testMasterStep === testMasterSteps.length - 1" (click)="saveTest()"><app-icon name="save"></app-icon>{{ testFormMode === 'edit' ? 'Update Test' : 'Save Test' }}<kbd>Ctrl S</kbd></button>
             </div>
           </div>
         </div>
@@ -642,8 +662,8 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
         <ng-container *ngIf="profileMasterView === 'list'; else profileMasterForm">
           <div class="test-list-toolbar profile-list-toolbar">
             <div class="test-list-search">
-              <span>Search</span>
-              <input [(ngModel)]="profileListSearch" (ngModelChange)="onProfileListSearchChange()" placeholder="Search profile code, name, keywords, side header">
+              <span>Search <kbd>F3</kbd></span>
+              <input data-master-search [(ngModel)]="profileListSearch" (ngModelChange)="onProfileListSearchChange()" placeholder="Search profile code, name, keywords, side header">
             </div>
             <label class="test-list-filter">
               <span>Status</span>
@@ -657,7 +677,7 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
               </select>
             </label>
             <div class="test-list-actions">
-              <button class="action-btn primary" type="button" (click)="openCreateProfile()">+ Create Profile</button>
+              <button class="action-btn primary" type="button" appNeed="tests:create" (click)="openCreateProfile()"><app-icon name="plus"></app-icon>Create Profile<kbd>N</kbd></button>
             </div>
           </div>
 
@@ -705,7 +725,7 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
 
         <ng-template #profileMasterForm>
           <div class="test-form-topbar">
-            <button class="action-btn ghost" type="button" (click)="backToProfileList()">← Back to Profile List</button>
+            <button class="action-btn ghost" type="button" (click)="backToProfileList()"><app-icon name="back"></app-icon>Back to Profile List</button>
             <div><strong>{{ profileFormMode === 'edit' ? 'Edit Profile / Group' : 'Create Profile / Group' }}</strong><span>{{ profile.display_name || profile.name || 'Search and select tests/profiles inside the builder' }}</span></div>
           </div>
           <app-record-stamp type="profile" [recordId]="profile.id" [name]="'Profile · ' + (profile.display_name || profile.name)" [full]="true"></app-record-stamp>
@@ -830,24 +850,27 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
                   <label class="master-field" *ngIf="profileUpdateTargets.billing"><span>Pending bill to date <b class="req">*</b></span><input type="date" [(ngModel)]="profileUpdateTargets.billingToDate"></label>
                   <p class="editor-help span-all">Linked profiles use the same profile id, so future billing/reporting uses the updated master automatically. Billing propagation updates only bills in the selected date range; approved and finished reports are not changed.</p>
                 </div>
-                <div class="form-actions"><button class="action-btn primary" type="button" (click)="saveProfile()">Save Profile</button><button class="action-btn ghost" type="button" (click)="resetProfile()">Clear</button><button class="action-btn ghost" type="button" (click)="backToProfileList()">Cancel</button></div>
+                <div class="form-actions"><button class="action-btn primary" type="button" (click)="saveProfile()"><app-icon name="save"></app-icon>Save Profile<kbd>Ctrl S</kbd></button><button class="action-btn ghost" type="button" (click)="resetProfile()">Clear</button><button class="action-btn ghost" type="button" (click)="backToProfileList()">Cancel</button></div>
               </div>
             </div>
 
             <div class="test-step-actions span-all">
-              <button class="action-btn ghost" type="button" (click)="goToProfileStep(profileMasterStep - 1)" [disabled]="profileMasterStep===0">Previous</button>
-              <button class="action-btn primary" type="button" *ngIf="profileMasterStep < profileMasterSteps.length - 1" (click)="goToProfileStep(profileMasterStep + 1)">Next</button>
-              <button class="action-btn primary" type="button" *ngIf="profileMasterStep === profileMasterSteps.length - 1" (click)="saveProfile()">Save Profile</button>
+              <button class="action-btn ghost" type="button" (click)="goToProfileStep(profileMasterStep - 1)" [disabled]="profileMasterStep===0"><app-icon name="back"></app-icon>Previous</button>
+              <button class="action-btn primary" type="button" *ngIf="profileMasterStep < profileMasterSteps.length - 1" (click)="goToProfileStep(profileMasterStep + 1)">Next<app-icon name="next"></app-icon></button>
+              <button class="action-btn primary" type="button" *ngIf="profileMasterStep === profileMasterSteps.length - 1" (click)="saveProfile()"><app-icon name="save"></app-icon>Save Profile<kbd>Ctrl S</kbd></button>
             </div>
           </div>
         </ng-template>
       </section>
 
       <div class="master-dialog-backdrop" *ngIf="masterDialog" (click)="$event.stopPropagation()">
-        <div class="master-dialog" [class.danger]="masterDialog.danger" role="dialog" aria-modal="true">
-          <div class="master-dialog-icon">{{ masterDialog.icon || '!' }}</div>
+        <div class="master-dialog" [class.danger]="masterDialog.danger" role="dialog" aria-modal="true" aria-labelledby="masterDlgTitle">
+          <header class="master-dialog-bar">
+            <span class="master-dialog-icon" aria-hidden="true">{{ masterDialog.icon || '!' }}</span>
+            <b id="masterDlgTitle">{{ masterDialog.title }}</b>
+            <button type="button" class="master-dialog-close" (click)="resolveMasterDialog(masterDialog.cancelValue)" aria-label="Close" title="Close (Esc)">✕</button>
+          </header>
           <div class="master-dialog-body">
-            <h3>{{ masterDialog.title }}</h3>
             <p *ngFor="let line of masterDialog.lines">{{ line }}</p>
             <div class="master-dialog-details" *ngIf="masterDialog.details?.length">
               <div *ngFor="let d of masterDialog.details">{{ d }}</div>
@@ -861,35 +884,17 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
 
     </section>
   `,
-  styles: [`
+  styles: [COMPACT_TABS_STYLES, `
     :host{display:block;min-width:0}
     .masters-shell{
       padding:4px 20px 18px;
       color:var(--text);
-      --accent:#3b82f6;
       --accent-soft:color-mix(in srgb,var(--accent) 10%,transparent);
-      --panel:rgba(15,23,42,.9);
-      --row:rgba(15,23,42,.58);
-      --input:#0b1220;
-      --border:rgba(148,163,184,.18);
-      --text:#f8fafc;
-      --muted:#94a3b8;
+      --row:color-mix(in srgb,var(--panel) 58%,transparent);
       --danger:#ef4444;
       --shadow:0 14px 40px rgba(0,0,0,.22);
     }
-    .masters-tabs{
-      display:grid;grid-template-columns:repeat(5,1fr);overflow:hidden;margin:0 0 10px;
-      border:1px solid color-mix(in srgb,var(--border) 82%,var(--accent) 10%);border-radius:14px;
-      background:color-mix(in srgb,var(--panel) 82%,transparent);box-shadow:var(--shadow);
-    }
-    .masters-tabs button{
-      height:38px;border:0;border-right:1px solid var(--border);background:transparent;color:var(--muted);
-      font-size:12px;font-weight:850;display:flex;align-items:center;justify-content:center;gap:8px;
-      cursor:pointer;transition:.16s;
-    }
-    .masters-tabs button:last-child{border-right:0}
-    .masters-tabs button:hover{background:var(--accent-soft);color:var(--text)}
-    .masters-tabs button.active{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 13%,transparent),color-mix(in srgb,var(--accent) 5%,transparent));color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent)}
+    .masters-tabs{box-shadow:var(--shadow)}
     .tab-ico{font-size:14px}
     .master-panel{
       border:1px solid color-mix(in srgb,var(--border) 82%,var(--accent) 10%);border-radius:20px;
@@ -923,10 +928,10 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
     .switch-field{display:grid;gap:5px}.switch-line{height:36px;display:flex;align-items:center;gap:9px}.switch-line input{position:absolute;opacity:0;pointer-events:none}
     .switch-visual{position:relative;width:42px;height:22px;border-radius:999px;background:color-mix(in srgb,var(--muted) 28%,transparent);border:1px solid var(--border);transition:.18s}
     .switch-visual::after{content:'';position:absolute;width:18px;height:18px;left:2px;top:1px;border-radius:50%;background:#fff;box-shadow:0 5px 12px rgba(0,0,0,.18);transition:.18s}
-    .switch-line input:checked+.switch-visual{background:linear-gradient(135deg,#2563eb,#60a5fa)}.switch-line input:checked+.switch-visual::after{transform:translateX(19px)}.switch-line b{font-size:13px}
+    .switch-line input:checked+.switch-visual{background:var(--accent)}.switch-line input:checked+.switch-visual::after{transform:translateX(19px)}.switch-line b{font-size:13px}
     .form-actions{display:flex;align-items:center;gap:10px;justify-content:flex-end}
     .action-btn,.edit-btn,.catalog-btn,.remove-btn{height:34px;border-radius:10px;border:1px solid var(--border);padding:0 15px;color:var(--text);font-size:12px;font-weight:850;background:color-mix(in srgb,var(--row) 74%,transparent);cursor:pointer;transition:.16s}
-    .action-btn.primary{border-color:transparent;background:linear-gradient(135deg,#2563eb,#3b82f6);color:#fff;box-shadow:0 10px 20px rgba(37,99,235,.20)}
+    .action-btn.primary{border-color:transparent;background:var(--accent);color:#fff;box-shadow:0 10px 20px rgba(37,99,235,.20)}
     .action-btn.ghost:hover,.edit-btn:hover,.catalog-btn:hover{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
     .table-card{border:1px solid var(--border);border-radius:16px;overflow:hidden;background:color-mix(in srgb,var(--row) 52%,transparent)}
     .masters-table{width:100%;border-collapse:collapse}.masters-table th{height:34px;text-align:left;padding:0 12px;color:var(--text);font-size:12.5px;font-weight:900;background:color-mix(in srgb,var(--panel) 50%,transparent);border-bottom:1px solid var(--border)}
@@ -954,8 +959,8 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
     .span-all{grid-column:1/-1}.form-section-title{font-size:12px;font-weight:950;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);padding:6px 0 2px;border-bottom:1px solid var(--border)}
     .master-field textarea{min-height:74px;border-radius:10px;border:1px solid color-mix(in srgb,var(--border) 72%,var(--text) 8%);background:color-mix(in srgb,var(--input) 84%,transparent);color:var(--text);font-size:12.5px;font-weight:650;padding:10px 12px;outline:0;resize:vertical}
     .master-field textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 15%,transparent)}
-    .chip-picker{display:flex;flex-wrap:wrap;gap:8px}.specimen-chip{height:30px;border-radius:999px;border:1px solid var(--border);background:color-mix(in srgb,var(--row) 78%,transparent);color:var(--text);font-size:12px;font-weight:850;padding:0 12px;cursor:pointer}.specimen-chip.selected{background:linear-gradient(135deg,#2563eb,#3b82f6);border-color:transparent;color:#fff;box-shadow:0 8px 16px rgba(37,99,235,.18)}
-    .test-list-toolbar{display:grid;grid-template-columns:1.35fr .55fr auto;gap:10px;align-items:end;margin-bottom:10px}.test-list-search,.test-list-filter{display:flex;flex-direction:column;gap:6px}.test-list-search span,.test-list-filter span{font-size:11px;font-weight:950;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}.test-list-search input,.test-list-filter select{height:34px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 11px;font-size:12.5px;font-weight:750;outline:0}.test-list-search input:focus,.test-list-filter select:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}.test-department-stepper{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 12px;margin-bottom:6px}.test-department-stepper button{height:34px;border-radius:999px;border:1px solid var(--border);background:var(--input);color:var(--muted);font-size:12px;font-weight:900;padding:0 12px;display:inline-flex;align-items:center;gap:8px;cursor:pointer;white-space:nowrap}.test-department-stepper button b{min-width:24px;height:22px;border-radius:999px;background:color-mix(in srgb,var(--accent) 9%,transparent);color:var(--accent);display:inline-flex;align-items:center;justify-content:center;font-size:11px}.test-department-stepper button.active{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));background:color-mix(in srgb,var(--accent) 12%,var(--input));color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 9%,transparent)}.test-list-actions{display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap}.test-form-topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;padding:10px 12px;border:1px solid var(--border);border-radius:14px;background:color-mix(in srgb,var(--card) 86%,transparent)}.test-form-topbar div{display:flex;flex-direction:column;gap:2px;text-align:right}.test-form-topbar strong{font-size:14px;color:var(--text)}.test-form-topbar span{font-size:12px;color:var(--muted);font-weight:700}.department-test-group{margin-bottom:14px}.group-heading{height:38px;border:1px solid var(--border);border-radius:12px;background:color-mix(in srgb,var(--accent) 8%,var(--card));display:flex;align-items:center;justify-content:space-between;padding:0 14px;margin-bottom:8px}.group-heading strong{font-size:13px;color:var(--text)}.group-heading span{font-size:12px;color:var(--muted);font-weight:800}.test-master-list-table .drag-col{width:92px}.drag-cell{display:flex;align-items:center;gap:8px}.drag-handle{width:24px;height:28px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--accent) 11%,transparent);color:var(--accent);cursor:grab;font-weight:900;letter-spacing:-2px}.masters-table tr[draggable="true"]{cursor:grab}.masters-table tr[draggable="true"]:hover{background:color-mix(in srgb,var(--accent) 6%,transparent)}.row-actions{display:flex;align-items:center;gap:7px}.danger-btn{height:30px;padding:0 12px;border-radius:10px;border:1px solid color-mix(in srgb,#ef4444 35%,var(--border));background:color-mix(in srgb,#ef4444 8%,var(--input));color:#ef4444;font-size:12px;font-weight:900;cursor:pointer}.danger-btn:hover{background:color-mix(in srgb,#ef4444 15%,var(--input))}.icon-action{width:30px;height:30px;border-radius:10px;border:1px solid var(--border);background:color-mix(in srgb,var(--input) 86%,transparent);color:var(--muted);display:inline-flex;align-items:center;justify-content:center;padding:0;cursor:pointer;transition:.16s}.icon-action svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.icon-action.edit:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--border));background:color-mix(in srgb,var(--accent) 12%,var(--input));color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 10%,transparent)}.icon-action.delete:hover{border-color:color-mix(in srgb,#ef4444 50%,var(--border));background:color-mix(in srgb,#ef4444 12%,var(--input));color:#ef4444;box-shadow:0 0 0 3px color-mix(in srgb,#ef4444 10%,transparent)}.mini-status-action{height:30px;padding:0 10px;border-radius:10px;border:1px solid color-mix(in srgb,#f59e0b 35%,var(--border));background:color-mix(in srgb,#f59e0b 10%,var(--input));color:#f59e0b;font-size:11px;font-weight:900;cursor:pointer}.mini-status-action:hover{background:color-mix(in srgb,#f59e0b 17%,var(--input))}.mini-status-action.activate{border-color:color-mix(in srgb,#22c55e 42%,var(--border));background:color-mix(in srgb,#22c55e 10%,var(--input));color:#22c55e}.mini-status-action.activate:hover{background:color-mix(in srgb,#22c55e 17%,var(--input))}.status-stepper{margin-bottom:8px}.status-stepper button.active{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 10%,transparent)}@media (max-width:1100px){.test-list-toolbar{grid-template-columns:1fr 1fr}.test-list-actions{justify-content:flex-start}.test-form-topbar{align-items:flex-start;flex-direction:column}.test-form-topbar div{text-align:left}}.inline-add{display:flex;gap:8px}.inline-add input{height:34px;flex:1;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 12px;font-size:12.5px}.formula-help,.empty-inline,.muted-code{color:var(--muted);font-size:12px;font-weight:750}.muted-code{display:block;margin-top:3px}.advanced-test-entry{grid-template-columns:repeat(3,minmax(0,1fr));align-items:end}.test-master-layout{display:grid;gap:14px}
+    .chip-picker{display:flex;flex-wrap:wrap;gap:8px}.specimen-chip{height:30px;border-radius:999px;border:1px solid var(--border);background:color-mix(in srgb,var(--row) 78%,transparent);color:var(--text);font-size:12px;font-weight:850;padding:0 12px;cursor:pointer}.specimen-chip.selected{background:var(--accent);border-color:transparent;color:#fff;box-shadow:0 8px 16px rgba(37,99,235,.18)}
+    .test-list-toolbar{display:grid;grid-template-columns:minmax(200px,360px) minmax(140px,260px) auto;justify-content:start;gap:10px;align-items:end;margin-bottom:10px}.test-list-search,.test-list-filter{display:flex;flex-direction:column;gap:6px}.test-list-search span,.test-list-filter span{font-size:11px;font-weight:950;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}.test-list-search input,.test-list-filter select{height:34px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 11px;font-size:12.5px;font-weight:750;outline:0}.test-list-search input:focus,.test-list-filter select:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}.test-department-stepper{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 12px;margin-bottom:6px}.test-department-stepper button{height:34px;border-radius:999px;border:1px solid var(--border);background:var(--input);color:var(--muted);font-size:12px;font-weight:900;padding:0 12px;display:inline-flex;align-items:center;gap:8px;cursor:pointer;white-space:nowrap}.test-department-stepper button b{min-width:24px;height:22px;border-radius:999px;background:color-mix(in srgb,var(--accent) 9%,transparent);color:var(--accent);display:inline-flex;align-items:center;justify-content:center;font-size:11px}.test-department-stepper button.active{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));background:color-mix(in srgb,var(--accent) 12%,var(--input));color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 9%,transparent)}.test-list-actions{display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap}.test-form-topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;padding:10px 12px;border:1px solid var(--border);border-radius:14px;background:color-mix(in srgb,var(--card) 86%,transparent)}.test-form-topbar div{display:flex;flex-direction:column;gap:2px;text-align:right}.test-form-topbar strong{font-size:14px;color:var(--text)}.test-form-topbar span{font-size:12px;color:var(--muted);font-weight:700}.department-test-group{margin-bottom:14px}.group-heading{height:38px;border:1px solid var(--border);border-radius:12px;background:color-mix(in srgb,var(--accent) 8%,var(--card));display:flex;align-items:center;justify-content:space-between;padding:0 14px;margin-bottom:8px}.group-heading strong{font-size:13px;color:var(--text)}.group-heading span{font-size:12px;color:var(--muted);font-weight:800}.test-master-list-table .drag-col{width:92px}.drag-cell{display:flex;align-items:center;gap:8px}.drag-handle{width:24px;height:28px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--accent) 11%,transparent);color:var(--accent);cursor:grab;font-weight:900;letter-spacing:-2px}.masters-table tr[draggable="true"]{cursor:grab}.masters-table tr[draggable="true"]:hover{background:color-mix(in srgb,var(--accent) 6%,transparent)}.row-actions{display:flex;align-items:center;gap:7px}.danger-btn{height:30px;padding:0 12px;border-radius:10px;border:1px solid color-mix(in srgb,#ef4444 35%,var(--border));background:color-mix(in srgb,#ef4444 8%,var(--input));color:#ef4444;font-size:12px;font-weight:900;cursor:pointer}.danger-btn:hover{background:color-mix(in srgb,#ef4444 15%,var(--input))}.icon-action{width:30px;height:30px;border-radius:10px;border:1px solid var(--border);background:color-mix(in srgb,var(--input) 86%,transparent);color:var(--muted);display:inline-flex;align-items:center;justify-content:center;padding:0;cursor:pointer;transition:.16s}.icon-action svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.icon-action.edit:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--border));background:color-mix(in srgb,var(--accent) 12%,var(--input));color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 10%,transparent)}.icon-action.delete:hover{border-color:color-mix(in srgb,#ef4444 50%,var(--border));background:color-mix(in srgb,#ef4444 12%,var(--input));color:#ef4444;box-shadow:0 0 0 3px color-mix(in srgb,#ef4444 10%,transparent)}.mini-status-action{height:30px;padding:0 10px;border-radius:10px;border:1px solid color-mix(in srgb,#f59e0b 35%,var(--border));background:color-mix(in srgb,#f59e0b 10%,var(--input));color:#f59e0b;font-size:11px;font-weight:900;cursor:pointer}.mini-status-action:hover{background:color-mix(in srgb,#f59e0b 17%,var(--input))}.mini-status-action.activate{border-color:color-mix(in srgb,#22c55e 42%,var(--border));background:color-mix(in srgb,#22c55e 10%,var(--input));color:#22c55e}.mini-status-action.activate:hover{background:color-mix(in srgb,#22c55e 17%,var(--input))}.status-stepper{margin-bottom:8px}.status-stepper button.active{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 10%,transparent)}@media (max-width:1100px){.test-list-toolbar{grid-template-columns:1fr 1fr}.test-list-actions{justify-content:flex-start}.test-form-topbar{align-items:flex-start;flex-direction:column}.test-form-topbar div{text-align:left}}.inline-add{display:flex;gap:8px}.inline-add input{height:34px;flex:1;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 12px;font-size:12.5px}.formula-help,.empty-inline,.muted-code{color:var(--muted);font-size:12px;font-weight:750}.muted-code{display:block;margin-top:3px}.advanced-test-entry{grid-template-columns:repeat(3,minmax(0,1fr));align-items:end}.test-master-layout{display:grid;gap:14px}
 
 
     .test-stepper-card{display:grid;grid-template-columns:1fr;gap:14px;align-items:stretch;margin-bottom:10px}
@@ -964,7 +969,7 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
     .test-stepper-step span{grid-row:1/3;width:28px;height:28px;border-radius:999px;display:grid;place-items:center;background:color-mix(in srgb,var(--muted) 14%,transparent);color:var(--muted);font-size:12px;font-weight:950}
     .test-stepper-step strong{font-size:12.5px;font-weight:950;color:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.test-stepper-step small{font-size:10.5px;font-weight:700;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .test-stepper-step.active{border-color:color-mix(in srgb,var(--accent) 48%,var(--border));background:color-mix(in srgb,var(--accent) 12%,var(--panel));color:var(--accent);box-shadow:0 10px 24px color-mix(in srgb,var(--accent) 12%,transparent)}
-    .test-stepper-step.active span,.test-stepper-step.done span{background:linear-gradient(135deg,var(--accent),#2563eb);color:#fff}.test-stepper-step.done{color:var(--text)}
+    .test-stepper-step.active span,.test-stepper-step.done span{background:var(--accent);color:#fff}.test-stepper-step.done{color:var(--text)}
     .test-step-panel{border:1px solid var(--border);border-radius:16px;background:color-mix(in srgb,var(--panel) 78%,transparent);padding:14px;display:grid;gap:12px;min-height:190px}
     .test-step-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:end}.test-step-grid .wide{grid-column:span 2}.test-step-grid .span-all{grid-column:1/-1}.basic-billing-grid{align-items:start}.basic-billing-grid .select-field,.basic-billing-grid .order-entry-field{margin-top:4px}.compact-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
     .test-step-actions{display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--border);padding-top:12px}.test-step-actions .action-btn[disabled]{opacity:.45;cursor:not-allowed}.test-save-summary{border:1px solid var(--border);border-radius:14px;padding:12px 14px;background:var(--row);display:grid;gap:4px}.test-save-summary strong{font-size:15px;color:var(--text)}.test-save-summary span{font-size:12px;color:var(--muted);font-weight:750}.validation-summary{margin-top:12px;border:1px solid rgba(245,158,11,.35);background:rgba(245,158,11,.08);border-radius:14px;padding:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}.validation-summary strong{width:100%;font-size:13px;color:var(--text)}.validation-summary button{border:1px solid rgba(245,158,11,.35);background:rgba(245,158,11,.12);color:var(--text);border-radius:999px;padding:7px 10px;font-size:12px;font-weight:800;cursor:pointer}
@@ -973,7 +978,7 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
 
     .formula-builder{border:1px solid var(--border);background:color-mix(in srgb,var(--row) 58%,transparent);border-radius:14px;padding:12px;display:grid;gap:12px}.formula-expression-field input{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:800}.formula-actions-row{display:flex;gap:8px;justify-content:flex-end}.formula-chip-action,.formula-insert-btn{height:30px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);font-size:12px;font-weight:850;padding:0 12px;cursor:pointer}.formula-chip-action:hover,.formula-insert-btn:hover{border-color:var(--accent);color:var(--accent)}.formula-builder-grid{display:grid;grid-template-columns:1.2fr .8fr 1fr;gap:12px}.formula-tool-card{border:1px solid var(--border);background:color-mix(in srgb,var(--panel) 72%,transparent);border-radius:13px;padding:12px;display:grid;gap:8px;align-content:start}.formula-tool-card h4,.formula-variable-map h4{margin:0;color:var(--text);font-size:12.5px;font-weight:950}.formula-tool-card p{margin:0;color:var(--muted);font-size:11.5px;font-weight:700;line-height:1.35}.formula-tool-input{height:34px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 11px;font-size:12.5px;font-weight:750;outline:0}.formula-test-results{display:grid;gap:6px;max-height:164px;overflow:auto}.formula-test-results button{border:1px solid var(--border);background:var(--row);border-radius:10px;padding:8px 10px;text-align:left;color:var(--text);cursor:pointer;display:grid;gap:2px}.formula-test-results button:hover{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}.formula-test-results small{color:var(--muted);font-size:11px;font-weight:750}.constant-row{display:grid;grid-template-columns:1fr auto;gap:8px}.symbol-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.symbol-grid button{height:32px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);font-size:14px;font-weight:950;cursor:pointer}.symbol-grid button:hover{border-color:var(--accent);color:var(--accent)}.reference-rule-panel{border:1px solid var(--border);border-radius:14px;padding:10px;background:color-mix(in srgb,var(--row) 75%,transparent)}.reference-rule-row{display:grid;grid-template-columns:.8fr .7fr .7fr .75fr .7fr .7fr 1.4fr .85fr .85fr 32px;gap:7px;margin-top:8px;align-items:center}.reference-rule-row.duplicate{outline:1px solid rgba(239,68,68,.55);border-radius:10px;padding:4px;background:rgba(239,68,68,.08)}.reference-rule-row input,.reference-rule-row select,.reference-rule-row textarea{height:32px;border-radius:9px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 8px;font-size:12px;font-weight:750}.reference-rule-row textarea{height:46px;min-height:46px;resize:vertical;line-height:1.35;padding:7px 8px;white-space:pre-wrap}.builder-title.compact{margin-bottom:4px}.formula-variable-map{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.variable-pill{border:1px solid color-mix(in srgb,var(--accent) 32%,var(--border));background:color-mix(in srgb,var(--accent) 10%,var(--row));color:var(--text);border-radius:999px;padding:6px 10px;font-size:12px;font-weight:850}.output-help{align-self:end}.order-helper{border:1px solid color-mix(in srgb,var(--accent) 28%,var(--border));background:color-mix(in srgb,var(--accent) 7%,var(--row));border-radius:14px;padding:10px;display:grid;gap:9px}.order-helper-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.order-helper-head strong{font-size:13px;color:var(--text);font-weight:950}.order-helper-head p{margin:2px 0 0;color:var(--muted);font-size:11.5px;font-weight:700}.order-helper-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-height:250px;overflow:auto}.order-helper-list button{height:36px;border:1px solid var(--border);border-radius:10px;background:var(--input);color:var(--text);display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;gap:1px 8px;text-align:left;align-items:center;padding:5px 9px;cursor:pointer}.order-helper-list button:hover{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}.order-helper-name{font-size:12.2px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.order-helper-meta{font-size:10.8px;color:var(--muted);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.order-helper-list b{grid-row:1/3;grid-column:2;color:var(--accent);font-size:12px}
     .master-field textarea{width:100%;min-height:74px;border-radius:11px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:9px 11px;font-size:12.5px;font-weight:750;line-height:1.45;outline:0;resize:vertical;white-space:pre-wrap;font-family:inherit}.master-field textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}.reference-textarea-field{align-self:stretch}.reference-textarea-field textarea{min-height:210px}.reference-textarea-field span{align-items:flex-start}.reference-textarea-field textarea::placeholder{color:color-mix(in srgb,var(--muted) 84%,transparent);font-weight:650;white-space:pre-wrap}.reference-format-field{gap:7px}.reference-format-field textarea{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:1.45}.reference-format-btn{justify-self:flex-start;height:30px;border-radius:10px;border:1px solid color-mix(in srgb,var(--accent) 28%,var(--border));background:color-mix(in srgb,var(--accent) 8%,var(--input));color:var(--accent);font-size:12px;font-weight:900;padding:0 12px;cursor:pointer}.reference-format-btn:hover{background:color-mix(in srgb,var(--accent) 14%,var(--input));box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 10%,transparent)}
-    :host-context(body.dark-theme) .masters-shell{--accent:#3b82f6}:host-context(body.dark-theme) .master-panel{background:linear-gradient(180deg,rgba(15,23,42,.96),rgba(8,13,24,.94));border-color:rgba(96,165,250,.18);box-shadow:0 18px 48px rgba(0,0,0,.34)}:host-context(body.dark-theme) .masters-tabs{background:linear-gradient(180deg,rgba(15,23,42,.92),rgba(8,13,24,.88));border-color:rgba(96,165,250,.15)}:host-context(body.dark-theme) .entry-card,:host-context(body.dark-theme) .profile-builder,:host-context(body.dark-theme) .table-card{background:rgba(15,23,42,.55);border-color:rgba(148,163,184,.14)}:host-context(body.dark-theme) .master-field input,:host-context(body.dark-theme) .master-field select,:host-context(body.dark-theme) .master-field textarea,:host-context(body.dark-theme) .profile-chip input{background:#0b1220;border-color:rgba(148,163,184,.18);color:#f8fafc;color-scheme:dark}:host-context(body.dark-theme) .masters-table th{background:rgba(15,23,42,.65)}
+    :host-context(body.dark-theme) .master-panel{background:linear-gradient(180deg,color-mix(in srgb,var(--panel) 96%,transparent),color-mix(in srgb,var(--panel2) 94%,transparent));border-color:color-mix(in srgb,var(--accent) 18%,transparent);box-shadow:0 18px 48px rgba(0,0,0,.34)}:host-context(body.dark-theme) .masters-tabs{background:linear-gradient(180deg,color-mix(in srgb,var(--panel) 92%,transparent),color-mix(in srgb,var(--panel2) 88%,transparent));border-color:color-mix(in srgb,var(--accent) 15%,transparent)}:host-context(body.dark-theme) .entry-card,:host-context(body.dark-theme) .profile-builder,:host-context(body.dark-theme) .table-card{background:color-mix(in srgb,var(--panel) 55%,transparent);border-color:var(--border)}:host-context(body.dark-theme) .master-field input,:host-context(body.dark-theme) .master-field select,:host-context(body.dark-theme) .master-field textarea,:host-context(body.dark-theme) .profile-chip input{background:var(--panel2);border-color:var(--border);color:var(--text);color-scheme:dark}:host-context(body.dark-theme) .masters-table th{background:color-mix(in srgb,var(--panel) 65%,transparent)}
     :host-context(body.light) .masters-shell{--accent:#2563eb;--panel:#ffffff;--row:#f8fafc;--input:#ffffff;--border:#dbe4f0;--text:#0f172a;--muted:#64748b;--shadow:0 14px 32px rgba(15,23,42,.08)}:host-context(body.light) .master-panel{background:#fff;border-color:#dbe6f6;box-shadow:0 16px 34px rgba(15,23,42,.08)}:host-context(body.light) .masters-tabs{background:#fff;border-color:#dbe6f6}:host-context(body.light) .entry-card,:host-context(body.light) .profile-builder,:host-context(body.light) .table-card{background:#fff;border-color:#e2e8f0}:host-context(body.light) .master-field input,:host-context(body.light) .master-field select,:host-context(body.light) .master-field textarea,:host-context(body.light) .profile-chip input{background:#fff;color:#0f172a;border-color:#cbd5e1;color-scheme:light}:host-context(body.light) .masters-table th{background:#f8fafc}:host-context(body.light) .masters-table td{color:#0f172a}:host-context(body.light) .panel-heading h2,:host-context(body.light) .master-field span,:host-context(body.light) .switch-field>span,:host-context(body.light) .entity-name{color:#0f172a}:host-context(body.light) .action-btn.ghost,:host-context(body.light) .edit-btn,:host-context(body.light) .catalog-btn{background:#f8fafc}:host-context(body.light) .status-inline-card{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:2px 0 0;border:0;border-radius:0;background:transparent}
     :host-context(body.light) .check-pill{background:#f8fafc}:host-context(body.light) .status-inline-card .check-pill{background:transparent;border:0}:host-context(body.light) .basic-status-row,:host-context(body.light) .basic-status-check{background:transparent!important;border:0!important;box-shadow:none!important}:host-context(body.light) .basic-status-check span{color:#0f172a}:host-context(body.light) .basic-status-check:hover span{color:#2563eb}:host-context(body.light) .profile-chip{background:#f8fafc}
 
@@ -981,24 +986,15 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
     .interpretation-toggle{width:max-content;min-width:220px}
     .editor-help{margin:0;color:var(--muted);font-size:12px;font-weight:700}
 
-    .master-dialog-backdrop{
-      position:fixed;inset:0;z-index:10000;display:grid;place-items:center;padding:24px;
-      background:rgba(2,6,23,.58);backdrop-filter:blur(12px);
-    }
-    .master-dialog{
-      width:min(520px,92vw);border-radius:26px;border:1px solid var(--border);
-      background:var(--panel);color:var(--text);box-shadow:0 28px 90px rgba(0,0,0,.38);
-      padding:22px;display:grid;grid-template-columns:58px 1fr;gap:16px;
-      animation:masterPopIn .16s ease-out;
-    }
-    .master-dialog-icon{
-      width:54px;height:54px;border-radius:20px;display:grid;place-items:center;
-      background:rgba(245,158,11,.16);border:1px solid rgba(245,158,11,.28);
-      color:#f59e0b;font-weight:950;font-size:22px;line-height:1;
-    }
-    .master-dialog:not(.danger) .master-dialog-icon{background:color-mix(in srgb,var(--accent) 13%,transparent);border-color:color-mix(in srgb,var(--accent) 26%,var(--border));color:var(--accent)}
-    .master-dialog.danger .master-dialog-icon{background:rgba(239,68,68,.15);border-color:rgba(239,68,68,.28);color:#ef4444}
-    .master-dialog-body h3{margin:0 0 8px;font-size:20px;font-weight:950;letter-spacing:-.02em;color:var(--text)}
+    .master-dialog-backdrop{position:fixed;inset:0;z-index:10000;display:grid;place-items:center;padding:12px;background:color-mix(in srgb,#020617 62%,transparent);backdrop-filter:blur(6px)}
+    .master-dialog{width:min(520px,calc(100vw - 24px));max-height:calc(100vh - 24px);display:flex;flex-direction:column;overflow:hidden;border-radius:18px;border:1px solid var(--border);background:var(--panel);color:var(--text);box-shadow:0 30px 80px rgba(2,6,23,.45);animation:masterPopIn .16s ease-out}
+    .master-dialog-bar{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--border)}
+    .master-dialog-bar b{flex:1;font-size:14px;font-weight:800}
+    .master-dialog-icon{flex:none;width:34px;height:34px;border-radius:10px;display:grid;place-items:center;font-weight:900;color:var(--accent);background:var(--accent-soft)}
+    .master-dialog.danger .master-dialog-icon{background:rgba(239,68,68,.15);color:#ef4444}
+    .master-dialog-close{width:34px;height:34px;border:1px solid var(--border);border-radius:10px;background:var(--input);color:inherit;font-size:15px;cursor:pointer}
+    .master-dialog-close:hover{border-color:var(--accent);color:var(--accent)}
+    .master-dialog-body{overflow:auto;padding:16px}
     .master-dialog-body p{margin:0;color:var(--muted);font-size:14px;font-weight:650;line-height:1.5}
     .master-dialog-body p+p{margin-top:6px}
     .master-dialog-details{
@@ -1008,15 +1004,24 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
     }
     .master-dialog-details div{padding:2px 0;border-bottom:1px dashed color-mix(in srgb,var(--border) 70%,transparent)}
     .master-dialog-details div:last-child{border-bottom:0}
-    .master-dialog-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;padding-top:8px}
+    .master-dialog-actions{flex:0 0 auto;display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;padding:10px 12px;border-top:1px solid var(--border)}
     .master-dialog-actions .action-btn{min-width:112px;height:38px;border-radius:12px;font-size:13px}
     .action-btn.danger-action{border-color:rgba(239,68,68,.32);background:rgba(239,68,68,.12);color:#ef4444}
     .action-btn.danger-action:hover{background:rgba(239,68,68,.18)}
+    .action-btn,.edit-btn,.formula-chip-action{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+    .specimen-entry{grid-template-columns:minmax(200px,1fr) minmax(120px,.5fr) minmax(110px,.3fr) auto}
+    .reference-rule-panel{display:grid;gap:10px}
+    .age-based-rule-card{border:1px solid var(--border);border-radius:13px;padding:12px;background:color-mix(in srgb,var(--panel) 72%,transparent);display:grid;gap:10px}
+    .age-based-rule-card.duplicate{border-color:#ef4444;box-shadow:0 0 0 2px color-mix(in srgb,#ef4444 14%,transparent)}
+    .age-based-rule-meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;align-items:end;position:relative;padding-right:40px}
+    .age-rule-remove{position:absolute;top:0;right:0}
+    .age-rule-reference textarea{min-height:110px}
+    @media (max-width:1100px){.age-based-rule-meta{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @keyframes masterPopIn{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
 
     @media (max-width:1100px){.test-stepper-head,.profile-stepper-head{grid-template-columns:repeat(4,minmax(0,1fr))}.test-step-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.department-entry,.compact-entry,.test-entry,.profile-entry{grid-template-columns:repeat(2,minmax(0,1fr))}.span-actions,.test-entry .wide,.profile-entry .wide{grid-column:auto}.form-actions{justify-content:flex-start}.masters-table{min-width:720px}.table-card{overflow:auto}}
     @media (max-width:920px){.profile-search-grid,.profile-chip{grid-template-columns:1fr}.profile-chip.profile-chip-head{display:none}.chip-move{justify-content:flex-start}}
-    @media (max-width:720px){.masters-shell{padding:12px}.test-stepper-head,.profile-stepper-head,.test-step-grid,.compact-grid,.profile-basic-grid{grid-template-columns:1fr}.test-stepper-step{height:58px}.test-step-actions{justify-content:stretch;flex-wrap:wrap}.test-step-actions .action-btn{flex:1}.masters-tabs{grid-template-columns:1fr 1fr}.panel-heading{align-items:flex-start;flex-direction:column}.department-entry,.compact-entry,.test-entry,.profile-entry,.profile-chip{grid-template-columns:1fr}.info-pill{white-space:normal}.masters-tabs button{height:36px}}
+    @media (max-width:720px){.masters-shell{padding:12px}.test-stepper-head,.profile-stepper-head,.test-step-grid,.compact-grid,.profile-basic-grid{grid-template-columns:1fr}.test-stepper-step{height:58px}.test-step-actions{justify-content:stretch;flex-wrap:wrap}.test-step-actions .action-btn{flex:1}.panel-heading{align-items:flex-start;flex-direction:column}.department-entry,.compact-entry,.test-entry,.profile-entry,.profile-chip{grid-template-columns:1fr}.info-pill{white-space:normal}}
     .queue-pager .pager button:disabled{opacity:.45;cursor:not-allowed}
     .masters-pager{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:10px;padding:4px 2px;color:var(--muted);font-size:12px;font-weight:800}
     .masters-pager label{display:inline-flex;align-items:center;gap:6px}
@@ -1034,7 +1039,7 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
 })
 export class MastersPageComponent implements OnInit, OnDestroy {
   private static readonly PAGE_STATE_KEY = 'masters';
-  activeTab: 'departments' | 'units' | 'tests' | 'profiles' | 'chartLinks' | 'equipment' = 'departments';
+  activeTab: 'departments' | 'units' | 'specimens' | 'tests' | 'profiles' | 'chartLinks' | 'equipment' = 'departments';
   testMasterView: 'list' | 'form' = 'list';
   testFormMode: 'create' | 'edit' = 'create';
   testListSearch = '';
@@ -1081,6 +1086,9 @@ export class MastersPageComponent implements OnInit, OnDestroy {
   departmentOriginalName = '';
   departmentRenameScope = { update_scope: 'future' as 'future' | 'fromDate' | 'all', apply_from: '', update_billing: true, update_reporting: true };
   unit:any = { name:'', active:true };
+  specimen:any = { name:'', code:'', active:true };
+  private readonly login = inject(LoginService);
+  private savingByKey = false;
   dataTypes = [
     { value:'NUMBER', label:'Number' },
     { value:'TEXT', label:'Text' }
@@ -1193,7 +1201,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
   private restorePageState() {
     const saved = loadPageListState(MastersPageComponent.PAGE_STATE_KEY);
     if (!saved) return;
-    if (['departments', 'units', 'tests', 'profiles', 'chartLinks', 'equipment'].includes(String(saved.activeTab || ''))) {
+    if (['departments', 'units', 'specimens', 'tests', 'profiles', 'chartLinks', 'equipment'].includes(String(saved.activeTab || ''))) {
       this.activeTab = saved.activeTab as any;
     }
     if ([25, 50, 100].includes(Number(saved.testPageSize))) this.testPageSize = Number(saved.testPageSize);
@@ -1456,6 +1464,47 @@ export class MastersPageComponent implements OnInit, OnDestroy {
     this.unit={name:'',active:true};
     await this.reload();
     this.changed.emit();
+  }
+  editSpecimen(s:any){ this.specimen = { id:s.id, name:s.name || '', code:s.code || '', active:!!s.is_active }; }
+  async saveSpecimen(){
+    const name = String(this.specimen.name || '').trim();
+    if (!name) { await this.showMasterAlert('Specimen name required', 'Enter a specimen name before saving.'); return; }
+    try { await window.limsApi.saveSpecimen({ id:this.specimen.id, name, code:String(this.specimen.code || '').trim(), is_active:!!this.specimen.active }); }
+    catch (e) { await this.showMasterAlert('Specimen not saved', plainError(e)); return; }
+    this.specimen = { name:'', code:'', active:true };
+    await this.reload();
+    this.changed.emit();
+  }
+  /** Inactive specimens are offered only on tests that already use them. */
+  mappableSpecimens(){ return this.specimens().filter((s:any) => s.is_active || this.isSpecimenSelected(s.id)); }
+
+  /** Ctrl+S saves the open form, F3 goes to the search box, N or F8 starts a new test or profile. */
+  @HostListener('document:keydown', ['$event'])
+  onShortcut(e: KeyboardEvent){
+    if (this.masterDialog) {
+      if (e.key === 'Escape') { e.preventDefault(); this.resolveMasterDialog(this.masterDialog.cancelValue); }
+      return;
+    }
+    if (document.querySelector('dialog[open], .modal-backdrop, div.dialog-backdrop')) return;
+    const key = e.key.toLowerCase(), plain = !e.ctrlKey && !e.altKey && !e.metaKey;
+    const form = this.activeTab === 'tests' ? this.testMasterView === 'form' : this.profileMasterView === 'form';
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === 's') {
+      const save = ({ departments:() => this.saveDepartment(), units:() => this.saveUnit(), specimens:() => this.saveSpecimen(),
+        tests:() => form ? this.saveTest() : null, profiles:() => form ? this.saveProfile() : null } as Record<string, () => Promise<any> | null>)[this.activeTab];
+      if (!save) return;
+      e.preventDefault();
+      if (e.repeat || this.savingByKey) return;
+      this.savingByKey = true;
+      void Promise.resolve(save()).finally(() => this.savingByKey = false);
+      return;
+    }
+    if (form || (this.activeTab !== 'tests' && this.activeTab !== 'profiles')) return;
+    if (key === 'f3') { e.preventDefault(); document.querySelector<HTMLInputElement>('[data-master-search]')?.select(); return; }
+    const inBox = !!(e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable="true"]');
+    if ((key === 'f8' || (key === 'n' && plain && !inBox)) && this.login.can('tests:create')) {
+      e.preventDefault();
+      if (this.activeTab === 'tests') this.openCreateTest(); else void this.openCreateProfile();
+    }
   }
   onTestCodeChange(value:string){ this.testCodeTouched = true; this.test.code = String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12); }
   onDisplayNameChange(value:string){ this.testDisplayNameTouched = true; this.test.display_name = value || ''; }
@@ -1783,7 +1832,6 @@ export class MastersPageComponent implements OnInit, OnDestroy {
       if(!this.test.reference_ranges.length) this.addReferenceRule();
     }
   }
-  onAgeRuleChanged(){ /* change detection for duplicate hints */ }
   private normalizeAgeRuleGender(value:any){
     const g = String(value || 'ALL').trim().toUpperCase();
     if(g === 'MALE' || g === 'M') return 'MALE';
@@ -1852,8 +1900,9 @@ export class MastersPageComponent implements OnInit, OnDestroy {
     rows.splice(index, 1);
     this.test.reference_ranges = rows;
   }
-  formatReferenceText(field: 'reference_text' | 'male_reference_text' | 'female_reference_text'){
-    const raw = String(this.test?.[field] || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  formatReferenceText(field: 'reference_text' | 'male_reference_text' | 'female_reference_text'){ this.test[field] = this.alignReferenceLines(this.test?.[field]); }
+  alignReferenceLines(text: string): string {
+    const raw = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     const lines = raw.split('\n');
     const parsed = lines.map(line => {
       const idx = line.indexOf(':');
@@ -1866,7 +1915,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
       };
     });
     const maxLabel = parsed.reduce((max, line) => line.hasColon ? Math.max(max, line.label.length) : max, 0);
-    this.test[field] = parsed.map(line => {
+    return parsed.map(line => {
       if(!line.hasColon) return line.raw;
       if(!line.label && !line.value) return '';
       return `${line.label.padEnd(maxLabel, ' ')} : ${line.value}`.trimEnd();
@@ -2034,7 +2083,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
   displayResultType(t:any){ return `${t.result_data_type || 'NUMBER'}`; }
 
 
-  async setActiveTab(tab:'departments' | 'units' | 'tests' | 'profiles' | 'chartLinks' | 'equipment'){
+  async setActiveTab(tab:'departments' | 'units' | 'specimens' | 'tests' | 'profiles' | 'chartLinks' | 'equipment'){
     if(this.activeTab === tab) return;
     if(this.activeTab === 'tests' && this.testMasterView === 'form' && this.isTestFormDirty()){
       const ok = await this.showMasterConfirm('Discard Test Master changes?', ['You have unsaved Test Master configuration changes.', 'Leave this screen and discard the changes?'], 'Discard');
@@ -2734,7 +2783,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
       formula_expression: t.formula?.formula_expression || '',
       formula_variables: (t.formula?.variables || []).map((v:any)=>({ variable_key:v.variable_key, source_test_id:v.source_test_id, test_name:v.source_test_name || this.testName(v.source_test_id) })),
       predefined_formula_key: this.resolvePredefinedFormulaKey(t),
-      rounding_decimals: t.formula?.rounding_decimals || t.decimal_places || 2,
+      rounding_decimals: t.formula?.rounding_decimals ?? t.decimal_places ?? 2,
       decimal_places: t.decimal_places ?? t.formula?.rounding_decimals ?? 2,
       rounding_mode: t.rounding_mode || t.formula?.rounding_mode || 'NEAREST',
       number_format: t.number_format || 'NONE',

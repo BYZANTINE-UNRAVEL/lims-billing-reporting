@@ -1838,14 +1838,6 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
 
 
 
-  statement(filters:any={}) {
-    this.assertFilterDateRange(filters?.from, filters?.to, { required: true });
-    const bills=this.listBills(filters) as any[];
-    const totals=bills.reduce((a,b)=>({subtotal:a.subtotal+b.subtotal,discount:a.discount+b.discount,total:a.total+b.total,paid:a.paid+b.paid,due:a.due+b.due}),{subtotal:0,discount:0,total:0,paid:0,due:0});
-    return { bills, totals };
-  }
-
-
   removePendingReport(reportId: number, payload: any = {}) {
     const id = +reportId || 0;
     if (!id) throw new Error('Report id is required.');

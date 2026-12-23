@@ -1672,7 +1672,19 @@ CREATE INDEX IF NOT EXISTS idx_profiles_active_billable ON profiles(active, bill
   saveUnit(u: any) { const id = Number(u.id || 0); if (id) this.db.prepare('UPDATE units SET name=?,active=? WHERE id=?').run(u.name, u.active?1:0, id); else this.db.prepare('INSERT INTO units(name,active) VALUES(?,?)').run(u.name, u.active?1:0); return this.listUnits(); }
 
   listSpecimenTypes() { return this.db.prepare('SELECT * FROM specimen_types ORDER BY name').all(); }
-  saveSpecimenType(s: any) { const name=this.normalizeName(s.name); if(!name) return this.listSpecimenTypes(); const existing=this.db.prepare('SELECT id FROM specimen_types WHERE lower(name)=lower(?)').get(name) as any; if(existing?.id) return this.listSpecimenTypes(); this.db.prepare('INSERT INTO specimen_types(name,code,is_active,created_at,updated_at) VALUES(?,?,?,?,?)').run(name, s.code||'', s.is_active === false ? 0 : 1, this.nowIst(), this.nowIst()); return this.listSpecimenTypes(); }
+  saveSpecimenType(s: any) {
+    const name = this.normalizeName(s.name), id = Number(s.id || 0);
+    if (!name) return this.listSpecimenTypes();
+    const same = this.db.prepare('SELECT id FROM specimen_types WHERE lower(name)=lower(?) AND id<>?').get(name, id) as any;
+    const active = s.is_active === false || s.is_active === 0 ? 0 : 1;
+    if (id) {
+      if (same) throw new Error(`There is already a specimen called ${name}.`);
+      this.db.prepare('UPDATE specimen_types SET name=?,code=?,is_active=?,updated_at=? WHERE id=?').run(name, s.code || '', active, this.nowIst(), id);
+    } else if (!same) {
+      this.db.prepare('INSERT INTO specimen_types(name,code,is_active,created_at,updated_at) VALUES(?,?,?,?,?)').run(name, s.code || '', active, this.nowIst(), this.nowIst());
+    }
+    return this.listSpecimenTypes();
+  }
   listTestMethods() { return this.db.prepare('SELECT * FROM test_methods ORDER BY name').all(); }
 
 

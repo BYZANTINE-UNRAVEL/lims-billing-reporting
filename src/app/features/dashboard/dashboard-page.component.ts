@@ -14,7 +14,7 @@ import { MatCardModule } from '@angular/material/card';
       <mat-card><small>Pending Reports</small><b>{{dashboard?.pendingReports || 0}}</b><span>Draft / typed</span></mat-card>
       <mat-card class="wide clean-dashboard-card">
         <h3>Welcome</h3>
-        <p class="muted">Use Billing & Statements for bill list, statement filters, print, edit, cancel, delete and refund workflows.</p>
+        <p class="muted">Use Bills to find, print, edit, cancel, refund and delete bills.</p>
       </mat-card>
     </section>
   `

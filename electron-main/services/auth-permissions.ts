@@ -13,7 +13,8 @@ export const PERMISSION_CATALOG: CatalogModule[] = [
   { label: 'Billing', features: [
     { key: 'bills', label: 'Bills', tabs: ['billing', 'statements'], actions: [...crud('bills'), a('cancel', 'Cancel bills')] },
     { key: 'payments', label: 'Payments / receipts', tabs: [], actions: [a('create', 'Take payments'), a('delete', 'Delete receipts')] },
-    { key: 'statements', label: 'Billing statements', tabs: ['statements'], actions: [a('view', 'See statements'), a('export', 'Export PDF / Excel')] },
+    // The key and tab id are older than the Bills page and are kept because saved roles store them.
+    { key: 'statements', label: 'Bills list', tabs: ['statements'], actions: [a('view', 'See the bills list'), a('export', 'Export PDF / Excel / CSV')] },
     { key: 'patients', label: 'Patients', tabs: ['patients'], actions: [a('view', 'See patients'), a('create', 'Add patients'), a('edit', 'Edit patients'), a('delete', 'Remove unused patients')] },
     { key: 'consultants', label: 'Consultants', tabs: ['consultants'], actions: crud('consultants') },
     { key: 'commissions', label: 'Commissions', tabs: ['commissions'], actions: [a('view', 'See commissions'), a('edit', 'Change commission rules and amounts'), a('settle', 'Settle commissions')] },
@@ -139,7 +140,7 @@ const CHANNELS: Record<string, Need | ((args: any[]) => Need)> = {
   'billing:create': ['bills:create'], 'billing:update': ['bills:edit'], 'billing:cancel': ['bills:cancel'], 'billing:delete': ['bills:delete'],
   'billing:list': BILL_READ, 'billing:get': [...BILL_READ, 'reports:view'], 'billing:pdf': BILL_READ, 'billing:whatsapp': BILL_READ,
   'receipts:add': ['payments:create'], 'receipts:delete': ['payments:delete'], 'receipts:pdf': BILL_READ,
-  'statement': ['statements:view', 'bills:view'], 'statement:excel': ['statements:export'], 'statement:pdf': ['statements:export'],
+  'billing:register': ['statements:view', 'bills:view'], 'billing:register:export': ['statements:export'], 'billing:pdf:joined': BILL_READ,
   'billing:analytics': ['analytics:view'], 'billing:analytics-details': ['analytics:view'],
   'analytics:pdf-open': ['analytics:view'], 'analytics:xlsx-open': ['analytics:view'], 'analytics:xlsx-export-all': ['analytics:view'],
 
