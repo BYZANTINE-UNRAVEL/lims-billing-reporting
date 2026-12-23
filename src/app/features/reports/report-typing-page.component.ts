@@ -3625,7 +3625,8 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     }
     const choices=this.filteredOptionChoices(report,item);
     const selectedIndex=choices.findIndex(option=>this.optionChoiceIsSelected(item,option));
-    this.resultOptionActiveIndex[panelKey]=selectedIndex >= 0 ? selectedIndex : (choices.length ? 0 : -1);
+    // Highlight only the option that is the current result; otherwise Enter would replace what was typed.
+    this.resultOptionActiveIndex[panelKey]=selectedIndex;
   }
   closeOptionPanel(report:any,item:any){ const key=this.resultPanelKey(report,item,'option'); if(this.resultOptionPanelKey===key) this.resultOptionPanelKey=''; }
   scheduleCloseOptionPanel(report:any,item:any){ const key=this.resultPanelKey(report,item,'option'); if(this.resultPanelCloseTimers[key]) clearTimeout(this.resultPanelCloseTimers[key]); this.resultPanelCloseTimers[key]=setTimeout(()=>this.closeOptionPanel(report,item),160); }
@@ -3635,8 +3636,6 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     this.applyCommittedEngineResult(report,item,typed,false);
     if (this.useResultChips(item)) return;
     this.openOptionPanel(report,item,false);
-    const panelKey=this.resultPanelKey(report,item,'option');
-    this.resultOptionActiveIndex[panelKey]=this.filteredOptionChoices(report,item).length ? 0 : -1;
   }
   filteredOptionChoices(report:any,item:any): ResultOption[] {
     const options=this.optionChoices(item);
@@ -3666,17 +3665,18 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     const choices=this.filteredOptionChoices(report,item);
     if (!choices.length) return;
     let index=this.resultOptionActiveIndex[panelKey];
-    if (!Number.isInteger(index) || index < 0 || index >= choices.length) index=0;
+    if (!Number.isInteger(index) || index < 0 || index >= choices.length) index=-1;
     if (key === 'ArrowDown' || key === 'ArrowUp') {
       event.preventDefault();
-      index=key === 'ArrowDown' ? (index + 1) % choices.length : (index - 1 + choices.length) % choices.length;
+      index=key === 'ArrowDown' ? (index + 1) % choices.length : (index <= 0 ? choices.length : index) - 1;
       this.resultOptionActiveIndex[panelKey]=index;
       this.scrollActiveOptionIntoView(event.currentTarget as HTMLElement,index);
       return;
     }
     if (key === 'Enter') {
       event.preventDefault();
-      this.commitOptionResult(event,report,item,choices[index]);
+      if (index >= 0) this.commitOptionResult(event,report,item,choices[index]);
+      else this.closeOptionPanel(report,item);
     }
   }
   private scrollActiveOptionIntoView(input:HTMLElement,index:number) {

@@ -95,7 +95,7 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                         <button type="button" class="btn tiny ghost" [attr.aria-expanded]="!typedHidden" (click)="typedHidden = !typedHidden">{{typedHidden ? 'Show' : 'Hide'}}</button>
                       </div>
                       <div class="typed-above-list" *ngIf="!typedHidden">
-                        <button type="button" class="typed-cell" [class.unchecked]="x.selected_for_entry===false" *ngFor="let x of typed; trackBy: page.trackItem" (click)="goToItem(x)">
+                        <button type="button" class="typed-cell" [class.unchecked]="x.selected_for_entry===false" *ngFor="let x of typed; let i = index; trackBy: page.trackItem" [style.grid-area]="aboveCell(i, typed.length)" (click)="goToItem(x)">
                           <span class="typed-line">
                             <span class="typed-name" [title]="x.test_name">{{x.test_name}}</span>
                             <span class="typed-value typed-none" *ngIf="x.selected_for_entry===false; else checkedValue">Unchecked</span>
@@ -201,7 +201,7 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                                   [cdkConnectedOverlayOrigin]="optionOrigin"
                                   [cdkConnectedOverlayOpen]="page.isOptionPanelOpen(report,x)"
                                   [cdkConnectedOverlayPositions]="page.resultOverlayPositions"
-                                  [cdkConnectedOverlayScrollStrategy]="resultOverlayScrollStrategy"
+                                  [cdkConnectedOverlayScrollStrategy]="page.resultOverlayScrollStrategy"
                                   [cdkConnectedOverlayPush]="true"
                                   [cdkConnectedOverlayViewportMargin]="8"
                                   [cdkConnectedOverlayMinWidth]="page.overlayOriginWidth(optionOrigin)"
@@ -224,7 +224,7 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                                     [cdkConnectedOverlayOrigin]="searchOrigin"
                                     [cdkConnectedOverlayOpen]="page.isSearchPanelOpen(report,x)"
                                     [cdkConnectedOverlayPositions]="page.resultOverlayPositions"
-                                    [cdkConnectedOverlayScrollStrategy]="resultOverlayScrollStrategy"
+                                    [cdkConnectedOverlayScrollStrategy]="page.resultOverlayScrollStrategy"
                                     [cdkConnectedOverlayPush]="true"
                                     [cdkConnectedOverlayViewportMargin]="8"
                                     [cdkConnectedOverlayMinWidth]="page.overlayOriginWidth(searchOrigin)"
@@ -335,7 +335,7 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
     .interp-text { margin-top: 6px; font-size: 12px; overflow-wrap: anywhere; }
     .entry-stick { position: sticky; top: var(--entry-head-h); z-index: 20; margin: 0 -16px 6px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
     .typed-above-head { display: flex; align-items: center; justify-content: space-between; padding: 5px 0; color: var(--accent); font-size: 12px; }
-    .typed-above-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); max-height: 28vh; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--row); }
+    .typed-above-list { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); max-height: 28vh; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--row); }
     .typed-cell { min-width: 0; padding: 4px 10px; border: 0; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
     .typed-cell:hover, .typed-cell:focus-visible { background: var(--accent-soft); outline: 0; }
     .typed-line { display: flex; align-items: baseline; gap: 8px; }
@@ -447,6 +447,18 @@ export class ReportTypingEntryComponent implements AfterViewInit, DoCheck, OnDes
       .filter((x: any) => this.above.has(String(this.page.trackItem(0, x))));
   }
 
+  /**
+   * Tests read downwards in five columns. Up to five sit in one row; the sixth creates a second row and pulls the
+   * second test under the first, and so on, so a row is only added when the one before it is full.
+   */
+  aboveCell(index: number, count: number): string {
+    const columns = 5, height = Math.floor(count / columns), taller = count % columns;
+    const inTaller = taller * (height + 1);
+    const column = index < inTaller ? Math.floor(index / (height + 1)) : taller + Math.floor((index - inTaller) / height);
+    const row = index < inTaller ? index % (height + 1) : (index - inTaller) % height;
+    return `${row + 1} / ${column + 1}`;
+  }
+
   aboveTitle(items: any[]): string {
     const unchecked = items.filter(x => x.selected_for_entry === false).length;
     const empty = items.filter(x => x.selected_for_entry !== false && !this.page.typedResultText(x)).length;
@@ -551,7 +563,12 @@ export class ReportTypingEntryComponent implements AfterViewInit, DoCheck, OnDes
     this.zone.run(() => { this.above = next; this.cdr.markForCheck(); });
     if (grew) {
       const list = this.scroller?.querySelector<HTMLElement>('.typed-above-list');
-      if (list) list.scrollTop = list.scrollHeight;
+      const newest = list?.lastElementChild;
+      if (list && newest) {
+        const view = list.getBoundingClientRect(), cell = newest.getBoundingClientRect();
+        if (cell.bottom > view.bottom) list.scrollTop += cell.bottom - view.bottom;
+        else if (cell.top < view.top) list.scrollTop -= view.top - cell.top;
+      }
     }
   }
 
