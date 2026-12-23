@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, Input } from '@angular/core';
+import { AfterViewInit, ChangeDetectorRef, Component, DoCheck, ElementRef, Input, NgZone, OnDestroy } from '@angular/core';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { MatMenuModule } from '@angular/material/menu';
 import { OverlayModule } from '@angular/cdk/overlay';
@@ -87,6 +87,33 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                   </div>
                 </div>
 
+                <div class="entry-stick" *ngIf="page.entryGrid()">
+                  <ng-container *ngIf="typedAbove() as typed">
+                    <div class="typed-above" *ngIf="typed.length">
+                      <div class="typed-above-head">
+                        <strong>{{aboveTitle(typed)}}</strong>
+                        <button type="button" class="btn tiny ghost" [attr.aria-expanded]="!typedHidden" (click)="typedHidden = !typedHidden">{{typedHidden ? 'Show' : 'Hide'}}</button>
+                      </div>
+                      <div class="typed-above-list" *ngIf="!typedHidden">
+                        <button type="button" class="typed-cell" [class.unchecked]="x.selected_for_entry===false" *ngFor="let x of typed; trackBy: page.trackItem" (click)="goToItem(x)">
+                          <span class="typed-line">
+                            <span class="typed-name" [title]="x.test_name">{{x.test_name}}</span>
+                            <span class="typed-value typed-none" *ngIf="x.selected_for_entry===false; else checkedValue">Unchecked</span>
+                            <ng-template #checkedValue>
+                              <b class="typed-value" *ngIf="page.typedResultText(x) as value; else noValue" [ngClass]="page.resultFlagClass(x)">{{value}}<ng-container *ngIf="flagArrow(x) as mark"> {{mark}}</ng-container></b>
+                              <ng-template #noValue><span class="typed-value typed-none">No value</span></ng-template>
+                            </ng-template>
+                          </span>
+                          <small *ngIf="x.selected_for_entry===false && page.typedResultText(x) as value">Typed: {{value}}</small>
+                          <small *ngIf="x.recheck_remarks">{{x.recheck_remarks}}</small>
+                          <small *ngIf="extraNote(x) as note">{{note}}</small>
+                        </button>
+                      </div>
+                    </div>
+                  </ng-container>
+                  <div class="entry-cols" aria-hidden="true"><span></span><span></span><span>Test</span><span class="entry-cols-result"><span></span><span>Result</span><span>Flag</span></span><span>Unit</span><span>Range</span><span>Remarks</span></div>
+                </div>
+
                 <ng-container *ngFor="let block of (page.quickReporting ? report.safeDepartmentBlocks : [{ key: '_all', name: '', order: 0, sections: report.safeSections }]); trackBy: page.trackDepartmentBlock">
                 <div class="department-block" [class.flat-block]="!page.quickReporting">
                   <div class="department-block-head" *ngIf="page.quickReporting">
@@ -117,7 +144,7 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                   <div class="result-row compact-result-row inner-header-row" *ngIf="page.isInnerHeading(x)">
                     <div class="inner-header-label"><b>{{x.test_name || x.side_header}}</b></div>
                   </div>
-                  <div class="result-row compact-result-row" *ngIf="!page.isInnerHeading(x)" [class.off]="x.selected_for_entry===false" [class.highlight]="page.truthy(x.highlight_parameter)" [class.result-picker-open]="page.isOptionPanelOpen(report,x) || page.isSearchPanelOpen(report,x)">
+                  <div class="result-row compact-result-row" *ngIf="!page.isInnerHeading(x)" [attr.data-entry-key]="page.trackItem(0,x)" [class.off]="x.selected_for_entry===false" [class.highlight]="page.truthy(x.highlight_parameter)" [class.result-picker-open]="page.isOptionPanelOpen(report,x) || page.isSearchPanelOpen(report,x)">
                     <label class="compact-test-check" [title]="x.selected_for_entry===false ? (page.isQuickFinishedEdit(report) ? 'Excluded from finished PDF (values kept unless Return to Pending is on)' : 'Type later') : (page.isQuickFinishedEdit(report) ? 'Included in finished PDF' : 'Selected for entry')"><input type="checkbox" [formControl]="page.itemFieldControl(report,x,'selected_for_entry','selection')"><span></span></label>
                     <div class="order-actions" title="Test position override inside this card">
                       <span class="drag">⋮⋮</span>
@@ -139,24 +166,24 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                         <div class="rt-control has-history-btn" [class.disabled]="page.isResultLocked(x)" [class.has-chips]="page.useResultChips(x)" [ngClass]="page.resultFlagClass(x)" [attr.title]="page.resultFlagTitle(x)">
                           <span class="rt-flag-mark" *ngIf="page.resultFlagMark(x) as mark" aria-hidden="true">{{mark}}</span>
                           <ng-container *ngIf="page.useResultChips(x); else pickerOrFreeInput">
-                            <div class="rt-chips-wrap">
+                            <div class="rt-chips-wrap" [class.chips-closed]="chipsClosedFor===page.trackItem(0,x)">
                               <div class="rt-chips" role="listbox" [attr.aria-label]="(x.test_name || 'Result') + ' options'">
                                 <button type="button" class="rt-chip" role="option"
                                   *ngFor="let opt of page.chipChoices(x); trackBy: page.trackResultOption"
                                   [class.selected]="page.chipIsSelected(x,opt)"
                                   [attr.aria-selected]="page.chipIsSelected(x,opt)"
                                   [disabled]="page.isResultLocked(x)"
-                                  (click)="page.commitChipResult($event,report,x,opt)">{{page.optionChoiceLabel(opt)}}</button>
+                                  (click)="page.commitChipResult($event,report,x,opt); closeChips($event,x)">{{page.optionChoiceLabel(opt)}}</button>
                                 <button type="button" class="rt-chip rt-chip-clear" *ngIf="page.chipHasValue(x)" [disabled]="page.isResultLocked(x)" title="Clear result" (click)="page.clearChipResult($event,report,x)">Clear</button>
                               </div>
-                              <input class="rt-field rt-chip-type" type="text"
+                              <input class="rt-field rt-chip-type" type="text" (focus)="chipsClosedFor=null" (click)="chipsClosedFor=null" (input)="chipsClosedFor=null"
                                 *ngIf="page.isOptionInput(x); else chipSearchType"
                                 [formControl]="page.optionTextControl(report,x)"
                                 placeholder="Or type a value"
                                 autocomplete="off"
                                 title="Type a custom value when no chip matches">
                               <ng-template #chipSearchType>
-                                <input class="rt-field rt-chip-type" type="text"
+                                <input class="rt-field rt-chip-type" type="text" (focus)="chipsClosedFor=null" (click)="chipsClosedFor=null" (input)="chipsClosedFor=null"
                                   [formControl]="page.searchResultControl(report,x)"
                                   placeholder="Or type a value"
                                   autocomplete="off"
@@ -231,8 +258,14 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                       </select>
                     </div>
                     <label class="small-field">Unit<input [formControl]="page.itemFieldControl(report,x,'unit')" placeholder="Unit"></label>
-                    <label class="small-field">Range<input [formControl]="page.itemFieldControl(report,x,'normal_range')" placeholder="Reference"></label>
-                    <label class="small-field">Remarks<input [formControl]="page.itemFieldControl(report,x,'recheck_remarks')" placeholder="Test remarks"></label>
+                    <ng-container *ngIf="page.entryGrid(); else detailedFields">
+                      <label class="small-field">Range<textarea rows="1" [formControl]="page.itemFieldControl(report,x,'normal_range')" placeholder="Reference" (keydown.enter)="$event.preventDefault()" (paste)="pasteOneLine($event)"></textarea></label>
+                      <label class="small-field">Remarks<textarea rows="1" [formControl]="page.itemFieldControl(report,x,'recheck_remarks')" placeholder="Test remarks" (keydown.enter)="$event.preventDefault()" (paste)="pasteOneLine($event)"></textarea></label>
+                    </ng-container>
+                    <ng-template #detailedFields>
+                      <label class="small-field">Range<input [formControl]="page.itemFieldControl(report,x,'normal_range')" placeholder="Reference"></label>
+                      <label class="small-field">Remarks<input [formControl]="page.itemFieldControl(report,x,'recheck_remarks')" placeholder="Test remarks"></label>
+                    </ng-template>
 
                     <div class="outsource-panel" *ngIf="page.isOutsourceItem(x)">
                       <div class="panel-title">Outsource result</div>
@@ -273,6 +306,7 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                         <button type="button" class="btn tiny ghost" *ngIf="entry.enabled" (click)="entry.open = !entry.open" [attr.aria-expanded]="entry.open" [disabled]="page.busy()">{{entry.open ? 'Close editor' : 'Edit'}}</button>
                       </span>
                     </div>
+                    <div class="interp-text" *ngIf="page.entryGrid() && entry.enabled && !entry.open && entry.text !== undefined" [innerHTML]="entry.html"></div>
                     <div class="interp-editor" *ngIf="entry.enabled && entry.open">
                       <p>Changes here apply to this report only. The Masters text stays the same.</p>
                       <app-narrative-report-editor [ngModel]="entry.html" (ngModelChange)="page.editInterpretation(entry,$event)" [ngModelOptions]="{standalone:true}" [defaultFontFamily]="page.interpretationFontFamily" [defaultFontSize]="page.interpretationFontSize"></app-narrative-report-editor>
@@ -281,6 +315,7 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                 </ng-template>
 
                 <div class="button-row">
+                  <span class="entry-left" *ngIf="page.entryGrid()">{{leftText()}}</span>
                   <button class="btn ghost" *ngIf="!page.quickReporting" type="button" (click)="page.saveResultDraft()" [disabled]="page.busy() || !report.selectedCount">Save Draft</button>
                   <button class="btn primary" *ngIf="!page.quickReporting" type="button" (click)="page.submitForApproval()" [disabled]="page.busy() || !report.selectedCount">Submit for Approval</button>
                   <button class="btn primary" *ngIf="page.quickReporting" type="button" (click)="page.quickFinishSelected()" [disabled]="page.busy() || !report.selectedCount">{{page.quickFinishButtonLabel(report)}}</button>
@@ -296,10 +331,273 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
     .interp-note, .interp-editor p { color: var(--muted); font-size: 11px; }
     .interp-actions { display: flex; gap: 6px; margin-left: auto; }
     .interp-editor p { margin: 8px 0; }
+
+    .interp-text { margin-top: 6px; font-size: 12px; overflow-wrap: anywhere; }
+    .entry-stick { position: sticky; top: var(--entry-head-h); z-index: 20; margin: 0 -16px 6px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
+    .typed-above-head { display: flex; align-items: center; justify-content: space-between; padding: 5px 0; color: var(--accent); font-size: 12px; }
+    .typed-above-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); max-height: 28vh; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--row); }
+    .typed-cell { min-width: 0; padding: 4px 10px; border: 0; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+    .typed-cell:hover, .typed-cell:focus-visible { background: var(--accent-soft); outline: 0; }
+    .typed-line { display: flex; align-items: baseline; gap: 8px; }
+    .typed-name { flex: 0 0 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .typed-value { flex: 1 1 0; min-width: 0; text-align: right; overflow-wrap: anywhere; }
+    .typed-value.rt-flag-high, .typed-value.rt-flag-crit-high { color: #ef4444; }
+    .typed-value.rt-flag-low, .typed-value.rt-flag-crit-low { color: #3b82f6; }
+    .typed-value.typed-none { color: var(--muted); font-size: 12px; font-style: italic; }
+    .typed-cell.unchecked .typed-name { color: var(--muted); }
+    .typed-cell small { display: block; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+
+    :host-context(.entry-grid) .entry-cols, :host-context(.entry-grid) .result-row:not(.inner-header-row) { display: grid; grid-template-columns: 24px 74px minmax(120px, 1fr) minmax(270px, 1.5fr) minmax(56px, .35fr) minmax(90px, .8fr) minmax(100px, 1fr); gap: 6px; align-items: center; }
+    .entry-cols { padding: 4px 11px; color: var(--muted); font-size: 11px; font-weight: 800; }
+    .entry-cols-result { display: grid; grid-template-columns: 28px minmax(0, 1fr) 88px; gap: 4px; }
+    :host-context(.entry-grid) .department-block { padding: 0; border: 0; background: transparent; }
+    :host-context(.entry-grid) .department-card { position: relative; padding: 4px 10px; }
+    :host-context(.entry-grid) .department-card:focus-within { z-index: 5; }
+    :host-context(.entry-grid) .department-head { margin-bottom: 2px; padding-bottom: 4px; }
+    :host-context(.entry-grid) .result-row.highlight { margin: 0; padding-left: 0; padding-right: 0; border-radius: 0; }
+    :host-context(.entry-grid) .compact-result-row:not(.inner-header-row) { padding: 2px 0 !important; }
+    :host-context(.entry-grid) .result-row:focus-within { z-index: 10; background: var(--accent-soft) !important; }
+    :host-context(.entry-grid) .order-actions { visibility: hidden; }
+    :host-context(.entry-grid) .result-row:hover .order-actions, :host-context(.entry-grid) .result-row:focus-within .order-actions { visibility: visible; }
+    :host-context(.entry-grid) .result-name { min-width: 0; overflow-wrap: anywhere; }
+    :host-context(.entry-grid) .result-name > small:not(.sample-id-line) { display: none; }
+    :host-context(.entry-grid) .badges { margin-top: 0; }
+    :host-context(.entry-grid) .result-editor { grid-template-columns: 28px minmax(0, 1fr) 88px; align-items: center; }
+    :host-context(.entry-grid) .result-editor .calc-slot { display: grid; width: 28px; height: 28px; align-self: center; }
+    :host-context(.entry-grid) .rt-result-label { display: flex; align-items: center; gap: 4px !important; }
+    :host-context(.entry-grid) .rt-result-label > .rt-control { flex: 1 1 auto; }
+    :host-context(.entry-grid) .prev-result-chip { order: 2; flex: 0 1 auto; max-width: 45%; margin: 0; }
+    :host-context(.entry-grid) .prev-result-chip small, :host-context(.entry-grid) .prev-info-svg { display: none; }
+    :host-context(.entry-grid) .rt-label-text, :host-context(.entry-grid) .flag-auto-hint, :host-context(.entry-grid) .history-on-report-chip { display: none; }
+    :host-context(.entry-grid) .small-field { font-size: 0; gap: 0; }
+    :host-context(.entry-grid) .small-field input, :host-context(.entry-grid) .small-field textarea { width: 100%; min-width: 0; min-height: 30px; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--input); color: var(--text); font: inherit; font-size: 12px; line-height: 16px; }
+    :host-context(.entry-grid) .small-field input { height: 30px !important; min-height: 0 !important; }
+    :host-context(.entry-grid) .small-field textarea { display: block; resize: none; overflow: hidden; field-sizing: content; overflow-wrap: anywhere; }
+    :host-context(.entry-grid) .rt-chips-wrap { position: relative; }
+    :host-context(.entry-grid) .rt-chip-type { max-width: none; }
+    :host-context(.entry-grid) .rt-chips { display: none; position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; width: max-content; max-width: 420px; padding: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); box-shadow: 0 10px 28px rgba(0, 0, 0, .28); }
+    :host-context(.entry-grid) .rt-chips-wrap:not(.chips-closed):focus-within .rt-chips { display: flex; }
+    :host-context(.entry-grid) .rt-control.has-chips .rt-flag-mark, :host-context(.entry-grid) .rt-control.has-chips .rt-history-btn { top: 50%; bottom: auto; transform: translateY(-50%); }
+    :host-context(.entry-grid) .button-row { position: sticky; bottom: 0; z-index: 20; align-items: center; margin: 8px -16px 0; padding: 8px 16px; background: var(--panel); border-top: 1px solid var(--border); }
+    .entry-left { margin-right: auto; color: var(--muted); font-size: 12px; font-weight: 800; }
   `]
 })
-export class ReportTypingEntryComponent {
+export class ReportTypingEntryComponent implements AfterViewInit, DoCheck, OnDestroy {
   /** Parent Report Typing page (methods + signals). */
   @Input({ required: true }) page!: any;
   @Input({ required: true }) report!: any;
+
+  typedHidden = false;
+  /** Test whose option buttons were closed by choosing one; its box opens them again. */
+  chipsClosedFor: any = null;
+  /** Rows that have scrolled up behind the fixed area. */
+  private above = new Set<string>();
+  private scroller: HTMLElement | null = null;
+  private main: HTMLElement | null = null;
+  private resize?: ResizeObserver;
+  private frame = 0;
+  private focusedAt = 0;
+  private glide = 0;
+  private lastGrid?: boolean;
+  /** Arrow keys used in the current option list, so Enter means "take the highlighted option". */
+  private pickedByArrow = false;
+  private readonly onScroll = () => this.queueUpdate();
+  private readonly onFocusIn = (event: FocusEvent) => { this.pickedByArrow = false; this.focusedAt = Date.now(); this.keepVisible(event.target as HTMLElement); };
+  private readonly onKey = (event: KeyboardEvent) => this.handleKey(event);
+
+  constructor(private host: ElementRef<HTMLElement>, private zone: NgZone, private cdr: ChangeDetectorRef) {}
+
+  ngAfterViewInit() {
+    this.scroller = this.host.nativeElement.closest('.workspace-card');
+    this.main = this.host.nativeElement.closest('.pro-main');
+    this.zone.runOutsideAngular(() => {
+      this.scroller?.addEventListener('scroll', this.onScroll, { passive: true });
+      this.scroller?.addEventListener('focusin', this.onFocusIn);
+      this.scroller?.addEventListener('keydown', this.onKey, true);
+      this.resize = new ResizeObserver(() => { this.fitHeight(); this.queueUpdate(); });
+      if (this.main) this.resize.observe(this.main);
+      this.fitHeight();
+    });
+  }
+
+  ngDoCheck() {
+    const grid = this.page.entryGrid();
+    if (this.lastGrid !== undefined && this.lastGrid !== grid) {
+      this.above = new Set();
+      this.zone.runOutsideAngular(() => requestAnimationFrame(() => { this.fitHeight(); this.queueUpdate(); }));
+    }
+    this.lastGrid = grid;
+  }
+
+  ngOnDestroy() {
+    this.scroller?.removeEventListener('scroll', this.onScroll);
+    this.scroller?.removeEventListener('focusin', this.onFocusIn);
+    this.scroller?.removeEventListener('keydown', this.onKey, true);
+    this.scroller?.style.removeProperty('--entry-h');
+    this.resize?.disconnect();
+    cancelAnimationFrame(this.frame);
+    cancelAnimationFrame(this.glide);
+  }
+
+  typedAbove(): any[] {
+    if (!this.above.size) return [];
+    return (this.report?.safeDepartmentBlocks || [])
+      .flatMap((block: any) => block.sections || [])
+      .flatMap((section: any) => section.items || [])
+      .filter((x: any) => this.above.has(String(this.page.trackItem(0, x))));
+  }
+
+  aboveTitle(items: any[]): string {
+    const unchecked = items.filter(x => x.selected_for_entry === false).length;
+    const empty = items.filter(x => x.selected_for_entry !== false && !this.page.typedResultText(x)).length;
+    return `Typed above (${items.length - unchecked - empty})` + (empty ? ` · ${empty} no value` : '') + (unchecked ? ` · ${unchecked} unchecked` : '');
+  }
+
+  /** After a choice, put the cursor back in the box (so Enter goes on) with the buttons closed. */
+  closeChips(event: Event, item: any) {
+    if (!this.page.entryGrid()) return;
+    (event.currentTarget as HTMLElement).closest('.rt-chips-wrap')?.querySelector<HTMLInputElement>('.rt-field')?.focus({ preventScroll: true });
+    this.chipsClosedFor = this.page.trackItem(0, item);
+  }
+
+  flagArrow(item: any): string { const mark = this.page.resultFlagMark(item); return mark === '✓' ? '' : mark; }
+
+  extraNote(item: any): string {
+    const notes: string[] = [];
+    if (item.outsource_result_value) notes.push('Outsource: ' + item.outsource_result_value);
+    if (item.internal_check_value) notes.push('Internal check: ' + item.internal_check_value);
+    if (this.page.testInterpretation(this.report, item)?.text !== undefined) notes.push('Interpretation edited');
+    return notes.join(' · ');
+  }
+
+  leftText(): string {
+    const left = this.report.selectedCount - this.page.enteredCount(this.report);
+    return left ? `${left} still to type` : 'All results entered';
+  }
+
+  /** Scroll gently to the test, then put the cursor in its result box. */
+  goToItem(item: any) {
+    const row = this.rows().find(x => x.dataset['entryKey'] === String(this.page.trackItem(0, item)));
+    if (!row) return;
+    this.zone.runOutsideAngular(() => this.glideTo(row, () => {
+      const field = row.querySelector<HTMLInputElement>('.rt-field');
+      if (field && !field.disabled && !row.classList.contains('off')) this.zone.run(() => { field.focus({ preventScroll: true }); field.select(); });
+    }));
+  }
+
+  private glideTo(row: HTMLElement, arrived: () => void) {
+    const scroller = this.scroller;
+    const stick = scroller?.querySelector<HTMLElement>('.entry-stick');
+    if (!scroller || !stick) return;
+    cancelAnimationFrame(this.glide);
+    const length = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 500;
+    const ease = (t: number) => t < .5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);
+    let start = 0, done = 0, stopped = false;
+    // Scrolling or pressing anything takes over at once.
+    const stop = () => { stopped = true; };
+    const events = ['wheel', 'pointerdown', 'keydown'];
+    events.forEach(name => scroller.addEventListener(name, stop, { passive: true }));
+    const step = (now: number) => {
+      start ||= now;
+      const eased = ease(Math.min(1, (now - start) / length));
+      if (!stopped) {
+        // Measured every frame because the fixed card gets shorter as rows come back.
+        const distance = row.getBoundingClientRect().top - stick.getBoundingClientRect().bottom - 40;
+        scroller.scrollTop += done < 1 ? distance * (eased - done) / (1 - done) : 0;
+        done = eased;
+        if (done < 1) { this.glide = requestAnimationFrame(step); return; }
+      }
+      events.forEach(name => scroller.removeEventListener(name, stop));
+      if (!stopped) arrived();
+    };
+    this.glide = requestAnimationFrame(step);
+  }
+
+  /** Range and remarks stay on one line of text, as they do in the detailed layout. */
+  pasteOneLine(event: ClipboardEvent) {
+    const text = event.clipboardData?.getData('text/plain') || '';
+    if (!/[\r\n]/.test(text)) return;
+    event.preventDefault();
+    document.execCommand('insertText', false, text.replace(/\s*[\r\n]+\s*/g, ' '));
+  }
+
+  private rows(): HTMLElement[] { return Array.from(this.scroller?.querySelectorAll<HTMLElement>('[data-entry-key]') || []); }
+
+  private fitHeight() {
+    if (!this.scroller || !this.main || !this.page.entryGrid()) return;
+    const top = this.scroller.getBoundingClientRect().top - this.main.getBoundingClientRect().top + this.main.scrollTop;
+    this.scroller.style.setProperty('--entry-h', Math.max(420, Math.floor(this.main.clientHeight - top - 12)) + 'px');
+  }
+
+  private queueUpdate() {
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => { this.frame = 0; this.updateAbove(); });
+  }
+
+  private updateAbove() {
+    const stick = this.scroller?.querySelector<HTMLElement>('.entry-stick');
+    if (!stick) return;
+    const edge = stick.getBoundingClientRect().bottom;
+    const next = new Set<string>();
+    for (const row of this.rows()) {
+      const box = row.getBoundingClientRect();
+      if (box.top + Math.min(box.height, 34) / 2 >= edge) break;
+      next.add(row.dataset['entryKey'] || '');
+    }
+    if (next.size === this.above.size && [...next].every(key => this.above.has(key))) return;
+    // The card changes height with its rows; after moving to a box, keep that box clear of it.
+    if (Date.now() - this.focusedAt < 500 && document.activeElement) this.keepVisible(document.activeElement as HTMLElement);
+    const grew = next.size > this.above.size;
+    this.zone.run(() => { this.above = next; this.cdr.markForCheck(); });
+    if (grew) {
+      const list = this.scroller?.querySelector<HTMLElement>('.typed-above-list');
+      if (list) list.scrollTop = list.scrollHeight;
+    }
+  }
+
+  private keepVisible(target: HTMLElement) {
+    if (!this.page.entryGrid()) return;
+    const row = target.closest<HTMLElement>('[data-entry-key]');
+    if (row) requestAnimationFrame(() => { this.showRow(row); this.followOpenList(); });
+  }
+
+  /** An open option list floats over the page; make it line up with its box again after rows move. */
+  private followOpenList() {
+    setTimeout(() => { if (document.querySelector('.rt-options-overlay')) window.dispatchEvent(new Event('resize')); }, 60);
+  }
+
+  /** Scroll only as far as needed to clear the fixed areas above and below. */
+  private showRow(row: HTMLElement) {
+    const stick = this.scroller?.querySelector<HTMLElement>('.entry-stick');
+    const foot = this.scroller?.querySelector<HTMLElement>('.button-row');
+    if (!this.scroller || !stick || !foot) return;
+    const box = row.getBoundingClientRect();
+    const top = stick.getBoundingClientRect().bottom + 4;
+    // Leave room under the row for its option buttons.
+    const bottom = foot.getBoundingClientRect().top - (row.querySelector('.rt-chips') ? 90 : 8);
+    if (box.top < top) this.scroller.scrollTop -= top - box.top;
+    else if (box.bottom > bottom) this.scroller.scrollTop += Math.min(box.bottom - bottom, box.top - top);
+  }
+
+  /** Enter goes to the next result; Up and Down move between plain result boxes. */
+  private handleKey(event: KeyboardEvent) {
+    const field = event.target as HTMLInputElement;
+    if (!this.page.entryGrid() || !field.classList?.contains('rt-field') || event.isComposing) return;
+    const picker = !!field.closest('.rt-picker');
+    const arrow = event.key === 'ArrowDown' || event.key === 'ArrowUp';
+    if (picker && arrow) { this.pickedByArrow = true; return; }
+    if (arrow && field.type !== 'text') return;
+    if (event.key !== 'Enter' && !arrow) return;
+    // Enter on an empty option box must skip it, not fill in the first option.
+    const skipping = picker && !field.value.trim() && !this.pickedByArrow;
+    if (!picker || skipping) { event.preventDefault(); if (skipping) event.stopPropagation(); }
+    setTimeout(() => this.focusNext(field, event.key === 'ArrowUp' ? -1 : 1));
+  }
+
+  private focusNext(field: HTMLInputElement, step: number) {
+    const fields = this.rows().filter(row => !row.classList.contains('off') || row.contains(field)).map(row => row.querySelector<HTMLInputElement>('.rt-field')).filter((x): x is HTMLInputElement => !!x && !x.disabled);
+    const next = fields[fields.indexOf(field) + step];
+    if (!next || !fields.includes(field)) return;
+    this.zone.run(() => { next.focus({ preventScroll: true }); next.select(); });
+  }
 }

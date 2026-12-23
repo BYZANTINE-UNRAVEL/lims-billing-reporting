@@ -122,11 +122,18 @@ type HistoryState = {
       </ng-container>
 
       <ng-template #reportWorkspace>
-        <div *ngIf="selectedReport() as r" class="report-content workspace-wrap">
-          <div class="master-card workspace-card">
+        <div *ngIf="selectedReport() as r" class="report-content workspace-wrap" [class.entry-grid-wrap]="entryGridActive()">
+          <div class="master-card workspace-card" [class.entry-grid]="entryGridActive()" cdkScrollable>
             <div class="section-title form-head">
               <div><h3>{{workspaceTitle()}}</h3><p>{{r.bill_no}} · {{r.patient_name}} · {{reportableItems(r).length}} report items</p></div>
-              <button class="btn ghost small" type="button" (click)="closeReport()">Back to list</button>
+              <div class="entry-head-tools">
+                <strong class="entry-count" *ngIf="entryGridActive()">{{enteredCount(r)}} of {{r.selectedCount}} entered</strong>
+                <div class="entry-layout-switch" role="group" aria-label="Typing layout" *ngIf="workspaceMode()==='ENTRY'">
+                  <button type="button" [class.active]="entryGrid()" [attr.aria-pressed]="entryGrid()" (click)="setEntryGrid(true)">Grid</button>
+                  <button type="button" [class.active]="!entryGrid()" [attr.aria-pressed]="!entryGrid()" (click)="setEntryGrid(false)">Detailed</button>
+                </div>
+                <button class="btn ghost small" type="button" (click)="closeReport()">Back to list</button>
+              </div>
             </div>
 
             <div class="flow-status"><b>{{workspaceStatusTitle()}}</b><span>{{workspaceStatusText(r)}}</span></div>
@@ -745,6 +752,21 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
   reportLogs = signal<any[]>([]);
   selectedReport = signal<ReportVm | null>(null);
   workspaceMode = signal<WorkspaceMode>('ENTRY');
+  /** Compact grid (default) or the older detailed rows; remembered on this computer. */
+  entryGrid = signal(localStorage.getItem('lims-report-entry-layout') !== 'detailed');
+  entryGridActive(): boolean { return this.entryGrid() && this.workspaceMode() === 'ENTRY'; }
+  setEntryGrid(grid: boolean) {
+    this.entryGrid.set(grid);
+    localStorage.setItem('lims-report-entry-layout', grid ? 'grid' : 'detailed');
+  }
+  /** Counts ticked tests only; unticked ones are not being typed now. */
+  enteredCount(report: ReportVm): number { return this.reportableItems(report).filter((x: any) => x.selected_for_entry !== false && !!this.typedResultText(x)).length; }
+  /** The result as the typist sees it in the box (option label, not the stored code). */
+  typedResultText(item: any): string {
+    if (this.isOptionInput(item)) return this.optionSelectedValue(item);
+    if (this.isSearchSelectInput(item)) return String(this.searchSelectEngine.display(item) || '').trim();
+    return String(item?.result_value ?? '').trim();
+  }
   returnUncheckedToPending = false;
   busy = signal(false);
   errorMessage = signal('');

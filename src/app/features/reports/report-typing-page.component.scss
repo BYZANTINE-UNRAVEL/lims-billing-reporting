@@ -316,3 +316,14 @@
 .datetime-ampm-preview{display:block;font-size:11px;font-weight:850;color:var(--accent)}
 @media(max-width:1150px){.report-datetime-panel{grid-template-columns:1fr}}
 
+/* Report typing: compact grid. The card scrolls by itself; patient, typed results and save bar stay put. */
+.entry-head-tools{display:flex;align-items:center;gap:10px}
+.entry-count{font-size:13px;white-space:nowrap}
+.entry-layout-switch{display:flex;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.entry-layout-switch button{border:0;background:transparent;color:var(--muted);font-size:12px;font-weight:800;padding:6px 10px;cursor:pointer}
+.entry-layout-switch button.active{background:var(--accent-soft);color:var(--accent)}
+.entry-grid-wrap{overflow:visible;padding:0;margin-bottom:-46px}
+.workspace-card.entry-grid{--entry-head-h:54px;max-width:1700px;height:var(--entry-h,70vh);overflow-y:auto;overflow-x:hidden;overflow-anchor:none;padding:0 16px;box-sizing:border-box}
+.workspace-card.entry-grid .form-head{position:sticky;top:0;z-index:30;height:var(--entry-head-h);box-sizing:border-box;align-items:center;margin:0 -16px 8px;padding:0 16px;background:var(--panel);border-bottom:1px solid var(--border)}
+.workspace-card.entry-grid .form-head h3,.workspace-card.entry-grid .form-head p{margin:0}
+.workspace-card.entry-grid .form-head p{color:var(--text);font-weight:800}
