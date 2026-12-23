@@ -2,6 +2,8 @@ import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, HostListener, OnInit, Output, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { LoginSettingsComponent } from '../auth/login-settings.component';
+import { DataProtectionComponent } from '../auth/data-protection.component';
+import type { DataStatus } from '../../lims-api';
 import { MatCardModule } from '@angular/material/card';
 import { DateTimeSettingsService } from '../../shared/date-time-settings.service';
 import { dateRangeFilterError, dateRangePresets, matchesDateRange, openNativeDatePicker, DATE_RANGE_FILTER_STYLES } from '../../shared/date-range-filters';
@@ -10,7 +12,7 @@ import { UiDialogService } from '../../shared/ui-dialog.service';
 @Component({
   selector: 'app-settings-backup-page',
   standalone: true,
-  imports: [CommonModule, FormsModule, MatCardModule, LoginSettingsComponent],
+  imports: [CommonModule, FormsModule, MatCardModule, LoginSettingsComponent, DataProtectionComponent],
   template: `
     <section class="settings-grid page-section settings-page">
       <app-login-settings style="grid-column:1/-1"></app-login-settings>
@@ -269,6 +271,19 @@ import { UiDialogService } from '../../shared/ui-dialog.service';
           <div class="backup-path-card"><span>Reports folder</span><b [title]="reportsDir()">{{reportsDir()}}</b></div>
         </div>
         <p class="backup-message" *ngIf="backupMessage">{{backupMessage}}</p>
+        <div class="data-protect-card" *ngIf="dataStatus() as d" data-testid="data-protect-panel">
+          <div class="data-protect-text"><b>Data protection</b>
+            <small *ngIf="d.state === 'encrypted'">The database and new backups are encrypted on this computer.<span *ngIf="!d.has_recovery_code"> There is no data recovery code for this key: make a new one.</span><span *ngIf="!d.vendor_recovery"> Vendor recovery is not set up in this build.</span></small>
+            <small *ngIf="d.state === 'plain'">Not encrypted: a copy of the database or a backup can be read on any computer.</small>
+            <small *ngIf="d.plain_backups">{{d.plain_backups}} backup{{d.plain_backups === 1 ? ' is' : 's are'}} in the folder without encryption. LIMS leaves them in place; delete them when you no longer need them.</small>
+          </div>
+          <div class="data-protect-actions">
+            <button *ngIf="d.state === 'plain'" class="btn primary tiny" type="button" data-testid="encrypt-data" (click)="protectOpen.set('setup')">Encrypt data…</button>
+            <button *ngIf="d.state === 'encrypted'" class="btn secondary tiny" type="button" (click)="protectOpen.set('new-code')">New recovery code…</button>
+            <button *ngIf="d.state === 'encrypted'" class="btn secondary tiny" type="button" (click)="showRecoveryFile()">Show recovery file</button>
+          </div>
+        </div>
+        <app-data-protection *ngIf="protectOpen()" [newCode]="protectOpen() === 'new-code'" (closed)="protectOpen.set(null)" (finished)="protectOpen.set(null); reload()"></app-data-protection>
         <div class="backup-log-summary">
           <div class="backup-summary-icon" aria-hidden="true">↻</div>
           <div class="backup-summary-copy">
@@ -281,6 +296,7 @@ import { UiDialogService } from '../../shared/ui-dialog.service';
           <div class="backup-summary-actions">
             <button class="btn primary" type="button" (click)="createBackup()" [disabled]="backupBusy()">{{backupBusy() ? 'Creating…' : 'Backup now'}}</button>
             <button class="btn secondary" type="button" (click)="openBackupLogs()">View backup logs</button>
+            <button class="btn secondary" type="button" data-testid="restore-from-file" (click)="restoreFromFile()" [disabled]="backupBusy()">Restore from file…</button>
           </div>
         </div>
       </mat-card>
@@ -396,6 +412,7 @@ import { UiDialogService } from '../../shared/ui-dialog.service';
             <p class="date-range-error" *ngIf="backupDateError()">{{backupDateError()}}</p>
             <div class="backup-filter-actions">
               <button class="btn primary tiny" type="button" (click)="createBackup()" [disabled]="backupBusy()">{{backupBusy() ? 'Creating…' : 'Backup now'}}</button>
+              <button class="btn secondary tiny" type="button" (click)="restoreFromFile()" [disabled]="backupBusy()">Restore from file…</button>
               <button class="btn secondary tiny backup-refresh" type="button" (click)="refreshBackups()" [disabled]="backupBusy()">↻ Refresh</button>
             </div>
           </div>
@@ -403,7 +420,7 @@ import { UiDialogService } from '../../shared/ui-dialog.service';
           <div class="backup-log-body">
             <div class="backup-log-head"><span>Backup</span><span>Created</span><span>Size</span><span>Validation</span><span>Safety actions</span></div>
             <article class="backup-log-row" *ngFor="let b of pagedBackups()">
-              <div class="backup-file-cell"><b [title]="b.name">{{shortBackupName(b.name)}}</b><small [title]="b.name">{{b.name}}</small></div>
+              <div class="backup-file-cell"><b [title]="b.name">{{shortBackupName(b.name)}}</b><small [title]="b.name">{{b.name}}</small><small class="enc-tag" [class.plain]="!b.encrypted">{{b.encrypted ? 'Encrypted' : 'Not encrypted'}}</small></div>
               <div class="backup-date-cell"><b>{{formatBackupDate(b.modifiedAt)}}</b><small>{{formatBackupTime(b.modifiedAt)}}</small></div>
               <div class="backup-size-cell">{{formatBytes(b.size)}}</div>
               <div class="backup-validation-cell" [ngSwitch]="backupValidationState(b).state">
@@ -413,7 +430,7 @@ import { UiDialogService } from '../../shared/ui-dialog.service';
                 <span class="backup-validation-badge unchecked" *ngSwitchDefault>Not checked</span>
                 <small *ngIf="backupValidationState(b).message as validationMessage" [title]="validationMessage">{{validationMessage}}</small>
               </div>
-              <div class="backup-actions"><button class="btn secondary tiny" type="button" (click)="validateBackup(b)" [disabled]="backupBusy() || backupValidationState(b).state === 'checking'">{{backupValidationState(b).state === 'valid' || backupValidationState(b).state === 'invalid' ? 'Validate again' : 'Validate'}}</button><button class="btn danger tiny" type="button" (click)="prepareRestore(b)" [disabled]="backupBusy() || backupValidationState(b).state === 'checking' || backupValidationState(b).state === 'invalid'">Restore</button></div>
+              <div class="backup-actions"><button class="btn secondary tiny" type="button" (click)="validateBackup(b)" [disabled]="backupBusy() || backupValidationState(b).state === 'checking'">{{backupValidationState(b).state === 'valid' || backupValidationState(b).state === 'invalid' ? 'Validate again' : 'Validate'}}</button><button class="btn danger tiny" type="button" (click)="needsKey(b) ? openUnlock(b) : prepareRestore(b)" [disabled]="backupBusy() || backupValidationState(b).state === 'checking' || (backupValidationState(b).state === 'invalid' && !needsKey(b))">{{needsKey(b) ? 'Unlock & restore' : 'Restore'}}</button></div>
             </article>
             <div class="backup-empty" *ngIf="!filteredBackups().length">No backups found for the selected date range.</div>
           </div>
@@ -459,6 +476,15 @@ import { UiDialogService } from '../../shared/ui-dialog.service';
           <div class="actions"><button class="btn secondary" type="button" (click)="restoreCandidate.set(null)" [disabled]="backupBusy()">Cancel</button><button class="btn danger" type="button" (click)="confirmRestore()" [disabled]="backupBusy()">{{backupBusy() ? 'Restoring…' : 'Restore backup'}}</button></div>
         </div>
       </div>
+      <div id="backup-unlock-layer" class="settings-modal-backdrop backup-restore-layer" *ngIf="unlockCandidate() as u" (click)="unlockCandidate.set(null)">
+        <div class="settings-modal-card danger" data-testid="backup-unlock" (click)="$event.stopPropagation()">
+          <div class="panel-title"><h3>Unlock and restore this backup?</h3><span class="status-pill danger">Replaces live data</span></div>
+          <p><b>{{u.name}}</b> was made with a different data key (on another computer, or before the data was unlocked again).</p>
+          <p class="settings-subtitle">Enter the lab's data recovery code for it, or load an unlock file from your software vendor. The current data is saved as a safety backup first.</p>
+          <input data-testid="backup-unlock-code" [(ngModel)]="unlockCode" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" autocomplete="off" spellcheck="false">
+          <div class="actions"><button class="btn secondary" type="button" (click)="unlockCandidate.set(null)" [disabled]="backupBusy()">Cancel</button><button class="btn secondary" type="button" (click)="restoreWithUnlock({ unlockFile: true })" [disabled]="backupBusy()">Load unlock file…</button><button class="btn danger" type="button" data-testid="backup-unlock-restore" (click)="restoreWithUnlock({ code: unlockCode })" [disabled]="backupBusy() || !unlockCode.trim()">{{backupBusy() ? 'Restoring…' : 'Unlock and restore'}}</button></div>
+        </div>
+      </div>
     </section>
   `,
   styles: [`
@@ -468,6 +494,7 @@ import { UiDialogService } from '../../shared/ui-dialog.service';
     .settings-field textarea{min-height:120px;resize:vertical}
     .settings-field select{min-height:40px}
     .backup-message.danger{border-color:rgba(239,68,68,.42);background:rgba(239,68,68,.12);color:#f87171}
+    .data-protect-card{display:flex;justify-content:space-between;align-items:center;gap:14px;margin:12px 0;padding:12px 14px;border:1px solid var(--border);border-radius:14px;background:var(--panel)}.data-protect-text{display:grid;gap:4px}.data-protect-text small{color:var(--muted);font-size:12px;line-height:1.45}.data-protect-actions{display:flex;gap:8px;flex-wrap:wrap}.enc-tag{color:#047857;font-weight:700}.enc-tag.plain{color:#b45309}
     .path-row{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center}.path-row input{min-width:0}.settings-wide{grid-column:1/-1;min-height:720px;display:block}.report-settings-host mat-card{box-shadow:0 20px 55px rgba(0,0,0,.16)!important}.time-preview{border:1px solid var(--border);border-radius:14px;padding:10px 12px;background:rgba(15,23,42,.18);display:flex;flex-direction:column;gap:4px}.time-preview span{color:var(--muted);font-weight:800}.settings-subtitle,.muted{color:var(--muted);font-size:12px;font-weight:700}.config-block{border:1px solid var(--border);border-radius:18px;padding:14px;margin:14px 0;background:rgba(15,23,42,.25)}.config-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.tag-editor{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}.config-chip{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:999px;padding:6px 10px;font-size:12px;font-weight:800;background:rgba(59,130,246,.08)}.config-chip button{border:0;background:transparent;color:inherit;font-size:16px;cursor:pointer}.check-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}.check-grid label{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:14px;padding:10px 12px;font-size:13px;font-weight:800;background:rgba(15,23,42,.18)}.wide-input{width:100%}.tiny{padding:7px 10px;font-size:12px}.status-pill.danger{background:rgba(220,38,38,.14);color:#ef4444}.danger-tool{display:flex;align-items:center;justify-content:space-between;gap:14px;border:1px solid rgba(220,38,38,.28);border-radius:18px;padding:14px;background:rgba(220,38,38,.08);margin-top:14px}.danger-tool b,.danger-tool span{display:block}.danger-tool span{color:var(--muted);font-size:12px;margin-top:4px}.danger-tool-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}.backup-schedule-card{grid-column:1/-1}.backup-interval-block{margin-top:4px}.backup-preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-bottom:10px}.backup-preset{min-height:40px;border:1px solid var(--border);border-radius:12px;background:var(--row);color:var(--text);font-size:11px;font-weight:850;cursor:pointer;padding:8px 10px}.backup-preset:hover{border-color:color-mix(in srgb,var(--accent) 40%,var(--border))}.backup-preset.active{border-color:color-mix(in srgb,var(--accent) 62%,var(--border));background:var(--accent-soft);color:var(--accent)}.backup-custom-minutes{display:grid;gap:6px;max-width:220px}.backup-custom-minutes span{color:var(--muted);font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:.05em}.backup-custom-minutes input{min-height:40px}.print-flow{display:flex;flex-direction:column;gap:0;margin-top:12px;border:1px solid var(--border);border-radius:18px;background:color-mix(in srgb,var(--panel) 96%,var(--row));overflow:hidden}.print-flow-block{padding:16px 18px;border-bottom:1px solid var(--border)}.print-flow-block:last-child{border-bottom:0}.setting-title{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px}.setting-title b,.setting-title small{display:block}.setting-title b{font-size:12px}.setting-title small{margin-top:2px;color:var(--muted);font-size:10px;font-weight:750;line-height:1.4}.selected-count-pill{padding:6px 9px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:10px;font-weight:900;white-space:nowrap}.choice-card-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.choice-card-grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}.choice-card-grid label{display:flex;align-items:center;gap:10px;min-height:44px;border:1px solid var(--border);border-radius:12px;background:var(--row);padding:9px 12px;cursor:pointer;transition:border-color .15s ease,background .15s ease}.choice-card-grid label:hover{border-color:color-mix(in srgb,var(--accent) 40%,var(--border))}.choice-card-grid label.active{border-color:color-mix(in srgb,var(--accent) 62%,var(--border));background:var(--accent-soft)}.choice-card-grid input{width:17px;height:17px;margin:0;flex:0 0 auto}.choice-card-grid b{font-size:11px;line-height:1.2}.print-sign-empty{border:1px dashed var(--border);border-radius:14px;padding:16px;color:var(--muted);font-weight:750;text-align:center}.signature-rich-list{display:grid;gap:9px}.signature-rich-card{border:1px solid var(--border);border-radius:14px;background:var(--row);padding:10px;display:grid;gap:8px}.signature-rich-card.active{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));background:color-mix(in srgb,var(--accent-soft) 58%,var(--row))}.signature-rich-card.off{opacity:.72}.signature-rich-include{display:flex;align-items:center;gap:10px;cursor:pointer}.signature-rich-include input{width:18px;height:18px;margin:0;flex:0 0 auto}.signature-rich-include .signature-row-copy{min-width:0;flex:1}.signature-rich-include .signature-row-copy b,.signature-rich-include .signature-row-copy small{display:block}.signature-rich-include .signature-row-copy b{font-size:11px;line-height:1.25}.signature-rich-include .signature-row-copy small{color:var(--muted);font-size:10px;margin-top:2px}.signature-rich-include em{margin-left:auto;color:var(--muted);font-size:9px;font-style:normal;font-weight:800;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}.signature-content-grid{margin-top:2px}.print-defaults-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-top:14px}@media(max-width:700px){.choice-card-grid,.choice-card-grid.three{grid-template-columns:1fr}}.settings-modal-backdrop{position:fixed;inset:0;z-index:999999;background:rgba(2,6,23,.72);display:grid;place-items:center;backdrop-filter:blur(8px)}.settings-modal-card{width:min(620px,calc(100vw - 40px));border:1px solid var(--border);border-radius:24px;background:var(--panel);box-shadow:0 28px 90px rgba(0,0,0,.45);padding:20px}.settings-modal-card.danger{border-color:rgba(220,38,38,.36)}.api-help-box{display:grid;gap:6px;border:1px solid var(--border);border-radius:16px;background:rgba(15,23,42,.18);padding:10px 12px;margin-top:10px}.api-help-box b{font-size:11px;text-transform:uppercase;color:var(--muted)}.api-help-box code{display:block;white-space:normal;word-break:break-all;border:1px solid var(--border);border-radius:10px;background:var(--input);padding:7px 9px;font-size:12px}.api-help-box span{color:var(--muted);font-size:12px;font-weight:700}.backup-actions{display:flex;gap:6px;flex-wrap:wrap}.backup-message{border:1px solid var(--border);border-radius:12px;padding:9px 11px;background:rgba(59,130,246,.08);font-weight:750}.restore-summary{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:14px 0}.restore-summary span{border:1px solid var(--border);border-radius:12px;padding:9px;text-align:center;color:var(--muted);font-size:11px}.restore-summary b{display:block;color:var(--text);font-size:16px;margin-top:3px}.backup-storage-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0}.backup-path-card{min-width:0;border:1px solid var(--border);border-radius:14px;background:var(--row);padding:11px 12px}.backup-path-card span,.backup-path-card b{display:block}.backup-path-card span{color:var(--muted);font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:.05em}.backup-path-card b{margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}.backup-log-summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:13px;border:1px solid var(--border);border-radius:17px;background:color-mix(in srgb,var(--panel) 94%,var(--accent));padding:13px;margin-top:14px}.backup-summary-icon,.backup-modal-icon{display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);font-weight:950}.backup-summary-icon{width:40px;height:40px;border-radius:13px;font-size:20px}.backup-summary-copy{min-width:0}.backup-summary-copy span,.backup-summary-copy b,.backup-summary-copy small{display:block}.backup-summary-copy span{color:var(--muted);font-size:10px;text-transform:uppercase;font-weight:900;letter-spacing:.05em}.backup-summary-copy b{margin-top:3px;font-size:13px}.backup-summary-copy small{margin-top:3px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.backup-summary-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}.backup-log-layer{z-index:8000;padding:88px 24px 24px;box-sizing:border-box}.backup-restore-layer{z-index:8100}.backup-log-modal{width:min(1180px,calc(100vw - 48px));height:min(760px,calc(100vh - 112px));max-height:calc(100vh - 112px);padding:0;overflow:hidden;display:flex;flex-direction:column}.backup-modal-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 20px;border-bottom:1px solid var(--border);background:color-mix(in srgb,var(--panel) 97%,var(--row))}.backup-modal-heading{display:flex;align-items:center;gap:12px;min-width:0}.backup-modal-heading h3{margin:0;font-size:19px}.backup-modal-heading p{margin:4px 0 0;color:var(--muted);font-size:12px}.backup-modal-icon{width:42px;height:42px;border-radius:14px;font-size:19px}.backup-modal-close{width:40px;height:40px;border:1px solid var(--border);border-radius:13px;background:var(--row);color:var(--text);font-size:24px;line-height:1;cursor:pointer}.backup-modal-close:hover{border-color:rgba(239,68,68,.48);background:rgba(239,68,68,.12);color:#f87171}.backup-filter-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:14px 20px;border-bottom:1px solid var(--border);background:color-mix(in srgb,var(--panel) 96%,var(--row))}.backup-filter-bar .date-range-filters{flex:1 1 auto}.backup-filter-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}.backup-refresh{white-space:nowrap}.backup-log-body{flex:1;min-height:0;overflow:auto;padding:0 20px}.backup-log-head,.backup-log-row{display:grid;grid-template-columns:minmax(220px,1.35fr) minmax(135px,.68fr) 82px minmax(150px,.72fr) minmax(170px,.72fr);gap:14px;align-items:center}.backup-log-head{position:sticky;top:0;z-index:2;padding:12px 14px;background:var(--panel);border-bottom:1px solid var(--border);color:var(--muted);font-size:10px;font-weight:950;text-transform:uppercase;letter-spacing:.05em}.backup-log-row{padding:14px;border-bottom:1px solid var(--border)}.backup-file-cell,.backup-date-cell{min-width:0}.backup-file-cell b,.backup-file-cell small,.backup-date-cell b,.backup-date-cell small{display:block}.backup-file-cell b{font-size:13px}.backup-file-cell small{margin-top:4px;color:var(--muted);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.backup-date-cell b{font-size:12px}.backup-date-cell small{margin-top:3px;color:var(--muted);font-size:10px}.backup-size-cell{font-weight:850}.backup-validation-cell{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:5px}.backup-validation-cell small{max-width:100%;color:var(--muted);font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.backup-validation-badge{display:inline-flex;align-items:center;min-height:25px;padding:4px 9px;border:1px solid var(--border);border-radius:999px;font-size:10px;font-weight:900;white-space:nowrap}.backup-validation-badge.unchecked{color:var(--muted);background:var(--row)}.backup-validation-badge.checking{color:#60a5fa;border-color:rgba(59,130,246,.38);background:rgba(59,130,246,.12)}.backup-validation-badge.valid{color:#4ade80;border-color:rgba(34,197,94,.4);background:rgba(34,197,94,.12)}.backup-validation-badge.invalid{color:#f87171;border-color:rgba(239,68,68,.42);background:rgba(239,68,68,.12)}.backup-actions{justify-content:flex-end}.backup-empty{display:grid;place-items:center;min-height:220px;color:var(--muted);font-weight:800}.backup-modal-footer{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 20px;border-top:1px solid var(--border);background:color-mix(in srgb,var(--panel) 97%,var(--row))}.backup-page-summary{color:var(--muted);font-size:11px;font-weight:800}.backup-pagination{display:flex;align-items:center;gap:10px}.backup-pagination span{min-width:92px;text-align:center;font-size:11px;font-weight:900}@media(max-width:800px){.backup-storage-grid{grid-template-columns:1fr}.backup-log-summary{grid-template-columns:auto 1fr}.backup-summary-actions{grid-column:1/-1;justify-content:stretch}.backup-summary-actions .btn{flex:1}.backup-filter-actions{justify-content:flex-end;width:100%}.backup-refresh{position:static}.backup-log-head{display:none}.backup-log-body{padding:12px}.backup-log-row{grid-template-columns:1fr auto;gap:10px;border:1px solid var(--border);border-radius:15px;margin-bottom:10px}.backup-date-cell{grid-column:1}.backup-size-cell{grid-column:2;grid-row:1}.backup-validation-cell{grid-column:1/-1}.backup-actions{grid-column:1/-1;justify-content:flex-start}.backup-modal-footer{align-items:stretch;flex-direction:column}.backup-pagination{justify-content:space-between}}
     ${DATE_RANGE_FILTER_STYLES}
   `]
@@ -657,8 +684,44 @@ export class SettingsBackupPageComponent implements OnInit {
     this.writePrintDefaultsToForm();
     this.refreshPrintSignatureRows();
   }
+  dataStatus = signal<DataStatus | null>(null);
+  protectOpen = signal<'setup' | 'new-code' | null>(null);
+  unlockCandidate = signal<any | null>(null);
+  unlockCode = '';
+  private keyless = signal<Set<string>>(new Set());
+  needsKey(b:any){ return this.keyless().has(String(b?.path || '')); }
+  private markNeedsKey(b:any, needs:boolean){ const next = new Set(this.keyless()); if (needs) next.add(String(b?.path || '')); else next.delete(String(b?.path || '')); this.keyless.set(next); }
+  openUnlock(b:any){ this.unlockCode=''; this.unlockCandidate.set(b); this.portalLayerToBody('backup-unlock-layer'); }
+  /** Pick a database file anywhere (USB drive, old install); it is copied into the backup folder, then restored with the usual checks. */
+  async restoreFromFile(){
+    this.backupBusy.set(true);
+    let imported:any = null;
+    try {
+      imported = await window.limsApi.importBackup();
+      if (!imported) return;
+      await this.reload();
+    } catch(error:any){ this.backupMessage=String(error?.message || error).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ''); return; }
+    finally { this.backupBusy.set(false); }
+    this.backupMessage=`Copied into the backup folder as ${imported.name}. Check the details, then confirm the restore.`;
+    await this.prepareRestore(imported);
+  }
+  async showRecoveryFile(){ try { await window.limsApi.dataShowRecoveryFile(); } catch (error:any) { this.backupMessage=String(error?.message || error); } }
+  async restoreWithUnlock(how:{ code?: string; unlockFile?: boolean }){
+    const candidate=this.unlockCandidate(); if(!candidate) return;
+    this.backupBusy.set(true); this.backupMessage='Unlocking and restoring backup…';
+    try {
+      const result=await window.limsApi.restoreBackup(candidate.path, how);
+      if (!result) { this.backupMessage=''; return; }
+      this.unlockCandidate.set(null); this.unlockCode='';
+      this.backupMessage=`Restore completed. Safety backup: ${result.safetyBackup}`;
+      await this.reload();
+    }
+    catch(error:any){ this.backupMessage=String(error?.message || error || 'Restore failed. The safety backup was retained.').replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ''); }
+    finally { this.backupBusy.set(false); }
+  }
   async reload(){
     const api=window.limsApi;
+    try { this.dataStatus.set(await api.dataStatus()); } catch { this.dataStatus.set(null); }
     this.settingsForm=this.applyReportDefaults(DateTimeSettingsService.applyDefaults({...(await api.getSettings())}));
     this.applyBackupDefaults();
     this.applyEmailDefaults();
@@ -868,6 +931,7 @@ export class SettingsBackupPageComponent implements OnInit {
     this.setBackupValidation(backup,'checking','Checking SQLite integrity and LIMS schema…');
     try {
       const result=await window.limsApi.validateBackup(backup.path);
+      this.markNeedsKey(backup, !!result.needsKey);
       if(result.valid){
         const tableCount=Array.isArray(result.tables) ? result.tables.length : 0;
         const message=`Integrity check passed${tableCount ? ` · ${tableCount} LIMS tables found` : ''}`;
@@ -888,7 +952,7 @@ export class SettingsBackupPageComponent implements OnInit {
   }
   async prepareRestore(backup:any){
     this.backupBusy.set(true); this.backupMessage='Validating backup before restore…';
-    try { const result=await window.limsApi.validateBackup(backup.path); if(!result.valid){ this.backupMessage=`Cannot restore ${backup.name}: ${result.error}`; return; } this.backupMessage=''; this.restoreCandidate.set(result); this.portalLayerToBody('backup-restore-layer'); }
+    try { const result=await window.limsApi.validateBackup(backup.path); this.markNeedsKey(backup, !!result.needsKey); if(!result.valid && result.needsKey){ this.backupMessage=''; this.openUnlock(backup); return; } if(!result.valid){ this.backupMessage=`Cannot restore ${backup.name}: ${result.error}`; return; } this.backupMessage=''; this.restoreCandidate.set(result); this.portalLayerToBody('backup-restore-layer'); }
     catch(error:any){ this.backupMessage=String(error?.message || error || 'Backup validation failed.'); }
     finally { this.backupBusy.set(false); }
   }

@@ -75,7 +75,12 @@ export type Need = 'ANY' | 'ADMIN' | string[];
 /** Work without a signed-in user: the login screen itself and closing the app. */
 export const PUBLIC_CHANNELS = new Set([
   'auth:status', 'auth:login', 'auth:enable', 'auth:recover',
-  'app:set-dirty', 'app:prepare-shutdown', 'app:close-decision'
+  'app:set-dirty', 'app:prepare-shutdown', 'app:close-decision',
+  // The computer licence comes before sign-in; a licence only works if the vendor signed it for this computer.
+  'licence:status', 'licence:activate', 'licence:load-file',
+  // Locked data is opened before anyone can sign in (the user accounts are inside it); only the recovery code or a
+  // vendor unlock file for this computer opens it.
+  'data:status', 'data:unlock-code', 'data:unlock-file', 'data:show-recovery-file'
 ]);
 
 const id = (x: any) => Number(x?.id || 0) > 0;

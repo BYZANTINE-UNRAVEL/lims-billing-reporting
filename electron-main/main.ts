@@ -10,6 +10,10 @@ import { BackupService } from './services/backup.service';
 import { AnalyzerApiService } from './services/analyzer-api.service';
 import { AnalyticsPdfService } from './services/analytics-pdf.service';
 import { AuthService } from './services/auth.service';
+import { LicenceService } from './services/licence.service';
+import { DatabaseCoreService } from './services/database-core.service';
+import { DataKeyService, KEY_FILE, RECOVERY_FILE } from './services/data-key.service';
+import { DataProtectionService } from './services/data-protection.service';
 import { HistoryService } from './services/history.service';
 import { LoginGuard } from './services/login-guard.service';
 import { composeReportEmail, isGmailConfigured, sendGmail, stripAppPassword } from './services/email.service';
@@ -85,6 +89,28 @@ let backups: BackupService;
 let analyzerApi: AnalyzerApiService;
 let analyticsPdf: AnalyticsPdfService;
 let auth: AuthService;
+let licence: LicenceService;
+let dataKeys: DataKeyService;
+let protection: DataProtectionService;
+let servicesStarted = false;
+
+/** Services that read the database as soon as they are made; they wait while the data is locked. */
+function startDataServices() {
+  if (db.locked) return;
+  reports ??= new ReportService(db);
+  analyticsPdf ??= new AnalyticsPdfService(db);
+}
+
+/** Timed backups and the analyzer connection run only on a licensed computer whose data is open. */
+function startLicensedServices() {
+  if (servicesStarted || licence.status().state === 'unlicensed' || db.locked) return;
+  servicesStarted = true;
+  backups.start();
+  analyzerApi.start();
+}
+
+/** While the data is encrypted and this computer has no key yet, only these work. */
+const DATA_LOCKED_OK = new Set(['licence:status', 'licence:activate', 'licence:load-file', 'app:set-dirty', 'app:prepare-shutdown', 'app:close-decision', 'data:status', 'data:unlock-code', 'data:unlock-file', 'data:show-recovery-file']);
 let history: HistoryService;
 let loginGuard: LoginGuard;
 let rendererHasUnsavedWork = false;
@@ -269,7 +295,9 @@ function createWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      // Installed copies: no developer tools.
+      devTools: !app.isPackaged
     }
   });
 
@@ -355,12 +383,28 @@ async function createHtmlPdfFile(payload: any = {}) {
   return file;
 }
 
+/** Reads a small text file the user picks; null when they cancel. */
+async function chooseTextFile(title: string, filters: Electron.FileFilter[]): Promise<string | null> {
+  try {
+    const result = await dialog.showOpenDialog((mainWindow || undefined) as any, { title, properties: ['openFile'], filters });
+    if (result.canceled || !result.filePaths?.length) return null;
+    const file = result.filePaths[0];
+    if (fs.statSync(file).size > 100000) throw new Error('This file is too large to be a LIMS unlock file.');
+    return fs.readFileSync(file, 'utf8');
+  } finally { restoreMainWindowFocus(); }
+}
+
 function registerIpc() {
   const safeIpcHandle = (channel: string, listener: (...args: any[]) => any) => {
     try { ipcMain.removeHandler(channel); } catch {}
     ipcMain.handle(channel, async (event: any, ...args: any[]) => {
       // With app login on, the guard checks the signed-in user and records what changed; off, it just runs the call.
-      try { return await loginGuard.run(channel, args, () => listener(event, ...args)); }
+      try {
+        // The computer licence first, then who is signed in.
+        licence.guard(channel);
+        if (db.locked && !DATA_LOCKED_OK.has(channel)) throw new Error('The LIMS data on this computer is locked. Unlock it with the data recovery code or an unlock file from your software vendor.');
+        return await loginGuard.run(channel, args, () => listener(event, ...args));
+      }
       catch (err: any) {
         const message = String(err?.message || err || 'Action failed.');
         if (channel.startsWith('collection:')) return { ok: false, error: message };
@@ -381,6 +425,37 @@ function registerIpc() {
     return true;
   });
 
+  safeIpcHandle('licence:status', () => licence.status());
+  const dataOpened = (status: any) => { startDataServices(); startLicensedServices(); return status; };
+  safeIpcHandle('data:status', () => protection.status());
+  safeIpcHandle('data:prepare', () => protection.prepare());
+  safeIpcHandle('data:encrypt', async (_e, confirm) => protection.encrypt(String(confirm || '')));
+  safeIpcHandle('data:new-code', (_e, confirm) => protection.newRecoveryCode(String(confirm || '')));
+  safeIpcHandle('data:unlock-code', (_e, code) => dataOpened(protection.unlockWithCode(String(code || ''))));
+  safeIpcHandle('data:unlock-file', async () => {
+    const text = await chooseTextFile('Choose the LIMS unlock file', [{ name: 'LIMS unlock file', extensions: ['limsunlock', 'json', 'txt'] }]);
+    return text === null ? null : dataOpened(protection.unlockWithFile(text));
+  });
+  safeIpcHandle('data:save-code', async (_e, code) => {
+    const text = `LIMS data recovery code\r\n\r\n${String(code || '')}\r\n\r\nKeep this safe and away from the LIMS computer. It opens the lab's encrypted data and backups if this computer fails.\r\n`;
+    try {
+      const result = await dialog.showSaveDialog((mainWindow || undefined) as any, { title: 'Save the data recovery code', defaultPath: 'LIMS-data-recovery-code.txt', filters: [{ name: 'Text', extensions: ['txt'] }] });
+      if (result.canceled || !result.filePath) return null;
+      fs.writeFileSync(result.filePath, text);
+      return { path: result.filePath };
+    } finally { restoreMainWindowFocus(); }
+  });
+  safeIpcHandle('data:show-recovery-file', () => { shell.showItemInFolder(protection.status().recovery_file); return true; });
+  safeIpcHandle('licence:activate', (_e, text) => { const status = licence.activate(String(text || '')); startLicensedServices(); return status; });
+  safeIpcHandle('licence:load-file', async () => {
+    try {
+      const result = await dialog.showOpenDialog((mainWindow || undefined) as any, { title: 'Choose the LIMS licence file', properties: ['openFile'], filters: [{ name: 'LIMS licence', extensions: ['lic', 'txt'] }] });
+      if (result.canceled || !result.filePaths?.length) return null;
+      const status = licence.activateFromFile(result.filePaths[0]);
+      startLicensedServices();
+      return status;
+    } finally { restoreMainWindowFocus(); }
+  });
   safeIpcHandle('auth:status', () => auth.status());
   safeIpcHandle('auth:login', (_e, payload) => auth.login(payload));
   safeIpcHandle('auth:logout', () => auth.logout());
@@ -462,6 +537,11 @@ function registerIpc() {
         }
         copied = true;
       }
+    }
+    // The data key and its recovery copy go with an encrypted database.
+    if (copied) for (const name of [KEY_FILE, RECOVERY_FILE]) {
+      const src = path.join(db.dataDir, name);
+      if (fs.existsSync(src)) fs.copyFileSync(src, path.join(selected, name));
     }
     DatabaseService.writePathConfig({ dataDir: selected });
     return {
@@ -938,12 +1018,37 @@ function registerIpc() {
     return backups.createBackup(cleaned || 'manual');
   });
   safeIpcHandle('backup:list', () => backups.listBackups());
+  safeIpcHandle('backup:import', async () => {
+    try {
+      const result = await dialog.showOpenDialog((mainWindow || undefined) as any, {
+        title: 'Choose a LIMS database or backup file to restore',
+        properties: ['openFile'],
+        filters: [{ name: 'LIMS database', extensions: ['sqlite3', 'sqlite', 'db'] }, { name: 'All files', extensions: ['*'] }]
+      });
+      if (result.canceled || !result.filePaths?.length) return null;
+      return backups.importBackup(result.filePaths[0]);
+    } finally { restoreMainWindowFocus(); }
+  });
   safeIpcHandle('backup:validate', (_e, filePath) => backups.validateBackup(String(filePath || '')));
-  safeIpcHandle('backup:restore', async (_e, filePath) => {
+  safeIpcHandle('backup:restore', async (_e, filePath, unlock: { code?: string; unlockFile?: boolean } = {}) => {
+    const file = String(filePath || '');
+    // A backup locked with another data key: the lab's recovery code, or a vendor unlock file for this computer.
+    let other: ReturnType<DataProtectionService['backupKey']> | null = null;
+    if (unlock?.code) other = protection.backupKey(file, { code: unlock.code });
+    else if (unlock?.unlockFile) {
+      const text = await chooseTextFile('Choose the LIMS unlock file', [{ name: 'LIMS unlock file', extensions: ['limsunlock', 'json', 'txt'] }]);
+      if (text === null) return null;
+      other = protection.backupKey(file, { unlockText: text });
+    }
     backups.stop();
     analyzerApi?.stop();
     const users = auth.snapshot();
-    try { return await backups.restoreBackup(String(filePath || '')); }
+    try {
+      const result = await backups.restoreBackup(file, other?.key || null);
+      await protection.afterRestore(result, other);
+      const { key: _key, previousKey: _previous, ...shown } = result;
+      return { ...shown, data: protection.status() };
+    }
     finally {
       // Today's users stay valid after the restore; everyone signs in again.
       try { auth.restoreSnapshot(users); } catch (err) { log.error('[auth] keeping users after restore failed', err); }
@@ -969,10 +1074,14 @@ function registerIpc() {
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return;
   log.initialize();
+  licence = new LicenceService(app.getPath('userData'));
+  dataKeys = new DataKeyService();
+  // An encrypted database opens with the key Windows keeps for this computer; staff type nothing.
+  DatabaseCoreService.dataKey = dir => dataKeys.load(dir);
   db = new DatabaseService();
-  reports = new ReportService(db);
-  analyticsPdf = new AnalyticsPdfService(db);
-  backups = new BackupService(db);
+  startDataServices();
+  backups = new BackupService(db, file => protection.afterBackup(file));
+  protection = new DataProtectionService(db, dataKeys, () => backups, () => licence.status().lab);
   auth = new AuthService(db);
   history = new HistoryService(db);
   loginGuard = new LoginGuard(db, auth, history, {
@@ -980,11 +1089,12 @@ app.whenReady().then(() => {
     changed: refs => { safeSendToRenderer('history:changed', refs); },
     signedOut: message => { safeSendToRenderer('auth:changed', message); }
   });
-  analyzerApi = new AnalyzerApiService(db, (payload, work) => loginGuard.runAnalyzer(payload, work));
-  backups.start();
-  analyzerApi.start();
+  analyzerApi = new AnalyzerApiService(db, (payload, work) => loginGuard.runAnalyzer(payload, work), saving => licence.allowsAnalyzer(saving));
+  startLicensedServices();
   registerIpc();
   createWindow();
+  // The computer's id was taken from a quick reading; the full one runs now, off the start-up path.
+  void licence.recheckComputer().then(changed => { if (changed) safeSendToRenderer('licence:changed', null); }).catch(error => log.warn('machine id recheck failed', error));
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 

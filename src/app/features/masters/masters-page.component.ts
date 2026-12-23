@@ -285,7 +285,7 @@ import { NeedDirective } from '../../shared/login.service';
                 <label class="master-field wide"><span>Search keywords</span><input [(ngModel)]="test.search_keywords" placeholder="Auto keywords from code/name"></label>
 
                 <label class="master-field select-field"><span>Department <b class="req" *ngIf="test.active_for_reporting">*</b></span><select [(ngModel)]="test.department_id"><option [ngValue]="null">Department</option><option *ngFor="let d of departmentsForSelect(test.department_id)" [ngValue]="d.id">{{d.name}}{{isDepartmentActive(d) ? '' : ' (inactive)'}}</option></select></label>
-                <label class="master-field select-field"><span>Unit <b class="req" *ngIf="test.active_for_reporting">*</b></span><select [(ngModel)]="test.unit_id"><option [ngValue]="null">Unit</option><option *ngFor="let u of units()" [ngValue]="u.id">{{u.name}}</option></select></label>
+                <label class="master-field select-field"><span>Unit <b class="req" *ngIf="test.active_for_reporting">*</b></span><select [(ngModel)]="test.unit_id"><option [ngValue]="null">Unit</option><option [ngValue]="0">No unit</option><option *ngFor="let u of units()" [ngValue]="u.id">{{u.name}}</option></select></label>
                 <label class="master-field order-entry-field"><span>Billing order</span><input type="number" [(ngModel)]="test.billing_order" (focus)="openOrderHelper('billing')" (input)="openOrderHelper('billing')" placeholder="Auto"></label>
                 <label class="master-field order-entry-field"><span>Report order <small>Auto</small></span><input type="number" [(ngModel)]="test.report_order" (focus)="openOrderHelper('report')" (input)="openOrderHelper('report')" placeholder="Auto"></label>
 
@@ -389,10 +389,12 @@ import { NeedDirective } from '../../shared/login.service';
                     <option value="SINGLE">General</option>
                     <option value="MALE_FEMALE">Male / Female</option>
                     <option value="AGE_BASED">Age based</option>
+                    <option value="NONE">No reference</option>
                   </select>
                 </label>
-                <label class="check-pill"><input type="checkbox" [(ngModel)]="test.flag_enabled"> Flags enabled</label>
+                <label class="check-pill" *ngIf="test.reference_mode !== 'NONE'"><input type="checkbox" [(ngModel)]="test.flag_enabled"> Flags enabled</label>
               </div>
+              <div class="formula-help output-help span-all" *ngIf="test.reference_mode === 'NONE'">No reference range and no flags for this test. A long result can use the empty columns on the report; choose how in Report Settings under "Result uses empty columns".</div>
               <div class="test-step-grid" *ngIf="test.reference_mode === 'SINGLE' || test.reference_mode === 'GENERAL'">
                 <label class="master-field"><span>Low</span><input type="number" [(ngModel)]="test.ref_lower" placeholder="Low"></label>
                 <label class="master-field"><span>High</span><input type="number" [(ngModel)]="test.ref_upper" placeholder="High"></label>
@@ -1496,7 +1498,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
 
     if(!String(this.test.display_name || '').trim()) add(0, 'Basic: Report name is required');
     if(!this.test.department_id) add(0, 'Basic: Department is required');
-    if(!this.test.unit_id) add(0, 'Basic: Unit is required');
+    if(!this.test.unit_id && this.test.unit_id !== 0) add(0, 'Basic: Unit is required (or choose No unit)');
     if(!this.test.result_data_type) add(1, 'Result: Data type is required');
     if(!this.test.input_control_type) add(1, 'Result: Input field type is required');
     if(!this.test.result_mode) add(1, 'Result: Result mode is required');
@@ -1527,7 +1529,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
       }
       const dup = this.duplicateAgeGenderRuleMessage();
       if(dup) add(3, `Reference: ${dup}`);
-    } else if(!String(this.test.reference_text || this.test.normal_range || '').trim()) add(3, 'Reference: Reference text is required');
+    } else if(this.test.reference_mode !== 'NONE' && !String(this.test.reference_text || this.test.normal_range || '').trim()) add(3, 'Reference: Reference text is required (or choose No reference)');
     if(this.usesOptions() && !String(this.test.options_text || '').split('\n').some(x => x.trim())) add(4, 'Options: At least one option is required');
     if(this.isCalculatedTest()){
       const predefinedKey = String(this.test.predefined_formula_key || '').trim().toUpperCase();
@@ -1640,6 +1642,9 @@ export class MastersPageComponent implements OnInit, OnDestroy {
       .filter(Boolean);
     const payload = {
       ...this.test,
+      unit_id: this.test.unit_id || null,
+      no_unit: this.test.unit_id === 0,
+      no_reference: this.test.reference_mode === 'NONE',
       options: normalizedOptionRows,
       update_targets: { ...this.testUpdateTargets },
       changed_fields: this.testChangeRows()
@@ -1669,7 +1674,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
   }
   testReviewGroups(){
     const dept = this.departments().find((d:any)=>+d.id===+this.test.department_id)?.name || '-';
-    const unit = this.units().find((u:any)=>+u.id===+this.test.unit_id)?.name || '-';
+    const unit = this.humanValue('unit_id', this.test.unit_id);
     const specimenNames = (this.test.specimen_ids || []).map((id:any)=>this.specimens().find((s:any)=>+s.id===+id)?.name).filter(Boolean).join(', ') || '-';
     const collectionRuleLabel = this.collectionRuleLabel(this.test.collection_rule);
     const optionCount = String(this.test.options_text || '').split('\n').filter((x:string)=>x.trim()).length;
@@ -1685,14 +1690,14 @@ export class MastersPageComponent implements OnInit, OnDestroy {
         { label:'Comma format', value:this.test.number_format || '-' }, { label:'Output', value:`${this.test.output_operator || '+'} ${this.test.output_constant ?? 0}` }
       ]},
       { title:'Specimen & Reference', rows:[
-        { label:'Specimens', value:specimenNames }, { label:'Reference mode', value:this.test.reference_mode || '-' },
-        { label:'Reference text', value:this.test.reference_mode === 'MALE_FEMALE'
+        { label:'Specimens', value:specimenNames }, { label:'Reference mode', value:this.test.reference_mode === 'NONE' ? 'No reference' : (this.test.reference_mode || '-') },
+        { label:'Reference text', value:this.test.reference_mode === 'NONE' ? 'Not printed' : this.test.reference_mode === 'MALE_FEMALE'
           ? `M: ${this.test.male_reference_text || '-'} / F: ${this.test.female_reference_text || '-'}`
           : (this.test.reference_mode === 'AGE_BASED'
             ? `${(this.test.reference_ranges || []).length} age-based rule(s)`
             : (this.test.reference_text || this.test.normal_range || '-')) },
-        { label:'Critical limits', value:this.test.flag_enabled ? this.referenceCriticalSummary() : 'Flags disabled' },
-        { label:'Flags', value:this.test.flag_enabled ? 'Enabled' : 'Disabled' }
+        { label:'Critical limits', value:this.test.flag_enabled && this.test.reference_mode !== 'NONE' ? this.referenceCriticalSummary() : 'Flags disabled' },
+        { label:'Flags', value:this.test.flag_enabled && this.test.reference_mode !== 'NONE' ? 'Enabled' : 'Disabled' }
       ]},
       { title:'Conditional', rows:[
         { label:'Options', value:this.usesOptions() ? `${optionCount} option(s)` : 'Not used' },
@@ -1724,7 +1729,8 @@ export class MastersPageComponent implements OnInit, OnDestroy {
   }
   humanValue(key:string, value:any){
     if(key === 'department_id') return this.departments().find((d:any)=>+d.id===+value)?.name || '-';
-    if(key === 'unit_id') return this.units().find((u:any)=>+u.id===+value)?.name || '-';
+    if(key === 'unit_id') return String(value) === '0' ? 'No unit' : this.units().find((u:any)=>+u.id===+value)?.name || '-';
+    if(key === 'reference_mode' && value === 'NONE') return 'No reference';
     if(value === undefined || value === null || value === '') return '-';
     if(typeof value === 'boolean') return value ? 'Yes' : 'No';
     return String(value);
@@ -2704,7 +2710,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
       || (r?.age_max !== null && r?.age_max !== undefined && r?.age_max !== '')
     );
     const hasMaleFemaleOnly = !hasAgeRules && refs.some((r:any)=>['MALE','FEMALE'].includes(String(r.gender || '').toUpperCase()));
-    const detectedMode = String(t.reference_mode || '').toUpperCase() === 'AGE_BASED' || hasAgeRules
+    const detectedMode = Number(t.no_reference || 0) === 1 ? 'NONE' : String(t.reference_mode || '').toUpperCase() === 'AGE_BASED' || hasAgeRules
       ? 'AGE_BASED'
       : (String(t.reference_mode || '').toUpperCase() === 'MALE_FEMALE' || hasMaleFemaleOnly ? 'MALE_FEMALE' : 'SINGLE');
     const editableRules = (t.reference_ranges || [])
@@ -2719,6 +2725,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
     const normalizedInputType = ['SEARCH_SELECT','SEARCHSELECT','DROPDOWN','RADIO','CHECKBOX','SELECT','OPTION_SELECT'].includes(String(t.input_control_type || '').trim().toUpperCase().replace(/[- ]+/g, '_')) ? 'OPTION' : String(t.input_control_type || 'TEXTBOX').trim().toUpperCase();
     this.test={...this.emptyTest(), ...t, input_control_type: normalizedInputType, display_name: t.display_name || t.name || '', reference_ranges: editableRules,
       reference_mode: detectedMode,
+      unit_id: Number(t.no_unit || 0) === 1 ? 0 : t.unit_id,
       flag_enabled: all.flag_enabled !== 0,
       ref_lower: all.lower_limit, ref_upper: all.upper_limit, reference_text: all.reference_text || t.normal_range || '', critical_low: all.critical_low, critical_high: all.critical_high,
       male_lower: male.lower_limit, male_upper: male.upper_limit, male_reference_text: male.reference_text || '', male_critical_low: male.critical_low, male_critical_high: male.critical_high,

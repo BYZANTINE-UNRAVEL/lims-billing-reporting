@@ -8,7 +8,7 @@
     "dev": "concurrently -k \"ng serve --host 127.0.0.1 --port 4500\" \"wait-on http://127.0.0.1:4500 && tsc -p tsconfig.electron.json && electron .\"",
     "build": "ng build --configuration production && tsc -p tsconfig.electron.json",
     "dist": "npm run build && electron-builder --win nsis",
-    "postinstall": "electron-rebuild -f -w better-sqlite3",
+    "postinstall": "electron-rebuild -f -w better-sqlite3,better-sqlite3-multiple-ciphers",
     "test:e2e": "npm run build:electron && playwright test",
     "test:e2e:ui": "npm run build:electron && playwright test --ui",
     "test:e2e:headed": "npm run build:electron && playwright test --headed",
@@ -32,7 +32,7 @@
     "@angular/platform-browser-dynamic": "^18.2.13",
     "@angular/router": "^18.2.13",
     "@napi-rs/canvas": "^0.1.80",
-    "better-sqlite3": "^11.9.1",
+    "better-sqlite3-multiple-ciphers": "11.10.0",
     "electron-log": "^5.4.1",
     "exceljs": "^4.4.0",
     "nodemailer": "^10.0.12",
@@ -51,6 +51,7 @@
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.15.18",
     "@types/nodemailer": "^8.0.2",
+    "better-sqlite3": "^11.9.1",
     "concurrently": "^9.1.2",
     "electron": "^33.4.11",
     "electron-builder": "^26.0.12",
@@ -95,6 +96,13 @@
     ],
     "asarUnpack": [
       "node_modules/@napi-rs/canvas/**/*"
-    ]
+    ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    }
   }
 }

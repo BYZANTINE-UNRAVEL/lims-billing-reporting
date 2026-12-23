@@ -45,3 +45,4 @@ backups/
 *.key
 *.pfx
 *.p12
+*.lic

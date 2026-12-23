@@ -30,7 +30,10 @@ const REGISTERED_REPORT_FONTS: Record<string, any> = {
   SourceSans3: { normal: 'SourceSans3-Regular.ttf', bold: 'SourceSans3-Bold.ttf', italics: 'SourceSans3-Italic.ttf', bolditalics: 'SourceSans3-BoldItalic.ttf' },
   Merriweather: { normal: 'Merriweather-Regular.ttf', bold: 'Merriweather-Bold.ttf', italics: 'Merriweather-Italic.ttf', bolditalics: 'Merriweather-BoldItalic.ttf' },
   LibreBaskerville: { normal: 'LibreBaskerville-Regular.ttf', bold: 'LibreBaskerville-Bold.ttf', italics: 'LibreBaskerville-Italic.ttf', bolditalics: 'LibreBaskerville-Regular.ttf' },
-  Lora: { normal: 'Lora-Regular.ttf', bold: 'Lora-Bold.ttf', italics: 'Lora-Italic.ttf', bolditalics: 'Lora-BoldItalic.ttf' }
+  Lora: { normal: 'Lora-Regular.ttf', bold: 'Lora-Bold.ttf', italics: 'Lora-Italic.ttf', bolditalics: 'Lora-BoldItalic.ttf' },
+  // Microsoft's font may not be shipped in the installer: it is read from the Windows Fonts folder of the PC.
+  // Its licence allows it to be embedded in PDFs. Where it is missing, reports fall back to Roboto.
+  Calibri: { system: true, normal: 'calibri.ttf', bold: 'calibrib.ttf', italics: 'calibrii.ttf', bolditalics: 'calibriz.ttf' }
 };
 
 export class ReportCoreService {
@@ -56,9 +59,10 @@ export class ReportCoreService {
       // Source tree fallback used by npm run dev.
       path.join(__dirname, '..', '..', 'electron-main', 'assets', 'fonts')
     ].filter(Boolean);
+    const windowsFonts = [path.join(process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows', 'Fonts')];
     const activeFonts: Record<string, any> = {};
     for (const [fontName, def] of Object.entries(REGISTERED_REPORT_FONTS)) {
-      const activeDef = this.makeAvailableFontDefinition(def, fontDirs);
+      const activeDef = this.makeAvailableFontDefinition(def, def.system ? windowsFonts : fontDirs);
       if (activeDef) activeFonts[fontName] = activeDef;
     }
     this.defaultReportFont = activeFonts.Roboto ? 'Roboto' : (Object.keys(activeFonts)[0] || 'Roboto');
@@ -565,6 +569,8 @@ export class ReportCoreService {
         'report.simple.tableColumnArrangement': 'test_specimen,result_flag,unit,reference_method',
         'report.simple.tableFlagsEnabled': 'true',
         'report.simple.tableShowFlagColumn': 'false',
+        'report.simple.resultSpan': 'both',
+        'report.simple.resultSpanJoinUnit': 'true',
         'report.simple.tableFlagMode': 'critical_flag_abnormal',
         'report.simple.highFlagText': 'H',
         'report.simple.lowFlagText': 'L',
@@ -838,7 +844,7 @@ export class ReportCoreService {
   private isLayoutDualKey(suffix: string): boolean {
     const root = String(suffix || '').split('.')[0];
     const dualRoots = new Set([
-      'pageSize', 'orientation',
+      'pageSize', 'customWidthMm', 'customHeightMm', 'orientation',
       'marginTopMm', 'marginRightMm', 'marginBottomMm', 'marginLeftMm',
       'mainBodyMarginTopMm', 'mainBodyMarginBottomMm',
       'tableMarginTopMm', 'tableMarginBottomMm', 'tableMarginLeftMm', 'tableMarginRightMm',
@@ -1094,7 +1100,7 @@ export class ReportCoreService {
     const raw = String(value || fallback || 'Roboto').trim();
     const normalized = raw.toLowerCase().replace(/[\s_-]+/g, '');
     const aliases: Record<string, string> = {
-      roboto: 'Roboto', helvetica: 'Roboto', arial: 'Roboto', calibri: 'Roboto', segoeui: 'Roboto', tahoma: 'Roboto', verdana: 'Roboto',
+      roboto: 'Roboto', helvetica: 'Roboto', arial: 'Roboto', calibri: 'Calibri', segoeui: 'Roboto', tahoma: 'Roboto', verdana: 'Roboto',
       inter: 'Inter', lato: 'Lato', notosans: 'NotoSans', noto: 'NotoSans', notoserif: 'NotoSerif',
       notosanstamil: 'NotoSansTamil', tamil: 'NotoSansTamil',
       notosansdevanagari: 'NotoSansDevanagari', devanagari: 'NotoSansDevanagari', hindi: 'NotoSansDevanagari', marathi: 'NotoSansDevanagari',
@@ -2229,7 +2235,7 @@ export class ReportCoreService {
 
   protected reportPageSize(): any {
     const size = String(this.reportSetting('report.simple.pageSize', 'A4') || 'A4').trim();
-    if (size === 'Custom') {
+    if (size.toUpperCase() === 'CUSTOM') {
       return {
         width: this.mmToPt(this.reportNumber('report.simple.customWidthMm', 210, 50, 1000), 595.28),
         height: this.mmToPt(this.reportNumber('report.simple.customHeightMm', 297, 50, 1000), 841.89)
@@ -2266,10 +2272,11 @@ export class ReportCoreService {
       LEGAL: { width: 216, height: 356 },
       Legal: { width: 216, height: 356 }
     };
-    let widthMm = size === 'Custom'
+    const custom = size.toUpperCase() === 'CUSTOM';
+    let widthMm = custom
       ? this.reportNumber('report.simple.customWidthMm', 210, 50, 1000)
       : (portrait[size]?.width || 210);
-    let heightMm = size === 'Custom'
+    let heightMm = custom
       ? this.reportNumber('report.simple.customHeightMm', 297, 50, 1000)
       : (portrait[size]?.height || 297);
     if (String(this.reportSetting('report.simple.orientation', 'portrait')) === 'landscape') {

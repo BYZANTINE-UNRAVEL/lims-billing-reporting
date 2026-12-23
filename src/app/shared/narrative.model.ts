@@ -50,6 +50,7 @@ export const BUNDLED_REPORT_FONTS = [
   { value: 'Merriweather', label: 'Merriweather' },
   { value: 'LibreBaskerville', label: 'Libre Baskerville' },
   { value: 'Lora', label: 'Lora' },
+  { value: 'Calibri', label: 'Calibri' },
   { value: 'NotoSansTamil', label: 'Noto Sans Tamil' },
   { value: 'NotoSansDevanagari', label: 'Noto Sans Devanagari' },
   { value: 'NotoSansMalayalam', label: 'Noto Sans Malayalam' },
@@ -64,7 +65,7 @@ export function normalizeBundledReportFont(value: any, fallback = 'Roboto'): str
   const first = String(value || '').split(',')[0];
   const n = first.toLowerCase().replace(/[\s_-]+/g, '').replace(/['"]/g, '').trim();
   const aliases: Record<string, string> = {
-    roboto: 'Roboto', helvetica: 'Roboto', arial: 'Roboto', calibri: 'Roboto', segoeui: 'Roboto', tahoma: 'Roboto', verdana: 'Roboto', sansserif: 'Roboto', sans: 'Roboto',
+    roboto: 'Roboto', helvetica: 'Roboto', arial: 'Roboto', calibri: 'Calibri', segoeui: 'Roboto', tahoma: 'Roboto', verdana: 'Roboto', sansserif: 'Roboto', sans: 'Roboto',
     cambria: 'NotoSerif', georgia: 'NotoSerif', times: 'NotoSerif', timesnewroman: 'NotoSerif', serif: 'NotoSerif',
     courier: 'Roboto', couriernew: 'Roboto', monospace: 'Roboto',
     inter: 'Inter', lato: 'Lato',

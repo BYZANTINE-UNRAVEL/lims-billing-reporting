@@ -6,6 +6,7 @@ const PdfPrinter = require('pdfmake');
 type ReportAlignment = 'left' | 'center' | 'right';
 import { BrowserWindow, shell } from 'electron';
 import { ReportContentService } from './report-content.service';
+import { normalizeResultSpanMode, resultSpanPlan } from '../shared/result-span';
 
 export class ReportDocumentService extends ReportContentService {  async createReportPdf(reportOrBillId:number, withBackground?: boolean, options:any = {}) {
     const previousLayoutProfile = this.layoutProfile;
@@ -170,12 +171,22 @@ export class ReportDocumentService extends ReportContentService {  async createR
     // Never listTests/listProfiles here — stress masters (~80k+) OOM the process during print.
     const pageBreakTestIds = new Set<number>();
     const pageBreakAfterProfileIds = new Set<number>();
+    // "No unit" / "No reference" in the test master win over what an older report line still holds.
+    const noUnitTestIds = new Set<number>();
+    const noReferenceTestIds = new Set<number>();
     try {
       const rawDb = (this.db as any)?.db;
       if (rawDb?.prepare) {
         for (const row of rawDb.prepare('SELECT id FROM tests WHERE COALESCE(start_new_page,0)=1').all() as any[]) {
           const id = +row.id || 0;
           if (id) pageBreakTestIds.add(id);
+        }
+        // The settings preview uses made-up test ids, so masters do not apply to it.
+        if (!previewMode) {
+          for (const row of rawDb.prepare('SELECT id,no_unit,no_reference FROM tests WHERE no_unit=1 OR no_reference=1').all() as any[]) {
+            if (Number(row.no_unit) === 1) noUnitTestIds.add(+row.id);
+            if (Number(row.no_reference) === 1) noReferenceTestIds.add(+row.id);
+          }
         }
         for (const row of rawDb.prepare(
           'SELECT id FROM profiles WHERE COALESCE(break_page_after,0)=1 OR COALESCE(start_new_page,0)=1'
@@ -185,6 +196,8 @@ export class ReportDocumentService extends ReportContentService {  async createR
         }
       }
     } catch { /* older schemas may lack page-break columns */ }
+    const resultSpanMode = normalizeResultSpanMode(this.reportSetting('report.simple.resultSpan', 'both'));
+    const resultSpanJoinUnit = this.reportBool('report.simple.resultSpanJoinUnit', true);
     const departmentRows:any[] = this.db.listDepartments ? this.db.listDepartments() : [];
     const pageBreakAfterDepartmentIds = new Set(departmentRows.filter((x:any)=>Number(x.page_break_after || 0)===1).map((x:any)=>+x.id));
     const pageBreakAfterDepartmentNames = new Set(departmentRows.filter((x:any)=>Number(x.page_break_after || 0)===1).map((x:any)=>String(x.name || '').trim().toLowerCase()).filter(Boolean));
@@ -331,7 +344,8 @@ export class ReportDocumentService extends ReportContentService {  async createR
       if (showSampleId && sampleId) testStack.push({ text:`Sample: ${sampleId}`, style:'specimen', margin:[0,3,0,0] });
       if (methodUnderTest && !specimenUnderTest) testStack.push({ text: methodText, style:'refMethod', margin:[0,3,0,0] });
 
-      const referenceOnly = this.reportReferenceText(item);
+      const referenceOnly = noReferenceTestIds.has(+item.test_id) ? '' : this.reportReferenceText(item);
+      const unitText = noUnitTestIds.has(+item.test_id) ? '' : this.safeText(item.unit, '');
       const refStack:any[] = [];
       if (showMethod && method && methodPlacement === 'above-reference') refStack.push({ text: methodText, style:'refMethod' });
       if (showReference && referencePlacement === 'right-column' && referenceOnly) refStack.push(this.buildReferencePdfNode(referenceOnly, refStack.length ? [0,4,0,0] : [0,0,0,0], this.reportTableColumnBodyAlign('reference_method')));
@@ -354,7 +368,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
             : (arrowFlag ? this.buildResultFlagCell(resultText, arrowFlag, resultStyle) : { text:resultText, style:resultStyle }); break;
           case 'result': cell = { text:resultText, style:resultStyle }; break;
           case 'flag': cell = hasSeparateFlagColumn && arrowFlag ? this.buildReportFlagCell(arrowFlag) : { text:'' }; break;
-          case 'unit': cell = { text:this.safeText(item.unit, ''), style:'tableData' }; break;
+          case 'unit': cell = { text:unitText, style:'tableData' }; break;
           case 'reference_method': cell = { stack:refStack.length ? refStack : [{text:''}] }; break;
           case 'reference': cell = this.buildReferencePdfNode(referenceOnly, [0,0,0,0], this.reportTableColumnBodyAlign('reference')); break;
           case 'method': cell = { text: showMethod ? methodText : '', style:'refMethod' }; break;
@@ -363,9 +377,31 @@ export class ReportDocumentService extends ReportContentService {  async createR
         return cell;
       };
       const rawRow = tableColumns.map(cellFor);
+      const resultAt = tableColumns.findIndex((key:string) => key === 'result' || key === 'result_flag');
+      const spanPlan = resultSpanPlan(resultSpanMode, resultSpanJoinUnit, tableColumns, resultAt, (key:string) => {
+        switch (key) {
+          case 'flag': return !arrowFlag;
+          case 'unit': return !unitText.trim();
+          case 'reference': return !referenceOnly.trim();
+          case 'reference_method': return !refStack.length;
+          case 'method': return !(showMethod && methodText);
+          case 'specimen': return !(showSpecimen && specimenText);
+          default: return false;
+        }
+      }, { unitEmpty: !unitText.trim(), refEmpty: !referenceOnly.trim() });
+      // The unit can only join a plain value, not the value + arrow cell.
+      const joinUnit = spanPlan.joinUnit && typeof rawRow[resultAt]?.text === 'string';
+      const resultSpan = spanPlan.joinUnit && !joinUnit ? 1 : spanPlan.span;
+      if (joinUnit) rawRow[resultAt].text = [{ text: resultText }, { text: ` ${unitText}`, style: 'tableData' }];
       const rowLineCounts = rawRow.map((cell:any) => this.reportTableBodyCellLineCount(cell));
       const rowMaxLines = Math.max(1, ...rowLineCounts);
-      tableBody.push(rawRow.map((cell:any, index:number) => this.applyReportTableBodyAlignment(cell, tableColumns[index], rowMaxLines, rowLineCounts[index])));
+      const row = rawRow.map((cell:any, index:number) => this.applyReportTableBodyAlignment(cell, tableColumns[index], rowMaxLines, rowLineCounts[index]));
+      if (resultSpan > 1) {
+        const printed = joinUnit ? `${resultText} ${unitText}` : resultText;
+        row[resultAt] = this.spanResultCell(row[resultAt], printed, resultSpan, Number(tableWidths[resultAt]) || 0);
+        for (let k = resultAt + 1; k < resultAt + resultSpan; k++) row[k] = { text: '' };
+      }
+      tableBody.push(row);
       lastRenderedProfileId = currentProfileId;
       if (currentDepartmentId > 0) lastRenderedDepartmentId = currentDepartmentId;
       if (currentDepartmentName) lastRenderedDepartmentName = currentDepartmentName;
@@ -637,6 +673,22 @@ export class ReportDocumentService extends ReportContentService {  async createR
     ];
     base.items = profileItems;
     return base;
+  }
+
+  /**
+   * Result over the empty cells after it. A short value keeps its place in the Result column, in line with the
+   * results above; only a longer one runs on into the spare cells, from the Result column's left edge.
+   */
+  protected spanResultCell(cell:any, printed:string, span:number, resultWidth:number): any {
+    const fontPt = this.reportNumber('report.simple.resultFontSize', 12, 6, 30);
+    const longest = Math.max(0, ...printed.split(/\r?\n/).map(line => line.length));
+    if (resultWidth > 0 && longest * fontPt * 0.56 <= resultWidth) {
+      return { columns: [{ ...cell, width: resultWidth }, { width: '*', text: '' }], columnGap: 0, colSpan: span };
+    }
+    const left = this.applyReportTableAlignmentDeep(cell, 'left');
+    // Value + arrow: keep the arrow next to the value instead of at the far end of the wide cell.
+    if (Array.isArray(left.columns)) left.columns = left.columns.map((part:any) => part.width === '*' ? { ...part, width: 'auto' } : part);
+    return { ...left, colSpan: span };
   }
 
   protected resultFlag(i:any, criticalEnabled = false): string {

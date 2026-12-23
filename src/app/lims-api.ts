@@ -14,6 +14,17 @@ export interface HistoryRow {
 }
 
 export interface LimsApi {
+  licenceStatus(): Promise<LicenceStatus>;
+  licenceActivate(text: string): Promise<LicenceStatus>;
+  licenceLoadFile(): Promise<LicenceStatus | null>;
+  dataStatus(): Promise<DataStatus>;
+  dataPrepare(): Promise<{ code: string }>;
+  dataEncrypt(confirm: string): Promise<{ tables: number; rows: number; plain_backup: string; plain_backups: number; backup_dir: string }>;
+  dataNewCode(confirm: string): Promise<DataStatus>;
+  dataUnlockCode(code: string): Promise<DataStatus>;
+  dataUnlockFile(): Promise<DataStatus | null>;
+  dataSaveCode(code: string): Promise<{ path: string } | null>;
+  dataShowRecoveryFile(): Promise<boolean>;
   authStatus(): Promise<AuthStatus>;
   authLogin(payload: { username: string; password: string }): Promise<AuthUser>;
   authLogout(): Promise<any>;
@@ -30,6 +41,7 @@ export interface LimsApi {
   authDeleteRole(id: number): Promise<RoleCatalog>;
   /** The main process ended the session (user switched off, backup restored). */
   onAuthChanged(callback: (message: string) => void): () => void;
+  onLicenceChanged?(callback: () => void): () => void;
   onHistoryChanged(callback: (refs: Array<{ type: string; id: number }>) => void): () => void;
   historyStamps(type: string, ids: number[]): Promise<Record<number, RecordStamp>>;
   historyList(type: string, id: number): Promise<HistoryRow[]>;
@@ -215,8 +227,10 @@ export interface LimsApi {
   statementPdf(filters?: any): Promise<string>;
   createBackup(reason?: string): Promise<any>;
   listBackups(): Promise<any[]>;
+  /** Opens a file picker and copies the chosen database into the backup folder; null when cancelled. */
+  importBackup(): Promise<any | null>;
   validateBackup(filePath: string): Promise<any>;
-  restoreBackup(filePath: string): Promise<any>;
+  restoreBackup(filePath: string, unlock?: { code?: string; unlockFile?: boolean }): Promise<any>;
   resetWorkflowData?(): Promise<any>;
   getDataDir(): Promise<string>;
   getReportsDir(): Promise<string>;
@@ -235,4 +249,14 @@ export interface LimsApi {
 
 declare global {
   interface Window { limsApi: LimsApi; }
+}
+
+export interface DataStatus {
+  state: 'plain' | 'encrypted' | 'locked'; key_id: string; machine_id: string; has_recovery_code: boolean; vendor_recovery: boolean;
+  data_dir: string; recovery_file: string; backup_dir: string; plain_backups: number;
+}
+
+export interface LicenceStatus {
+  state: 'unlicensed' | 'active' | 'grace' | 'view_only'; machine_id: string; lab: string; edition: string; issued: string;
+  expiry: string | null; days_left: number | null; grace_days_left: number | null; warning: string; problem: string;
 }

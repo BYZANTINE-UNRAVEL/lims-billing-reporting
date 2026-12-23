@@ -177,7 +177,7 @@ export class BillingSettingsComponent implements OnInit {
     {id:'appearance',no:3,label:'Colours',help:'Billing colour theme'},
     {id:'visibility',no:4,label:'Visible sections',help:'Choose printed fields'}
   ];
-  fonts = ['Roboto','Inter','Lato','NotoSans','NotoSerif','Poppins','Montserrat','OpenSans','NunitoSans','SourceSans3','Merriweather','LibreBaskerville','Lora'];
+  fonts = ['Roboto','Inter','Lato','NotoSans','NotoSerif','Poppins','Montserrat','OpenSans','NunitoSans','SourceSans3','Merriweather','LibreBaskerville','Lora','Calibri'];
   async ngOnInit(){ await this.load(); }
   fontLabel(f:string){ return f.replace(/([a-z])([A-Z0-9])/g,'$1 $2'); }
   private key(k:keyof BillingSettings){ return `billing.pdf.${String(k)}`; }

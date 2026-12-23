@@ -10,7 +10,7 @@ export class AnalyzerApiService {
   private config: ApiConfig | null = null;
 
   /** record wraps a result save so app login can note which reports the analyzer changed. */
-  constructor(private db: DatabaseService, private record: (payload: any, work: () => any) => any = (_payload, work) => work()) {}
+  constructor(private db: DatabaseService, private record: (payload: any, work: () => any) => any = (_payload, work) => work(), private licensed: (saving: boolean) => boolean = () => true) {}
 
   status() {
     return { running: !!this.server, ...(this.config || this.db.getAnalyzerApiSettings()) };
@@ -78,6 +78,13 @@ export class AnalyzerApiService {
       if (method === 'GET' && (pathName === `${base}/health` || pathName === '/health')) {
         responsePayload = { status: true, message: 'Analyzer API running', ...this.status() };
         return this.writeJson(res, 200, responsePayload);
+      }
+
+      const saving = method === 'POST';
+      if (!this.licensed(saving)) {
+        statusCode = 403;
+        responsePayload = { status: false, message: saving ? 'LIMS licence has ended or is missing: results cannot be saved.' : 'LIMS is not activated on this computer.' };
+        return this.writeJson(res, statusCode, responsePayload);
       }
 
       if (method === 'GET' && (pathName.startsWith(`${base}/orders/`) || pathName === `${base}/orders` || pathName === '/testWorkList/getTests')) {

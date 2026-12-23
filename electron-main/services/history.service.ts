@@ -43,7 +43,7 @@ const FOREIGN: Record<string, [string, string, string]> = {
   outsource_vendor_id: ['outsource_vendors', 'name', 'Outsource lab'],
   default_commission_profile_id: ['consultant_commission_profiles', 'profile_name', 'Default commission profile']
 };
-const YES_NO = /^(active|billable|active_for_|is_|highlight_|outsourced_test$|commission_allowed|interpretation_enabled|start_new|same_specimen|show_|break_page|page_break|allow_|maintain_|batch_expiry_req)/;
+const YES_NO = /^(active|billable|active_for_|is_|highlight_|outsourced_test$|commission_allowed|interpretation_enabled|start_new|same_specimen|show_|break_page|page_break|allow_|maintain_|batch_expiry_req|no_unit$|no_reference$)/;
 const NAMES: Record<string, string> = {
   equipment_name: 'Name', item_name: 'Name', normal_range: 'Reference text', gst_percent: 'GST %', dob: 'Date of birth',
   interpretation_text: 'Interpretation', method: 'Method text', priority: 'Order'

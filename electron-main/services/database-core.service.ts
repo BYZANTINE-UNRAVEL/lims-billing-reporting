@@ -1,6 +1,7 @@
 import { Actor, currentActor } from './actor-context';
 import { isSecretSettingKey } from './auth-permissions';
-import Database from 'better-sqlite3';
+import Database from 'better-sqlite3-multiple-ciphers';
+import { copyDatabase, isEncryptedFile, keyOpens, openDatabase } from './data-file';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
@@ -85,9 +86,46 @@ export abstract class DatabaseCoreService {
     this.db.close();
   }
 
+  /**
+   * Finds the data key for an encrypted database in this folder (set by main.ts). Returns null when this computer
+   * cannot open it without the lab's recovery code or a vendor unlock file.
+   */
+  static dataKey: (dataDir: string) => Buffer | null = () => null;
+  /** Key of the open database; null while it is not encrypted. */
+  key: Buffer | null = null;
+  /** The database is encrypted and this computer has no key for it yet: nothing can be read until it is unlocked. */
+  locked = false;
+
+  get encrypted() { return !!this.key; }
+
+  /** Opens the database with this key (null = plain). Throws if the key does not fit. */
+  public unlock(key: Buffer | null) {
+    this.closeDatabaseConnection();
+    this.key = key;
+    this.reopenDatabaseConnection();
+    if (this.locked) throw new Error('This key does not open the LIMS data in this folder.');
+  }
+
+  /** A copy of the open database (encrypted with the same key when the database is encrypted). */
+  public copyTo(dest: string) { copyDatabase(this.db, dest); }
+
   public reopenDatabaseConnection() {
     if (this.db?.open) return;
-    this.db = new Database(this.dbPath);
+    const encrypted = fs.existsSync(this.dbPath) && isEncryptedFile(this.dbPath);
+    if (encrypted) {
+      const key = this.key && keyOpens(this.dbPath, this.key) ? this.key : DatabaseCoreService.dataKey(this.dataDir);
+      if (!key || !keyOpens(this.dbPath, key)) {
+        this.locked = true;
+        this.key = null;
+        this.db = null as any;
+        return;
+      }
+      this.key = key;
+    } else {
+      this.key = null;
+    }
+    this.locked = false;
+    this.db = openDatabase(this.dbPath, this.key);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
     this.migrate();
@@ -725,6 +763,9 @@ CREATE TABLE IF NOT EXISTS outsource_cases(id INTEGER PRIMARY KEY AUTOINCREMENT,
     this.ensureColumn('tests', 'active_for_reporting', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureColumn('tests', 'highlight_parameter', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('tests', 'start_new_page', 'INTEGER NOT NULL DEFAULT 0');
+    // Chosen in Masters: the report prints no unit / no reference for this test.
+    this.ensureColumn('tests', 'no_unit', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('tests', 'no_reference', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('departments', 'page_break_after', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('tests', 'collection_rule', "TEXT NOT NULL DEFAULT 'NORMAL'");
     this.ensureColumn('tests', 'fasting_hours', 'INTEGER NOT NULL DEFAULT 8');
@@ -2486,6 +2527,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       const methodId = this.findOrCreateMethodId(t.method || t.method_name || '');
       const displayName = this.normalizeName(t.display_name || t.report_name || t.name || '');
       const normalRangeText = this.normalizeName(this.defaultReferenceTextFromPayload(t));
+      const noUnit = this.toBool01(t.no_unit) === 1;
       const decimalPlaces = Math.max(0, Math.min(6, Number(t.decimal_places ?? t.rounding_decimals ?? 2) || 0));
       const roundingModeRaw = String(t.rounding_mode || '').toUpperCase().replace(/[\s-]+/g, '_');
       const roundingMode = ['NO_TRANSFORM','NOTRANSFORM','NONE','NEAREST','UP','DOWN'].includes(roundingModeRaw)
@@ -2515,7 +2557,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
         }
       }
       const vals = [
-        code, t.name, displayName, departmentId, t.unit_id||null, +t.price||0, +t.running_cost||0, t.outsourced_test ? 1 : 0, +t.vendor_cost || 0, t.commission_allowed === false ? 0 : 1, normalRangeText, t.method||'', priority, '', t.active?1:0, t.billable?1:0, t.active_for_reporting === false ? 0 : 1, t.highlight_parameter ? 1 : 0,
+        code, t.name, displayName, departmentId, noUnit ? null : t.unit_id||null, +t.price||0, +t.running_cost||0, t.outsourced_test ? 1 : 0, +t.vendor_cost || 0, t.commission_allowed === false ? 0 : 1, normalRangeText, t.method||'', priority, '', t.active?1:0, t.billable?1:0, t.active_for_reporting === false ? 0 : 1, t.highlight_parameter ? 1 : 0,
         t.result_data_type || 'NUMBER', inputControlType, t.result_mode || 'DIRECT', billingOrder || this.nextTestOrder(departmentId, 'billing_order'), reportOrder || this.nextTestOrder(departmentId, 'report_order'), t.search_keywords || '', methodId,
         decimalPlaces, roundingMode, numberFormat, predefinedFormulaKey, outputOperator, outputConstant, interpretationEnabled, interpretationText, collectionRule, fastingHours, collectionGapMinutes, collectionDependency, sameSpecimenAllowed, collectionInstruction
       ];
@@ -2570,7 +2612,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
         this.db.prepare('UPDATE profile_tests SET priority=COALESCE(NULLIF(priority,0), ?) WHERE test_id=?').run(priority, testId);
         this.audit('test.propagate.profiles', `${code} from ${targets.profileDate}`);
       }
-      this.db.prepare('UPDATE tests SET start_new_page=? WHERE id=?').run(t.start_new_page ? 1 : 0, testId);
+      this.db.prepare('UPDATE tests SET start_new_page=?,no_unit=?,no_reference=? WHERE id=?').run(t.start_new_page ? 1 : 0, noUnit ? 1 : 0, this.noReferenceChosen(t) ? 1 : 0, testId);
       if (id) this.audit('test.update', `${code}`); else this.audit('test.create', `${code}`);
     });
     tx();
@@ -2579,6 +2621,12 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
 
   protected normalizedReferenceMode(t: any) {
     return String(t?.reference_mode || t?.referenceMode || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  }
+
+  /** "No reference" in Masters. An explicit mode wins over a no_reference flag left from the loaded row. */
+  protected noReferenceChosen(t: any) {
+    const mode = this.normalizedReferenceMode(t);
+    return mode ? mode === 'NONE' : this.toBool01(t?.no_reference) === 1;
   }
 
   protected isSingleReferenceMode(t: any) {
@@ -2610,6 +2658,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
   }
 
   protected defaultReferenceTextFromPayload(t: any) {
+    if (this.noReferenceChosen(t)) return '';
     if (this.isAgeBasedReferenceMode(t)) {
       const rows = Array.isArray(t.reference_ranges) ? t.reference_ranges : [];
       const texts = rows.map((r: any) => String(r?.reference_text || '').trim()).filter(Boolean);
@@ -2631,6 +2680,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
   }
 
   protected referenceRangesForSave(t: any) {
+    if (this.noReferenceChosen(t)) return [];
     if (this.usesMaleFemaleReferencePayload(t)) return this.buildReferenceRangesFromPayload({ ...t, reference_ranges: undefined });
 
     if (this.isAgeBasedReferenceMode(t)) {

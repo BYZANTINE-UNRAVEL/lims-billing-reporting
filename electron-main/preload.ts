@@ -18,6 +18,17 @@ contextBridge.exposeInMainWorld('limsApi', {
   historyStamps: (type: string, ids: number[]) => ipcRenderer.invoke('history:stamps', type, ids),
   historyList: (type: string, id: number) => ipcRenderer.invoke('history:list', type, id),
   historyActivity: (filters?: any) => ipcRenderer.invoke('history:activity', filters || {}),
+  licenceStatus: () => ipcRenderer.invoke('licence:status'),
+  licenceActivate: (text: string) => ipcRenderer.invoke('licence:activate', text),
+  licenceLoadFile: () => ipcRenderer.invoke('licence:load-file'),
+  dataStatus: () => ipcRenderer.invoke('data:status'),
+  dataPrepare: () => ipcRenderer.invoke('data:prepare'),
+  dataEncrypt: (confirm: string) => ipcRenderer.invoke('data:encrypt', confirm),
+  dataNewCode: (confirm: string) => ipcRenderer.invoke('data:new-code', confirm),
+  dataUnlockCode: (code: string) => ipcRenderer.invoke('data:unlock-code', code),
+  dataUnlockFile: () => ipcRenderer.invoke('data:unlock-file'),
+  dataSaveCode: (code: string) => ipcRenderer.invoke('data:save-code', code),
+  dataShowRecoveryFile: () => ipcRenderer.invoke('data:show-recovery-file'),
   dashboard: () => ipcRenderer.invoke('dashboard'),
   getSettings: () => ipcRenderer.invoke('settings:get-all'),
   saveSettings: (s: any) => ipcRenderer.invoke('settings:save-all', s),
@@ -198,8 +209,9 @@ contextBridge.exposeInMainWorld('limsApi', {
   statementPdf: (filters?: any) => ipcRenderer.invoke('statement:pdf', filters),
   createBackup: (reason?: string) => ipcRenderer.invoke('backup:create', reason),
   listBackups: () => ipcRenderer.invoke('backup:list'),
+  importBackup: () => ipcRenderer.invoke('backup:import'),
   validateBackup: (filePath: string) => ipcRenderer.invoke('backup:validate', filePath),
-  restoreBackup: (filePath: string) => ipcRenderer.invoke('backup:restore', filePath),
+  restoreBackup: (filePath: string, unlock?: { code?: string; unlockFile?: boolean }) => ipcRenderer.invoke('backup:restore', filePath, unlock || {}),
   resetWorkflowData: () => ipcRenderer.invoke('debug:reset-workflow-data'),
   getDataDir: () => ipcRenderer.invoke('paths:data-dir'),
   getReportsDir: () => ipcRenderer.invoke('paths:reports-dir'),
@@ -213,6 +225,11 @@ contextBridge.exposeInMainWorld('limsApi', {
     const listener = (_event:any, progress:any) => callback(progress);
     ipcRenderer.on('report-progress', listener);
     return () => ipcRenderer.removeListener('report-progress', listener);
+  },
+  onLicenceChanged: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('licence:changed', listener);
+    return () => ipcRenderer.removeListener('licence:changed', listener);
   },
   onAuthChanged: (callback: (message: string) => void) => {
     const listener = (_event: any, message: any) => callback(String(message || ''));
