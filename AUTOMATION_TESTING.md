@@ -52,6 +52,12 @@ The included starter suite is inside `tests/e2e`:
 - `05-smoke-navigation.spec.ts`  
   Opens Billing, Collection, Reporting, and Settings.
 
+## Test data
+
+Every launch uses its own new folder in the Windows temp folder (`lims-e2e-...`), removed when the test ends. Your bills, reports, backups and settings are not used. In test mode LIMS does not start without such a folder, and the tests' reset is refused anywhere else. `00-isolation.spec.ts` checks this.
+
+The tests copy this computer's licence file (`%APPDATA%\lims-billing-reporting\licence.lic`) into that folder. To use another one, set `LIMS_E2E_LICENCE` to its path. Test data has only the built-in sample masters.
+
 ## Notes
 
 These tests launch the real Electron app, not only the Angular page. This is important because the app uses Electron preload APIs such as `window.limsApi`.

@@ -8,7 +8,7 @@ test('normal flow: bill -> collection -> result entry -> approval -> approved ac
     const mobile = `9${String(Date.now()).slice(-9)}`;
 
     await resetTransactionData(page);
-    await createBasicBill(page, patient, mobile, ['CBC', 'Lipid Profile']);
+    await createBasicBill(page, patient, mobile, ['Complete Blood Count', 'Lipid Profile']);
     await collectFirstPendingBill(page, patient);
     await enterAndSubmitFirstReport(page, patient);
     await approveFirstWaitingReport(page, patient);

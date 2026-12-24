@@ -1,3 +1,5 @@
+// Must stay first: moves automated tests to their own folder before anything else runs.
+import { assertInE2eFolder, e2eFolder } from './services/e2e-folder';
 import { app, BrowserWindow, ipcMain, shell, dialog, clipboard } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -1058,10 +1060,12 @@ function registerIpc() {
       analyzerApi?.restart();
     }
   });
-  safeIpcHandle('debug:reset-workflow-data', () => {
+  safeIpcHandle('debug:reset-workflow-data', (_e, opts) => {
     if (app.isPackaged) {
       throw new Error('Clear test data is disabled in the installed app to protect live bills and reports. Use a development build if you need a full workflow reset.');
     }
+    // The automated tests' reset only ever clears a temporary test folder.
+    if (process.env.LIMS_E2E === '1' || opts?.testFolderOnly) assertInE2eFolder(db.dbPath);
     return db.resetTransactionalWorkflowData('Manual debug reset from app');
   });
   safeIpcHandle('paths:data-dir', () => db.dataDir);
@@ -1078,6 +1082,10 @@ app.whenReady().then(() => {
   dataKeys = new DataKeyService();
   // An encrypted database opens with the key Windows keeps for this computer; staff type nothing.
   DatabaseCoreService.dataKey = dir => dataKeys.load(dir);
+  if (e2eFolder()) {
+    try { assertInE2eFolder(DatabaseCoreService.configuredDataDir()); }
+    catch { console.error('[e2e] LIMS did not start. The data folder is outside the test folder.'); process.exit(1); }
+  }
   db = new DatabaseService();
   startDataServices();
   backups = new BackupService(db, file => protection.afterBackup(file));

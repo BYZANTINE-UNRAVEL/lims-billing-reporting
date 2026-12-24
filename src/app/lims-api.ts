@@ -231,7 +231,8 @@ export interface LimsApi {
   importBackup(): Promise<any | null>;
   validateBackup(filePath: string): Promise<any>;
   restoreBackup(filePath: string, unlock?: { code?: string; unlockFile?: boolean }): Promise<any>;
-  resetWorkflowData?(): Promise<any>;
+  /** testFolderOnly: refuse unless the app runs on a temporary test folder (automated tests). */
+  resetWorkflowData?(opts?: { testFolderOnly?: boolean }): Promise<any>;
   getDataDir(): Promise<string>;
   getReportsDir(): Promise<string>;
   chooseDirectory?(title?: string): Promise<{path: string} | null>;

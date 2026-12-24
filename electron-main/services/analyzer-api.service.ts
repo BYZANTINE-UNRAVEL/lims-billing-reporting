@@ -2,6 +2,7 @@ import http, { IncomingMessage, ServerResponse } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseService } from './database.service';
+import { e2eFolder } from './e2e-folder';
 
 type ApiConfig = { enabled: boolean; host: string; port: number; basePath: string; publicUrl: string; logPath: string };
 
@@ -19,7 +20,8 @@ export class AnalyzerApiService {
   start() {
     const cfg = this.db.getAnalyzerApiSettings();
     this.config = cfg;
-    if (!cfg.enabled) return this.stop();
+    // Automated tests must not take the port and swallow real analyzer results.
+    if (!cfg.enabled || e2eFolder()) return this.stop();
     if (this.server) return this.status();
     this.server = http.createServer((req, res) => this.handle(req, res));
     this.server.on('error', (err: any) => console.error('[analyzer-api-server]', err?.message || err));

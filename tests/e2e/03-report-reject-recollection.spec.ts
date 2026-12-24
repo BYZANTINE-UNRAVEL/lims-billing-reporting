@@ -8,7 +8,7 @@ test('reject waiting approval report to pending recollection', async () => {
     const mobile = `7${String(Date.now()).slice(-9)}`;
 
     await resetTransactionData(page);
-    await createBasicBill(page, patient, mobile, ['CBC']);
+    await createBasicBill(page, patient, mobile, ['Complete Blood Count']);
     await collectFirstPendingBill(page, patient);
     await enterAndSubmitFirstReport(page, patient);
 

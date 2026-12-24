@@ -1,4 +1,7 @@
 import { _electron as electron, expect, Page } from '@playwright/test';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export const projectRoot = process.env.LIMS_E2E_PROJECT_ROOT ? path.resolve(process.env.LIMS_E2E_PROJECT_ROOT) : path.resolve(__dirname, '../..');
@@ -19,30 +22,93 @@ const menuIdMap: Record<string, string> = {
   'Settings & Backup': 'settings'
 };
 
-export async function launchLims() {
+type LimsApp = Awaited<ReturnType<typeof electron.launch>>;
+/** Test folders still in use, by running app. */
+const testDirs = new Map<LimsApp, string>();
+const madeDirs = new Set<string>();
+process.on('exit', () => { for (const dir of madeDirs) try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+
+/** A new empty folder for one launch. The marker is what lets LIMS start and reset there (electron-main/services/e2e-folder.ts). */
+export function makeTestDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lims-e2e-'));
+  madeDirs.add(dir);
+  fs.writeFileSync(path.join(dir, 'lims-e2e-folder.txt'), 'Temporary LIMS test data. Safe to delete.\n');
+  return dir;
+}
+
+export async function removeTestDir(dir: string) {
+  if (!madeDirs.has(dir)) throw new Error(`Not a folder made by this test run: ${dir}`);
+  // Windows frees the files a moment after the app ends.
+  await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  madeDirs.delete(dir);
+}
+
+/** LIMS needs this computer's licence. Only that small file is copied, never lab data. */
+export function copyLicence(userDataDir: string) {
+  const source = process.env.LIMS_E2E_LICENCE || path.join(process.env.APPDATA || '', 'lims-billing-reporting', 'licence.lic');
+  if (!fs.existsSync(source)) throw new Error(`No LIMS licence for this computer at ${source}. Set LIMS_E2E_LICENCE to the licence file.`);
+  fs.mkdirSync(userDataDir, { recursive: true });
+  fs.copyFileSync(source, path.join(userDataDir, 'licence.lic'));
+}
+
+/** An older build ignores the test folder and would open the real data, so it is never started. */
+export function electronMainFile() {
   const electronMain = path.join(projectRoot, 'dist-electron', 'main.js');
-  const electronApp = await electron.launch({
-    args: [electronMain],
-    cwd: projectRoot,
-    env: { ...process.env, LIMS_E2E: '1' }
-  });
+  const guard = path.join(projectRoot, 'dist-electron', 'services', 'e2e-folder.js');
+  if (!fs.existsSync(guard) || !fs.readFileSync(electronMain, 'utf8').includes('./services/e2e-folder')) {
+    throw new Error('dist-electron is an older build without the test folder guard. Run "npm run build:electron" first.');
+  }
+  return electronMain;
+}
+
+/** Starts LIMS on its own new temporary folder; closeLims removes it. */
+export async function launchLims() {
+  const electronMain = electronMainFile();
+  const testDir = makeTestDir();
+  let electronApp: LimsApp | undefined;
+  try {
+    copyLicence(path.join(testDir, 'userData'));
+    electronApp = await electron.launch({
+      args: [electronMain],
+      cwd: projectRoot,
+      env: { ...process.env, LIMS_E2E: '1', LIMS_E2E_DIR: testDir } as Record<string, string>
+    });
+    testDirs.set(electronApp, testDir);
+    const page = await firstLimsPage(electronApp);
+    // Tests press SMS, WhatsApp and PDF: do not open other programs on this computer.
+    await electronApp.evaluate(({ shell }) => { shell.openExternal = async () => {}; shell.openPath = async () => ''; });
+    return { electronApp, page, testDir };
+  } catch (error) {
+    if (electronApp) await closeLims(electronApp); else await removeTestDir(testDir);
+    throw error;
+  }
+}
+
+export async function firstLimsPage(electronApp: LimsApp) {
   const page = await electronApp.firstWindow();
   page.setDefaultTimeout(20_000);
   await page.waitForLoadState('domcontentloaded');
   await page.waitForFunction(() => !!(window as any).limsApi, undefined, { timeout: 30_000 });
   await page.waitForTimeout(1200);
+  // New data is not encrypted yet, so LIMS always offers that first.
+  await page.getByTestId('data-protection').getByRole('button', { name: 'Later' }).click();
   await dismissExitDialog(page);
-  return { electronApp, page };
+  return page;
 }
 
-export async function closeLims(electronApp: Awaited<ReturnType<typeof electron.launch>>) {
+export async function closeLims(electronApp: LimsApp) {
   try {
     const proc = electronApp.process();
-    if (proc && !proc.killed) {
-      proc.kill();
+    if (proc && proc.exitCode === null && !proc.killed) {
+      // On Windows proc is only the shell around Electron; end LIMS itself too, or it stays open.
+      if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true });
+      else proc.kill();
       await new Promise(resolve => setTimeout(resolve, 500));
     }
   } catch {}
+  const testDir = testDirs.get(electronApp);
+  testDirs.delete(electronApp);
+  if (testDir) await removeTestDir(testDir);
 }
 
 export async function dismissExitDialog(page: Page) {

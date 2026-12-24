@@ -8,7 +8,7 @@ test('approved report delivery actions update reporting log', async () => {
     const mobile = `6${String(Date.now()).slice(-9)}`;
 
     await resetTransactionData(page);
-    await createBasicBill(page, patient, mobile, ['CBC']);
+    await createBasicBill(page, patient, mobile, ['Complete Blood Count']);
     await collectFirstPendingBill(page, patient);
     await enterAndSubmitFirstReport(page, patient);
     await approveFirstWaitingReport(page, patient);

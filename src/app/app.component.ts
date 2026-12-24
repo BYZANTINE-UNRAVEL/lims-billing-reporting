@@ -693,7 +693,7 @@ export class AppComponent implements OnInit, OnDestroy {
       },
       resetWorkflowData: async () => {
         if (!window.limsApi?.resetWorkflowData) return { ok: false, error: 'resetWorkflowData API is not available' };
-        const result = await window.limsApi.resetWorkflowData();
+        const result = await window.limsApi.resetWorkflowData({ testFolderOnly: true });
         this.clearBillSession();
         await this.reload();
         this.setElectronDirty(false);

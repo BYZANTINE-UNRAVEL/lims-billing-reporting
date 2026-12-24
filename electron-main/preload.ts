@@ -212,7 +212,7 @@ contextBridge.exposeInMainWorld('limsApi', {
   importBackup: () => ipcRenderer.invoke('backup:import'),
   validateBackup: (filePath: string) => ipcRenderer.invoke('backup:validate', filePath),
   restoreBackup: (filePath: string, unlock?: { code?: string; unlockFile?: boolean }) => ipcRenderer.invoke('backup:restore', filePath, unlock || {}),
-  resetWorkflowData: () => ipcRenderer.invoke('debug:reset-workflow-data'),
+  resetWorkflowData: (opts?: { testFolderOnly?: boolean }) => ipcRenderer.invoke('debug:reset-workflow-data', opts),
   getDataDir: () => ipcRenderer.invoke('paths:data-dir'),
   getReportsDir: () => ipcRenderer.invoke('paths:reports-dir'),
   chooseDirectory: (title?: string) => ipcRenderer.invoke('paths:choose-dir', title),
