@@ -1,10 +1,10 @@
 import { expect, Locator, Page, test } from '@playwright/test';
-import { closeLims, dismissExitDialog, launchLims, openMenu, resetTransactionData } from './lims-test-utils';
+import { createBasicBill, closeLims, dismissExitDialog, launchLims, openMenu, resetTransactionData } from './lims-test-utils';
 
 type AnyRow = Record<string, any>;
 
 test.describe.serial('blueprint workflow: billing registration -> requests -> collection -> reporting', () => {
-  test('billing starts at Registration, then patient registration, request approval, cancel pending collection, in-house collection, reporting approval', async () => {
+  test('billing starts with the patient, then tests and payment, request approval, cancel pending collection, in-house collection, reporting approval', async () => {
     const { electronApp, page } = await launchLims();
     try {
       await resetTransactionData(page);
@@ -13,7 +13,7 @@ test.describe.serial('blueprint workflow: billing registration -> requests -> co
       const mobile = uniqueMobile('91');
       const tests = await chooseBillableTests(page, 1);
 
-      await createBillFromBillingFirstRegistrationStep(page, patient, mobile, tests);
+      await createBillOnScreen(page, patient, mobile, tests);
       await expectPendingRequestOnlyApprove(page, patient);
 
       await approveRequest(page, patient);
@@ -45,7 +45,7 @@ test.describe.serial('blueprint workflow: billing registration -> requests -> co
       const mobile = uniqueMobile('92');
       const tests = await chooseBillableTests(page, 1);
 
-      await createBillFromBillingFirstRegistrationStep(page, patient, mobile, tests);
+      await createBillOnScreen(page, patient, mobile, tests);
       await approveRequest(page, patient);
       await startCollectionAndSave(page, patient, 'INHOUSE');
 
@@ -76,7 +76,7 @@ test.describe.serial('blueprint workflow: billing registration -> requests -> co
       const mobile = uniqueMobile('93');
       const tests = await chooseBillableTests(page, 1);
 
-      await createBillFromBillingFirstRegistrationStep(page, patient, mobile, tests);
+      await createBillOnScreen(page, patient, mobile, tests);
       await approveRequest(page, patient);
       await startCollectionAndSave(page, patient, 'OUTSOURCE');
 
@@ -107,7 +107,7 @@ test.describe.serial('blueprint workflow: billing registration -> requests -> co
       const mobile = uniqueMobile('94');
       const tests = await chooseBillableTests(page, 1);
 
-      await createBillFromBillingFirstRegistrationStep(page, patient, mobile, tests);
+      await createBillOnScreen(page, patient, mobile, tests);
       await approveRequest(page, patient);
       await startCollectionAndSave(page, patient, 'INHOUSE');
 
@@ -191,12 +191,6 @@ async function expectNoVisibleText(page: Page, text: RegExp | string, scope?: Lo
   }
 }
 
-async function fillVisibleInput(page: Page, locator: Locator, value: string, label: string) {
-  const input = await firstVisible(locator, label);
-  await input.scrollIntoViewIfNeeded().catch(() => {});
-  await input.fill(value);
-}
-
 async function selectVisibleOption(locator: Locator, option: string | { label?: string; value?: string }) {
   const select = await firstVisible(locator, 'select');
   await select.selectOption(option).catch(async () => {
@@ -205,53 +199,9 @@ async function selectVisibleOption(locator: Locator, option: string | { label?: 
   });
 }
 
-async function createBillFromBillingFirstRegistrationStep(page: Page, patientName: string, mobile: string, tests: string[]) {
-  await openMenu(page, 'Billing');
-
-  // This is the important first step in Billing: Registration comes before Patient Registration.
-  await expectVisibleText(page, /Step 1/i);
-  await expectVisibleText(page, /^Registration$/i);
-  await selectVisibleOption(page.locator('.registration-type-field select, select').filter({ hasText: /Walk-in|Referral|Camp|Insurance/i }), { label: 'Walk-in' });
-  await clickVisibleButton(page, /^Continue$/i);
-
-  await expectVisibleText(page, /Patient Registration/i);
-  await clickVisibleButton(page, /New Patient/i).catch(() => {});
-  await fillVisibleInput(page, page.locator('input[placeholder="Enter patient name"]'), patientName, 'patient name');
-  await selectVisibleOption(page.locator('.gender-field select'), { label: 'Male' });
-  await fillVisibleInput(page, page.locator('.age-combo-field input[type="number"]'), '32', 'age');
-  await fillVisibleInput(page, page.locator('input[placeholder="Enter mobile number"]'), mobile, 'mobile');
-  await clickVisibleButton(page, /^Continue$/i);
-
-  await expectVisibleText(page, /Select Items|Search tests or profiles/i);
-  for (const testName of tests) await addBillableItem(page, testName);
-
-  await clickVisibleButton(page, /Continue to Payment/i);
-  await expectVisibleText(page, /Payment & Receipt|Create Bill/i);
-  await clickVisibleButton(page, /Create Bill/i);
-
+async function createBillOnScreen(page: Page, patientName: string, mobile: string, tests: string[]) {
+  await createBasicBill(page, patientName, mobile, tests);
   await waitForApiRow(page, 'listBills', row => String(row.patient_name || row.patient?.name || '').includes(patientName), 30_000);
-}
-
-async function addBillableItem(page: Page, testName: string) {
-  const search = await firstVisible(
-    page.locator('input[name="billItemSearch"], input[placeholder="Search tests or profiles..."], input[placeholder*="Search tests"]'),
-    'bill item search'
-  );
-  await search.click();
-  await search.fill(testName);
-  await page.waitForTimeout(500);
-  await search.press('Enter');
-  await page.waitForTimeout(700);
-
-  const selected = page.locator('.selected-test-row, .selected-compact-row, .selected-name').filter({ hasText: new RegExp(escapeRegExp(testName), 'i') }).first();
-  if (await selected.isVisible({ timeout: 1000 }).catch(() => false)) return;
-
-  const result = page.locator('.template-result-row, [data-testid="bill-item-suggestion"], .suggestion-row').filter({ hasText: new RegExp(escapeRegExp(testName), 'i') }).first();
-  if (await result.isVisible({ timeout: 2000 }).catch(() => false)) {
-    await result.click({ force: true });
-    await page.waitForTimeout(700);
-  }
-  await expect(selected).toBeVisible({ timeout: 10_000 });
 }
 
 async function openLabWorkflow(page: Page, workflow: 'Requests' | 'Collection' | 'Reporting' | 'Logs', nested?: string) {

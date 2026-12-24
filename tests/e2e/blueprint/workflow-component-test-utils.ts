@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import { dismissExitDialog, openMenu } from '../lims-test-utils';
+import { createBasicBill, dismissExitDialog, openMenu } from '../lims-test-utils';
 
 type AnyRow = Record<string, any>;
 export type CollectionMode = 'INHOUSE' | 'OUTSOURCE' | 'BOTH';
@@ -95,18 +95,6 @@ export async function expectNoVisibleText(page: Page, text: RegExp | string, sco
   }
 }
 
-export async function expectBillingRegistrationStepOne(page: Page) {
-  await openMenu(page, 'Billing');
-
-  // The app does not need visible text assertions for "Step 1"; CSS can hide/squeeze that small label.
-  // This asserts the real component structure: Billing starts on Registration before Patient Registration.
-  await expect(page.locator('.registration-flow-stepper .step-tab').nth(0)).toContainText(/Step\s*1[\s\S]*Registration/i);
-  await expect(page.locator('.registration-flow-stepper .step-tab').nth(1)).toContainText(/Step\s*2[\s\S]*Patient Registration/i);
-  await expect(page.locator('.registration-flow-stepper .step-tab.active')).toContainText(/Registration/i);
-  await expect(page.locator('.registration-step')).toBeVisible({ timeout: 20_000 });
-  await expect(page.locator('.patient-step')).toBeHidden({ timeout: 5_000 });
-}
-
 export async function chooseBillableTests(page: Page, count: number): Promise<string[]> {
   const tests = await api<AnyRow[]>(page, 'listTests', true);
   const names = tests
@@ -118,62 +106,8 @@ export async function chooseBillableTests(page: Page, count: number): Promise<st
 }
 
 export async function createBillViaBillingUi(page: Page, patientName: string, mobile: string, tests?: string[]) {
-  const selectedTests = tests?.length ? tests : await chooseBillableTests(page, 1);
-  await expectBillingRegistrationStepOne(page);
-
-  await selectVisibleOption(page.locator('.registration-type-field select'), { label: 'Walk-in' });
-  await clickVisibleButton(page, /^Continue$/i);
-
-  await expect(page.locator('.patient-step')).toBeVisible({ timeout: 20_000 });
-  await expectVisibleText(page, /Patient Registration/i);
-  await maybeClickVisibleButton(page, /New Patient/i);
-  await fillVisibleInput(page.locator('input[placeholder="Enter patient name"]'), patientName, 'patient name');
-  await selectVisibleOption(page.locator('.gender-field select'), { label: 'Male' });
-  await fillVisibleInput(page.locator('.age-combo-field input[type="number"]'), '32', 'age');
-  await fillVisibleInput(page.locator('input[placeholder="Enter mobile number"]'), mobile, 'mobile');
-  await clickVisibleButton(page, /^Continue$/i);
-
-  await expect(page.locator('.items-step')).toBeVisible({ timeout: 20_000 });
-  await expectVisibleText(page, /Search tests or profiles/i);
-  for (const testName of selectedTests) await addBillableItem(page, testName);
-
-  await clickVisibleButton(page, /Continue to Payment/i);
-  await expect(page.locator('.payment-step')).toBeVisible({ timeout: 20_000 });
-  await expectVisibleText(page, /Payment & Receipt|Create Bill/i);
-  await clickVisibleButton(page, /Create Bill/i);
-
+  await createBasicBill(page, patientName, mobile, tests?.length ? tests : await chooseBillableTests(page, 1));
   await waitForApiRow(page, 'listBills', row => String(row.patient_name || row.patient?.name || '').includes(patientName), 30_000);
-}
-
-async function addBillableItem(page: Page, testName: string) {
-  const escaped = escapeRegExp(testName);
-  const search = await firstVisible(
-    page.locator('input[name="billItemSearch"], input[placeholder="Search tests or profiles..."], input[placeholder*="Search tests"], input[aria-label*="Search"]'),
-    'bill item search'
-  );
-
-  // Item add is a simple autocomplete/card selection. Do not wait for or accept dialogs here.
-  await search.click();
-  await search.fill('');
-  await search.fill(testName);
-
-  const selected = page
-    .locator('.selected-test-row, .selected-compact-row, .selected-name, .selected-item-card')
-    .filter({ hasText: new RegExp(escaped, 'i') })
-    .first();
-
-  if (await selected.isVisible({ timeout: 750 }).catch(() => false)) return;
-
-  const suggestion = page
-    .locator('.template-result-row, [data-testid="bill-item-suggestion"], .suggestion-row, .mat-mdc-option, mat-option, .bill-item-card, .suggestion-card')
-    .filter({ hasText: new RegExp(escaped, 'i') })
-    .first();
-
-  await expect(suggestion, `Expected visible billing item suggestion/card for ${testName}`).toBeVisible({ timeout: 10_000 });
-  await suggestion.scrollIntoViewIfNeeded().catch(() => {});
-  await suggestion.click();
-
-  await expect(selected, `Expected ${testName} to be added to selected bill items`).toBeVisible({ timeout: 10_000 });
 }
 
 export async function openLabWorkflow(page: Page, workflow: 'Requests' | 'Collection' | 'Reporting' | 'Logs', nested?: string) {
@@ -347,12 +281,6 @@ export async function waitForApiRow(page: Page, method: string, predicate: (row:
     const rows = await api<AnyRow[]>(page, method, ...args);
     return rows.some(predicate);
   }, { timeout, intervals: [500, 1000, 1500] }).toBeTruthy();
-}
-
-async function fillVisibleInput(locator: Locator, value: string, label: string) {
-  const input = await firstVisible(locator, label);
-  await input.scrollIntoViewIfNeeded().catch(() => {});
-  await input.fill(value);
 }
 
 async function selectVisibleOption(locator: Locator, option: string | { label?: string; value?: string }) {

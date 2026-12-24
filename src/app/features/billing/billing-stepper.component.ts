@@ -1,37 +1,27 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, HostListener, OnDestroy, OnInit, Output, ViewChild, signal } from '@angular/core';
+import { Component, EventEmitter, HostListener, OnDestroy, OnInit, Output, QueryList, ViewChild, ViewChildren, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { MatCardModule } from '@angular/material/card';
-import { MatAutocompleteModule } from '@angular/material/autocomplete';
-import { MatInputModule } from '@angular/material/input';
-import { MatFormFieldModule } from '@angular/material/form-field';
-import { MatIconModule } from '@angular/material/icon';
-import { MatCheckboxModule } from '@angular/material/checkbox';
-import { MatTableModule } from '@angular/material/table';
-import { MatButtonModule } from '@angular/material/button';
+import { MatAutocompleteModule, MatAutocompleteTrigger } from '@angular/material/autocomplete';
 import { DragDropModule, CdkDragDrop, moveItemInArray } from '@angular/cdk/drag-drop';
 import { DateTimeSettingsService } from '../../shared/date-time-settings.service';
 import { WhatsAppContactPromptComponent } from '../../shared/whatsapp-contact-prompt.component';
 import { RecordStampComponent } from '../../shared/record-stamp.component';
+import { IconComponent } from '../../shared/icon.component';
+import { LoginService, NeedDirective, plainError } from '../../shared/login.service';
+
+type PayMode = 'Cash' | 'UPI' | 'Card' | 'Bank';
+/** typed: the amount was entered by hand, so the cash received does not change it. */
+type PayRow = { mode: PayMode | ''; amount: string; typed: boolean };
 
 @Component({
   selector: 'app-billing-stepper',
   standalone: true,
-  imports: [CommonModule, RecordStampComponent, FormsModule, MatCardModule, MatAutocompleteModule, MatInputModule, MatFormFieldModule, MatIconModule, MatCheckboxModule, MatTableModule, MatButtonModule, DragDropModule, WhatsAppContactPromptComponent],
+  imports: [CommonModule, RecordStampComponent, FormsModule, MatAutocompleteModule, DragDropModule, WhatsAppContactPromptComponent, IconComponent, NeedDirective],
   templateUrl: './billing-stepper.component.html',
-  styleUrls: [
-    './billing-patient-legacy.component.scss',
-    './billing-patient-shell.component.scss',
-    './billing-patient-compact.component.scss',
-    './billing-registration.component.scss',
-    './billing-items-selection.component.scss',
-    './billing-items-search.component.scss',
-    './billing-items-selected.component.scss',
-    './billing-actions.component.scss',
-    './billing-payment.component.scss'
-  ]
+  styleUrl: './billing-stepper.component.scss'
 })
 export class BillingStepperComponent implements OnInit, OnDestroy {
+  @ViewChildren(MatAutocompleteTrigger) private searchLists?: QueryList<MatAutocompleteTrigger>;
   @ViewChild(WhatsAppContactPromptComponent) private whatsAppPrompt?: WhatsAppContactPromptComponent;
   tests: any[] = [];
   profiles: any[] = [];
@@ -42,10 +32,39 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   private lastConsultantIdForRates: number | null = null;
   @Output() billCreated = new EventEmitter<any>();
   @Output() billCleared = new EventEmitter<void>();
+  @Output() newBill = new EventEmitter<void>();
+  @Output() backToList = new EventEmitter<void>();
   @Output() errorOccurred = new EventEmitter<string>();
 
-  step = signal(1);
-  patientDetailSection = signal<'basic' | 'contact' | 'other'>('basic');
+  readonly login = inject(LoginService);
+  /** 1 = patient and referrer, 2 = tests and payment. */
+  step = signal<1 | 2>(1);
+  patientModalOpen = signal(false);
+  patientError = signal('');
+  private patientBefore: any = null;
+  private ageTyped = false;
+  keysOpen = signal(false);
+  todayPatients = signal<any[]>([]);
+  removedLine = signal<{ item: any; index: number } | null>(null);
+  savedNotice = signal<{ id: number; title: string; text: string } | null>(null);
+  private lastSavedId = 0;
+  private savedSnapshot = '';
+  private patientSearchTimer: any = null;
+  private patientSearchSeq = 0;
+  private patientSearchedFor = '';
+  private consultantSearchSeq = 0;
+  /** Text the item list was read for, and an Enter pressed before that list arrived. */
+  private resultsFor = '';
+  private enterWaiting = false;
+  readonly payModes: PayMode[] = ['Cash', 'UPI', 'Card', 'Bank'];
+  payRows: PayRow[] = [{ mode: '', amount: '', typed: false }];
+  cashGiven = '';
+  readonly genderOptions = ['Male', 'Female', 'Other', 'Transgender', 'Non-binary', 'Not disclosed'];
+  readonly billKeys: [string, string][] = [
+    ['F1', 'Show these keys'], ['F2', 'Patient search'], ['Alt+N', 'New patient'], ['F3', 'Test search'], ['F7', 'Bill discount'], ['F8', 'New bill'],
+    ['F9', 'Next, then save the bill and take the payment'], ['F10', 'Payment amount'], ['Alt+1', 'Pay by cash'], ['Alt+2', 'Pay by UPI'], ['Alt+3', 'Pay by card'],
+    ['Alt+4', 'Pay later'], ['Alt+S', 'Split payment'], ['Ctrl+P', 'Print this bill, or the last one saved'], ['Ctrl+Z', 'Bring back the test just removed'], ['Esc', 'Close the pop-up or list']
+  ];
   creating = signal(false);
   billingPatientResults = signal<any[]>([]);
   consultantResults = signal<any[]>([]);
@@ -55,18 +74,10 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   billPrintChoice = signal<{ open: boolean; billId: number | null; receiptCount: number }>({ open: false, billId: null, receiptCount: 0 });
   deleteReceiptChoice = signal<{ open: boolean; receipt: any | null }>({ open: false, receipt: null });
   receiptReviewPrompt = signal<{ open: boolean; message: string }>({ open: false, message: '' });
-  duplicateMobileModal = signal<{ open: boolean; mobile: string; patients: any[]; proceedAfter: boolean }>({ open: false, mobile: '', patients: [], proceedAfter: false });
+  duplicateMobileModal = signal<{ open: boolean; mobile: string; patients: any[] }>({ open: false, mobile: '', patients: [] });
   duplicateMobileBypass = '';
-  selectedPatientMobileFromSearch = '';
-  mobileEditedManually = false;
   duplicateMobileCheckToken = 0;
   patientBillQuery = '';
-  patientSearchField: 'NAME' | 'MOBILE' | 'PATIENT_ID' = 'NAME';
-  readonly patientSearchFieldOptions: { value: 'NAME' | 'MOBILE' | 'PATIENT_ID'; label: string }[] = [
-    { value: 'NAME', label: 'Name' },
-    { value: 'MOBILE', label: 'Mobile No' },
-    { value: 'PATIENT_ID', label: 'Patient ID' },
-  ];
   billSearch = '';
   billItemResultsCache: any[] = [];
   suggestedBillItemCardsCache: any[] = [];
@@ -75,14 +86,11 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   private billItemSearchTimer: any = null;
   private billItemSearchSeq = 0;
   private catalogByKey = new Map<string, any>();
-  pendingBillItemSelections: any[] = [];
   private lastPointerBillItemToggleKey = '';
   private lastPointerBillItemToggleAt = 0;
   searchOpen = false;
-  showBillItemSuggestions = true;
   billItemActiveIndex = 0;
   private lastBillItemTapAt = 0;
-  billItemResultColumns: string[] = ['select', 'name', 'mrp', 'action'];
   bill: any = this.emptyBill();
   editingBillId: number | null = null;
   editingBillNo = '';
@@ -160,7 +168,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     return this.smartSuggestions(true);
   }
 
-
   billItemSearchResults() {
     if (!this.hasBillSearch()) return [];
     return this.smartSuggestions(true).slice(0, 20);
@@ -189,7 +196,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
         if (this.isBillItemLineLocked(item)) return true;
         return !visibleKeys.has(`${item.item_type}:${item.item_id}`);
       });
-      this.pendingBillItemSelections = this.pendingBillItemSelections.filter((item: any) => !visibleKeys.has(this.billItemKey(item)));
       this.scheduleCommissionPreview();
       this.billSearch = query;
       this.searchOpen = this.hasBillSearch();
@@ -200,7 +206,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
       if (!this.isBillItemAlreadyAdded(row)) {
         const key = this.billItemKey(row);
         this.addItem(row.itemType, row, false);
-        this.pendingBillItemSelections = [...this.pendingBillItemSelections.filter(item => this.billItemKey(item) !== key), row];
         this.rememberRecent(key);
       }
     }
@@ -217,13 +222,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.toggleBillItemSelection(value);
   }
 
-  onBillItemResultCheckboxClick(event: Event, value: any) {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!this.billItemTapAllowed()) return;
-    this.toggleBillItemSelection(value);
-  }
-
   trackBillItemSuggestion = (_index: number, value: any) => this.billItemKey(value);
 
   onBillItemResultActionClick(event: Event, value: any) {
@@ -233,27 +231,11 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.toggleBillItemSelection(value);
   }
 
-  clearBillItemSearch() {
-    this.billSearch = '';
-    this.searchOpen = false;
-    this.showBillItemSuggestions = true;
-    this.billItemActiveIndex = 0;
-    this.rebuildBillItemCaches();
-  }
-
   setBillItemSearch(value: any) {
     this.billSearch = String(value || '').trim();
     this.searchOpen = this.hasBillSearch();
-    this.showBillItemSuggestions = !this.hasBillSearch();
     this.billItemActiveIndex = 0;
     this.scheduleBillItemCatalogRefresh();
-  }
-
-  openBillItemSearchOverlay() {
-    if (this.hasBillSearch()) {
-      this.searchOpen = true;
-      this.showBillItemSuggestions = false;
-    }
   }
 
   toggleBillItemFromResult(event: Event, value: any) {
@@ -269,13 +251,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     if (!this.isBillItemAlreadyAdded(value)) {
       this.addSuggestedBillItem(value);
     }
-  }
-
-  removeBillItemAt(index: number) {
-    const item = this.bill.items[index];
-    if (!item || this.isBillItemLineLocked(item)) return;
-    this.bill.items = this.bill.items.filter((_: any, idx: number) => idx !== index);
-    this.scheduleCommissionPreview();
   }
 
   dropSelectedBillItem(event: CdkDragDrop<any[]>) {
@@ -316,7 +291,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     const cleaned = String(value ?? '').replace(/,/g, '.').replace(/[^\d.]/g, '');
     const parts = cleaned.split('.');
     const normalized = parts.length <= 1 ? cleaned : (parts[0] + '.' + parts.slice(1).join(''));
-    item.price = normalized === '' || normalized === '.' ? 0 : Math.max(0, Number(normalized) || 0);
+    item.price = Math.max(0, Number(normalized) || 0) / (+item.quantity || 1);
     item.base_rate = item.price;
     item.mrp = item.price;
     // Do not call refreshCommissionPreview() while typing. It replaces bill.items
@@ -341,43 +316,10 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.onBillItemSearchInput();
   }
 
-  onBillItemSearchInput() {
-    this.searchOpen = this.hasBillSearch();
-    this.showBillItemSuggestions = !this.hasBillSearch();
-    this.billItemActiveIndex = 0;
-    this.scheduleBillItemCatalogRefresh();
-  }
-
-  onBillItemSearchKeydown(event: KeyboardEvent) {
-    const rows = this.billItemResultsCache;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      this.searchOpen = false;
-      return;
-    }
-    if (!rows.length) return;
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      this.billItemActiveIndex = Math.min(this.billItemActiveIndex + 1, rows.length - 1);
-      return;
-    }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      this.billItemActiveIndex = Math.max(this.billItemActiveIndex - 1, 0);
-      return;
-    }
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      const active = rows[this.billItemActiveIndex] || rows[0];
-      if (active) this.toggleBillItemSelection(active);
-    }
-  }
-
   openBillItemSuggestions() {
     this.billSearch = '';
     this.searchOpen = false;
     this.billItemActiveIndex = 0;
-    this.showBillItemSuggestions = true;
     this.scheduleBillItemCatalogRefresh(true);
   }
 
@@ -420,7 +362,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     return value.display_name || value.name || value.code || 'Single test';
   }
 
-
   markBillItemPointer(event: Event, value: any) {
     event.preventDefault();
     const key = this.billItemKey(value);
@@ -444,12 +385,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     return value.key || `${value.itemType}:${value.id}`;
   }
 
-  billItemKindLabel(value: any) {
-    if (!value) return '';
-    if (value.itemType === 'PROFILE') return `Profile · ${value.tests?.length || 0} tests`;
-    return `Single · ${value.code || value.shortName || value.display_name || value.name || 'Test'}`;
-  }
-
   isPendingBillItemSelected(value: any) {
     return this.isBillItemAlreadyAdded(value);
   }
@@ -463,34 +398,9 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.toggleBillItemSelection(value);
   }
 
-  toggleBillItemSelection(value: any) {
-    if (!value || this.isCancelledBill()) return;
-    const key = this.billItemKey(value);
-    if (!key) return;
-    if (this.isBillItemAlreadyAdded(value)) {
-      this.bill.items = this.bill.items.filter((i: any) => !(i.item_type === value.itemType && i.item_id === value.id));
-      this.pendingBillItemSelections = this.pendingBillItemSelections.filter(item => this.billItemKey(item) !== key);
-      this.scheduleCommissionPreview();
-    } else {
-      this.addItem(value.itemType, value, false);
-      this.pendingBillItemSelections = [...this.pendingBillItemSelections.filter(item => this.billItemKey(item) !== key), value];
-      this.rememberRecent(key);
-      this.scheduleCommissionPreview();
-    }
-    this.searchOpen = this.hasBillSearch();
-    this.rebuildBillItemCaches();
-  }
-
   onSuggestedBillItemAddClick(event: Event, value: any) {
     event.preventDefault();
     event.stopPropagation();
-    this.addSuggestedBillItem(value);
-  }
-
-  onSuggestedBillItemCardClick(event: Event, value: any) {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!this.billItemTapAllowed()) return;
     this.addSuggestedBillItem(value);
   }
 
@@ -500,7 +410,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     if (!value || !this.canAddBillItems() || this.isBillItemAlreadyAdded(value)) return;
     const key = this.billItemKey(value);
     this.addItem(value.itemType, value, false);
-    this.pendingBillItemSelections = [...this.pendingBillItemSelections.filter(item => this.billItemKey(item) !== key), value];
     this.rememberRecent(key);
     this.scheduleCommissionPreview();
     this.rebuildBillItemCaches();
@@ -518,7 +427,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     if (!value || !this.canAddBillItems() || this.isBillItemAlreadyAdded(value)) return;
     const key = this.billItemKey(value);
     this.addItem(value.itemType, value, false);
-    this.pendingBillItemSelections = [...this.pendingBillItemSelections.filter(item => this.billItemKey(item) !== key), value];
     this.rememberRecent(key);
     this.scheduleCommissionPreview();
     this.billSearch = '';
@@ -537,7 +445,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
 
   removePendingBillItem(value: any) {
     const key = this.billItemKey(value);
-    this.pendingBillItemSelections = this.pendingBillItemSelections.filter(item => this.billItemKey(item) !== key);
   }
 
   addPendingBillItems() {
@@ -556,7 +463,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     const re = new RegExp(`(${terms.map(t => this.escapeRegExp(this.escapeHtml(t))).join('|')})`, 'ig');
     return escaped.replace(re, '<mark class="reference-match-highlight">$1</mark>');
   }
-
 
   billableTests() { return this.tests.filter(t => Number(t.active ?? 1) === 1 && Number(t.billable ?? 1) === 1); }
   billableProfiles() { return this.profiles.filter(p => Number(p.active ?? 1) === 1 && Number(p.billable ?? 1) === 1); }
@@ -633,8 +539,11 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
       const list = Array.isArray(rows) ? rows : [];
       this.rememberCatalogRows(list);
       this.rebuildBillItemCachesFromCatalog(list);
+      this.resultsFor = q;
+      if (this.enterWaiting) this.addActiveItem();
     } catch {
       if (seq !== this.billItemSearchSeq) return;
+      this.enterWaiting = false;
       this.rebuildBillItemCachesFromCatalog([]);
     }
   }
@@ -687,7 +596,9 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   async ngOnInit() {
     this.showCurrentBillTime();
     this.billClockTimer = setInterval(() => this.showCurrentBillTime(), 10000);
+    void this.loadTodayPatients();
     await this.loadBillingMasters();
+    if (!this.editingBillId) this.focusOn('[data-testid=bill-patient-search]');
   }
 
   ngOnDestroy() {
@@ -696,6 +607,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     if (this.commissionPreviewTimer) clearTimeout(this.commissionPreviewTimer);
     if (this.consultantSearchTimer) clearTimeout(this.consultantSearchTimer);
     if (this.billItemSearchTimer) clearTimeout(this.billItemSearchTimer);
+    clearTimeout(this.patientSearchTimer);
     this.commissionPreviewTimer = null;
     this.consultantSearchTimer = null;
     this.billItemSearchTimer = null;
@@ -732,7 +644,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     // Select-bound fields must keep option casing (Mrs. / Male / Daughter of).
     // Uppercasing them blanks the <select> because option values no longer match.
     p.title = this.matchSelectOption(p.title, this.honorificOptions);
-    p.gender = this.matchSelectOption(p.gender, ['Male', 'Female', 'Other', 'Transgender', 'Non-binary', 'Not disclosed']);
+    p.gender = this.matchSelectOption(p.gender, this.genderOptions);
     p.relation_type = this.matchSelectOption(p.relation_type, this.relationOptions);
     if (!this.patientFieldsCapsEnabled()) return;
     const up = (v: any) => {
@@ -802,10 +714,11 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.consultantSearchTimer = setTimeout(() => void this.fetchConsultantResults(q), 180);
   }
   private async fetchConsultantResults(q: string) {
-    const api: any = window.limsApi;
+    const api: any = window.limsApi, seq = ++this.consultantSearchSeq;
     try {
       if (api.searchConsultants) {
         const result = await api.searchConsultants({ q, status: 'ACTIVE', page: 1, pageSize: 12 });
+        if (seq !== this.consultantSearchSeq) return;
         const rows = Array.isArray(result?.rows) ? result.rows : [];
         this.consultantResults.set(rows.map((c: any) => ({ ...c, _score: this.consultantSearchScore(c, q.toLowerCase()) }))
           .sort((a: any, b: any) => b._score - a._score || String(a.name).localeCompare(String(b.name))));
@@ -817,11 +730,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
       this.consultantResults.set(this.filteredConsultants(q));
       this.consultantSearchOpen = true;
     }
-  }
-  searchRegistrationReference() {
-    if (!this.requiresReference()) { this.applyRegistrationDefaults(); return; }
-    this.bill.consultant_id = null;
-    this.runConsultantAutocompleteSearch();
   }
   openRegistrationReferenceSearch() {
     this.registrationTypeOpen = false;
@@ -836,15 +744,12 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     }
     this.runConsultantAutocompleteSearch();
   }
-  openPatientConsultantSearch() {
-    this.registrationTypeOpen = false;
-    if (!this.patientEditable() || !this.requiresReference()) return;
-    this.runConsultantAutocompleteSearch();
-  }
   searchConsultantsForBilling() {
     this.searchPatientConsultantsForBilling();
   }
   clearConsultantResults() {
+    this.consultantSearchSeq++;
+    clearTimeout(this.consultantSearchTimer);
     this.consultantResults.set([]);
     this.consultantSearchOpen = false;
   }
@@ -869,7 +774,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     if (!this.editingBillId && configuredType) this.bill.referrer_type = configuredType;
     if (!this.bill.referrer_type) this.bill.referrer_type = configuredType || 'Walk-in';
     const configuredReferenceId = +(this.settings?.['billing.defaultReferenceId'] || 0);
-    if (this.requiresReference() && configuredReferenceId && !this.bill.consultant_id) {
+    if (!this.editingBillId && this.requiresReference() && configuredReferenceId && !this.bill.consultant_id) {
       void this.applyDefaultReference(configuredReferenceId);
     } else if (this.bill.consultant_id) {
       void this.ensureConsultantRates(+this.bill.consultant_id, true);
@@ -920,22 +825,12 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.syncRegistrationToPatientFields();
     this.scheduleCommissionPreview();
   }
-
-  onPatientReferrerTypeChanged() {
-    this.onRegistrationTypeChanged();
-  }
   openReferenceSearch() {
     this.openRegistrationReferenceSearch();
   }
-  selectFirstConsultantForBill(ev?: Event) {
-    ev?.preventDefault();
-    const first = this.consultantResults()[0];
-    if (first) this.selectConsultantForBill(first);
-    else this.clearConsultantResults();
-  }
   selectConsultantForBill(c: any) {
     if (c?.id && this.isWalkInRegistration()) this.bill.referrer_type = 'Referral';
-    const prevId = Number(this.bill.consultant_id || 0) || null;
+    const prevId = this.lastConsultantIdForRates;
     this.bill.consultant_id = c?.id ?? null;
     this.consultantQuery = c?.name || '';
     this.rememberConsultant(c);
@@ -947,10 +842,11 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   onConsultantAutocompleteSelection(event: any, c: any) {
     if (!event?.isUserInput || !c) return;
     this.selectConsultantForBill(c);
+    this.focusOn(this.hasPatient() ? '[data-testid=bill-next]' : '[data-testid=bill-patient-search]');
   }
   selectNoConsultantForBill() {
     this.bill.referrer_type = 'Walk-in';
-    const prevId = Number(this.bill.consultant_id || 0) || null;
+    const prevId = this.lastConsultantIdForRates;
     this.bill.consultant_id = null;
     this.consultantQuery = 'Self';
     this.clearConsultantResults();
@@ -1026,49 +922,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   emptyBill() {
     return { patient: { age_unit: 'YEARS', age_split: false }, referrer_type: 'Walk-in', consultant_id: null, items: [], receipts: [], discount_type: 'VALUE', discount_value: 0, round_mode: 'NONE', paid: 0, cash_received: 0, payment_mode: 'Cash', status: 'BILLED' };
   }
-
-  canGoItems() { return !this.billingValidationMessage(true); }
-  canGoPayment() { return this.canGoItems() && this.bill.items.length > 0; }
-
-  footerSecondaryLabel() {
-    if (this.step() === 1) return 'Cancel';
-    return 'Back';
-  }
-
-  footerPrimaryLabel() {
-    if (this.step() === 1) return 'Continue';
-    if (this.step() === 2) return 'Save & Continue';
-    if (this.step() === 3) return 'Continue to Payment';
-    if (this.isCancelledBill()) return 'Cancelled - Read Only';
-    if (this.creating()) return this.editingBillId ? 'Updating Bill...' : 'Creating Bill...';
-    return this.editingBillId ? 'Update Bill' : 'Create Bill';
-  }
-
-  footerSecondaryDisabled() {
-    return this.step() === 1 && this.isCancelledBill();
-  }
-
-  footerPrimaryDisabled() {
-    if (this.step() === 1) return !this.canGoRegistration();
-    if (this.step() === 2) return !this.canGoItems();
-    if (this.step() === 3) return !this.canGoPayment();
-    return this.isCancelledBill() || this.creating() || !this.canGoPayment();
-  }
-
-  onFooterSecondary() {
-    if (this.step() === 1) { this.resetBill(); return; }
-    if (this.step() === 2) { this.step.set(1); return; }
-    if (this.step() === 3) { this.step.set(2); return; }
-    this.step.set(3);
-  }
-
-  onFooterPrimary() {
-    if (this.footerPrimaryDisabled()) return;
-    if (this.step() === 1) { this.step.set(2); return; }
-    if (this.step() === 2) { this.attemptContinueFromPatient(); return; }
-    if (this.step() === 3) { this.step.set(4); return; }
-    this.createBill();
-  }
   matchesSearch(text: string, q: string) {
     if (!q) return true;
     const target = (text || '').toLowerCase();
@@ -1119,153 +972,11 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     return 'Smart match';
   }
 
-  onPatientLookupQueryChange(value: any) {
-    if (typeof value !== 'string') return;
-    this.patientBillQuery = value;
-    this.searchPatientsForBilling();
-  }
-
-  onPatientSearchFieldChange() {
-    this.searchPatientsForBilling();
-  }
-
-  patientSearchPlaceholder(): string {
-    switch (this.patientSearchField) {
-      case 'MOBILE': return 'Search by mobile no...';
-      case 'PATIENT_ID': return 'Search by patient ID...';
-      default: return 'Search by patient name...';
-    }
-  }
-
-  async searchPatientsForBilling() {
-    const q = String(this.patientBillQuery || '').trim();
-    if (q.length < 2) {
-      this.billingPatientResults.set([]);
-      return;
-    }
-    const api: any = window.limsApi;
-    if (api.searchPatients) {
-      const result = await api.searchPatients({ q, searchField: this.patientSearchField, page: 1, pageSize: 25 });
-      this.billingPatientResults.set(Array.isArray(result?.rows) ? result.rows : []);
-      return;
-    }
-    this.billingPatientResults.set(await window.limsApi.listPatients({ q, searchField: this.patientSearchField }));
-  }
-
-  clearPatientSearchResults() {
-    this.billingPatientResults.set([]);
-  }
-
-  focusPatientSearch() {
-    setTimeout(() => {
-      const input = document.querySelector<HTMLInputElement>('.top-patient-search input');
-      input?.focus();
-      this.searchPatientsForBilling();
-    });
-  }
-
-  startFreshPatient() {
-    if (!this.patientEditable()) return;
-    this.bill.patient = { age_unit: 'YEARS', age_split: false };
-    this.patientBillQuery = '';
-    this.billingPatientResults.set([]);
-    this.selectedPatientMobileFromSearch = '';
-    this.mobileEditedManually = false;
-    this.duplicateMobileBypass = '';
-    this.focusPatientSearch();
-  }
-
-  @HostListener('document:mousedown', ['$event'])
-  closePatientSearchOnOutsideClick(event: MouseEvent) {
-    const target = event.target as HTMLElement | null;
-    if (!target) return;
-    if (target.closest('.top-patient-search')) return;
-    if (target.closest('.template-search, .template-search-popover, .template-chips, .template-suggested')) {
-      this.clearPatientSearchResults();
-      return;
-    }
-    if (target.closest('.mat-mdc-autocomplete-panel, .mat-autocomplete-panel, .cdk-overlay-pane, .cdk-overlay-container')) return;
-    this.clearPatientSearchResults();
-    this.searchOpen = false;
-  }
-  selectPatientForBill(p: any) {
-    this.bill.patient = this.normalizePatient(p);
-    this.applyPatientFieldsCapsUi();
-    this.syncAgeText();
-    this.patientBillQuery = this.patientSearchLabel(p);
-    this.billingPatientResults.set([]);
-    this.duplicateMobileModal.set({ open: false, mobile: '', patients: [], proceedAfter: false });
-    // Existing-patient selection is already intentional. Do not show the duplicate-mobile review modal again
-    // unless the user manually changes the mobile number field after selection.
-    this.selectedPatientMobileFromSearch = this.normalizeMobile(p.mobile);
-    this.mobileEditedManually = false;
-    this.duplicateMobileBypass = this.selectedPatientMobileFromSearch;
-  }
-
   onPatientAutocompleteSelection(event: any, p: any) {
-    if (!event?.isUserInput || !p) return;
-    this.selectPatientForBill(p);
-  }
-
-  onMobileEdited() {
-    const current = this.normalizeMobile(this.bill.patient?.mobile);
-    if (!this.selectedPatientMobileFromSearch || current !== this.selectedPatientMobileFromSearch) {
-      this.mobileEditedManually = true;
-      this.duplicateMobileBypass = '';
-    }
+    if (event?.isUserInput && p) this.selectPatientForBill(p);
   }
 
   normalizeMobile(value: any) { return String(value || '').replace(/\D+/g, ''); }
-
-  async checkMobileDuplicate(proceedAfter = false) {
-    const mobile = this.normalizeMobile(this.bill.patient?.mobile);
-    if (mobile.length < 6 || this.isCancelledBill()) return false;
-    // Only open the duplicate-patient review when the mobile number was entered/changed manually.
-    // Selecting an existing patient from the search box should fill silently and continue without a review popup.
-    if (this.selectedPatientMobileFromSearch && mobile === this.selectedPatientMobileFromSearch && !this.mobileEditedManually) return false;
-    if (this.duplicateMobileBypass === mobile && proceedAfter) return false;
-    const token = ++this.duplicateMobileCheckToken;
-    const api: any = window.limsApi;
-    let rows: any[] = [];
-    if (api.searchPatients) {
-      const result = await api.searchPatients({ q: mobile, searchField: 'MOBILE', page: 1, pageSize: 25 });
-      rows = Array.isArray(result?.rows) ? result.rows : [];
-    } else {
-      rows = await window.limsApi.listPatients(mobile);
-    }
-    if (token !== this.duplicateMobileCheckToken) return false;
-    const currentId = Number(this.bill.patient?.id || 0);
-    const matches = (rows || []).filter((p: any) => this.normalizeMobile(p.mobile) === mobile && Number(p.id || 0) !== currentId);
-    if (!matches.length) return false;
-    this.duplicateMobileModal.set({ open: true, mobile: this.bill.patient.mobile, patients: matches.slice(0, 8), proceedAfter });
-    return true;
-  }
-
-  async attemptContinueFromPatient() {
-    const validationError = this.billingValidationMessage(true);
-    if (validationError) { this.notify(validationError, 'error'); return; }
-    const blocked = await this.checkMobileDuplicate(true);
-    if (!blocked) this.step.set(3);
-  }
-
-  useDuplicatePatient(p: any) {
-    const proceedAfter = this.duplicateMobileModal().proceedAfter;
-    this.selectPatientForBill(p);
-    if (proceedAfter) this.step.set(3);
-  }
-
-  closeDuplicateMobileModal() {
-    this.duplicateMobileModal.set({ open: false, mobile: '', patients: [], proceedAfter: false });
-  }
-
-  proceedWithNewPatientDespiteDuplicate() {
-    const mobile = this.normalizeMobile(this.bill.patient?.mobile);
-    const proceedAfter = this.duplicateMobileModal().proceedAfter;
-    this.duplicateMobileBypass = mobile;
-    this.closeDuplicateMobileModal();
-    this.notify('Continuing with a new patient using the same mobile number.');
-    if (proceedAfter) this.step.set(3);
-  }
 
   toSuggestion(type: 'TEST' | 'PROFILE', x: any) {
     const meta = type === 'PROFILE'
@@ -1311,7 +1022,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     if (typeof anyEvent.stopImmediatePropagation === 'function') anyEvent.stopImmediatePropagation();
   }
 
-
   scheduleCommissionPreview() {
     if (this.commissionPreviewTimer) clearTimeout(this.commissionPreviewTimer);
     this.commissionPreviewTimer = setTimeout(() => this.refreshCommissionPreview(), 180);
@@ -1326,7 +1036,12 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
       if (seq !== this.commissionPreviewSeq) return;
       if (result?.items?.length === itemsSnapshot.length && this.bill.items.length === itemsSnapshot.length) {
         const resultByKey = new Map(result.items.map((item: any, idx: number) => [this.trackSelectedBillItem(idx, itemsSnapshot[idx]), item]));
-        this.bill.items = this.bill.items.map((item:any, idx:number) => ({ ...item, ...(resultByKey.get(this.trackSelectedBillItem(idx, item)) || {}) }));
+        this.bill.items = this.bill.items.map((item: any, idx: number) => {
+          const r: any = resultByKey.get(this.trackSelectedBillItem(idx, item));
+          if (!r) return item;
+          const { running_cost, extra_deduction, commission_amount, profit_amount, commission_profile_name, commission_rule_source } = r;
+          return { ...item, running_cost, extra_deduction, commission_amount, profit_amount, commission_profile_name, commission_rule_source };
+        });
       }
     } catch { /* commission preview is best-effort; backend recalculates on save */ }
   }
@@ -1337,7 +1052,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.rememberRecent(s.key);
     this.scheduleCommissionPreview();
     this.billSearch = '';
-    this.pendingBillItemSelections = [];
     this.searchOpen = false;
     this.rebuildBillItemCaches();
   }
@@ -1348,9 +1062,11 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
 
   private async addItemAsync(type: string, x: any, refreshPreview = true) {
     if (this.bill.items.some((i: any) => i.item_type === type && +i.item_id === +x.id)) return;
+    const bill = this.bill;
     const masterPrice = +x.price || 0;
     const cid = Number(this.bill?.consultant_id || 0);
     if (cid) await this.ensureConsultantRates(cid);
+    if (this.bill !== bill) return;
     if (this.bill.items.some((i: any) => i.item_type === type && +i.item_id === +x.id)) return;
     const resolved = this.resolveItemPrice(type, x.id, masterPrice);
     const item = {
@@ -1506,7 +1222,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.lastConsultantIdForRates = nextId;
     this.rebuildBillItemCaches();
   }
-  clearBillItems() { this.bill.items = []; this.pendingBillItemSelections = []; this.rebuildBillItemCaches(); this.scheduleCommissionPreview(); }
+  clearBillItems() { this.bill.items = []; this.rebuildBillItemCaches(); this.scheduleCommissionPreview(); }
 
   private loadRecentKeys() {
     try { return JSON.parse(localStorage.getItem('lims-recent-bill-items') || '[]') as string[]; }
@@ -1562,7 +1278,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     if (status === 'paid') return 'pay-paid';
     return 'pay-pending';
   }
-  receiptHeaderStatus() { if (this.isCancelledBill()) return 'Cancelled'; return this.receiptExcess() > 0 ? `Excess ₹${this.receiptExcess()}` : this.receiptDueOnly() > 0 ? `Due ₹${this.receiptDueOnly()}` : 'Paid in full'; }
 
   displayPatientName(p: any) {
     const name = [p?.title, p?.name].filter(Boolean).join(' ').trim();
@@ -1584,6 +1299,12 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
 
   normalizePatient(p: any) {
     const age_split = p?.age_split === undefined ? false : !!p.age_split;
+    const unit = String(p?.age_unit || this.parseAgeUnit(p?.age)).toUpperCase(), count = Math.floor(+(p?.age_value ?? this.parseAgeValue(p?.age)) || 0);
+    if (!age_split && unit !== 'YEARS' && count) {
+      // Ages kept as "6 months" or "10 days" show as years, months and days, never as that many years.
+      const days = unit === 'WEEKS' ? count * 7 : unit === 'DAYS' ? count : 0, months = unit === 'MONTHS' ? count : days > 31 ? Math.floor(days / 30) : 0;
+      return { ...p, age_split: true, age_unit: 'YEARS', age_value: Math.floor(months / 12), age_years: Math.floor(months / 12), age_months: months % 12, age_days: days > 31 ? days % 30 : days };
+    }
     const base = {
       ...p,
       age_unit: p?.age_unit || this.parseAgeUnit(p?.age) || 'YEARS',
@@ -1691,8 +1412,13 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     const years = this.clampInt(this.bill.patient?.age_value, 0, 150);
     return years || years === 0 ? this.formatAgeFromParts({ years, months: 0, days: 0 }, false) : '';
   }
+  /** No age typed. Blank stays blank; it is not 0 years. */
+  private ageBlank(p: any) {
+    return (p?.age_split ? [p.age_years, p.age_months, p.age_days] : [p?.age_value]).every(v => String(v ?? '').trim() === '');
+  }
   syncAgeText() {
     const p = this.bill.patient || {};
+    if (this.ageBlank(p)) return;
     if (p.age_split) {
       const parts = this.currentAgeParts();
       p.age_years = parts.years;
@@ -1752,7 +1478,10 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     d.setFullYear(d.getFullYear() - parts.years);
     d.setMonth(d.getMonth() - parts.months);
     d.setDate(d.getDate() - parts.days);
-    this.bill.patient.dob = d.toISOString().slice(0, 10);
+    // A date of birth that already gives this age is the real one: keep it.
+    const known = this.bill.patient.dob ? this.agePartsFromDob(this.bill.patient.dob) : null;
+    if (known && known.years === parts.years && (!split || (known.months === parts.months && known.days === parts.days))) { this.syncAgeText(); return; }
+    this.bill.patient.dob = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     // Re-normalize parts from the computed DOB so months/days stay calendar-accurate.
     const normalized = this.agePartsFromDob(this.bill.patient.dob);
     this.bill.patient.age_years = normalized.years;
@@ -1763,32 +1492,37 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.syncAgeText();
   }
   onSplitAgeInput(field: 'age_years' | 'age_months' | 'age_days') {
+    this.ageTyped = true;
     if (field === 'age_years') this.bill.patient.age_years = this.digitsOnlyWhileTyping(this.bill.patient.age_years);
     if (field === 'age_months') this.bill.patient.age_months = this.digitsOnlyWhileTyping(this.bill.patient.age_months);
     if (field === 'age_days') this.bill.patient.age_days = this.digitsOnlyWhileTyping(this.bill.patient.age_days);
     this.bill.patient.age_value = this.digitsOnlyWhileTyping(this.bill.patient.age_years);
     this.bill.patient.age_unit = 'YEARS';
     // Do not clamp/rewrite fields while typing — keep empty editable until blur.
-    this.bill.patient.age = this.formatAgeFromParts({
+    this.bill.patient.age = this.ageBlank(this.bill.patient) ? '' : this.formatAgeFromParts({
       years: this.clampInt(this.bill.patient.age_years, 0, 150),
       months: this.clampInt(this.bill.patient.age_months, 0, 11),
       days: this.clampInt(this.bill.patient.age_days, 0, 31)
     }, true);
   }
   onYearsOnlyAgeInput() {
+    this.ageTyped = true;
     this.bill.patient.age_value = this.digitsOnlyWhileTyping(this.bill.patient.age_value);
     this.bill.patient.age_years = this.bill.patient.age_value;
     this.bill.patient.age_months = 0;
     this.bill.patient.age_days = 0;
     this.bill.patient.age_unit = 'YEARS';
-    this.bill.patient.age = this.formatAgeFromParts({
+    this.bill.patient.age = this.ageBlank(this.bill.patient) ? '' : this.formatAgeFromParts({
       years: this.clampInt(this.bill.patient.age_value, 0, 150),
       months: 0,
       days: 0
     }, false);
   }
-  /** Clamp + sync DOB after the user leaves an age field. */
+  /** Clamp + sync DOB after the user typed an age. Only passing through the box changes nothing. */
   commitAgeFromFields() {
+    if (!this.ageTyped) return;
+    this.ageTyped = false;
+    if (this.ageBlank(this.bill.patient)) return;
     if (this.bill.patient?.age_split) {
       this.bill.patient.age_years = this.clampInt(this.bill.patient.age_years, 0, 150);
       this.bill.patient.age_months = this.clampInt(this.bill.patient.age_months, 0, 11);
@@ -1842,7 +1576,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     if (/\bbaby\s*boy\b|\bboy\b|\bson\b|\bmale\b|\bman\b/.test(h)) return 'Male';
     return '';
   }
-  genderAutoHint() { return !!this.inferGenderFromHonorific(this.bill.patient?.title); }
   onHonorificChanged() {
     // Keep selected option casing so the control does not go blank under fields-caps.
     this.bill.patient.title = this.matchSelectOption(this.bill.patient?.title, this.honorificOptions);
@@ -1856,10 +1589,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
       this.syncAgeText();
     }
     this.applyPatientFieldsCapsUi();
-  }
-  shouldShowGuardianSection() {
-    const h = String(this.bill.patient?.title || '').toLowerCase();
-    return this.isPatientFieldRequired('relation') || this.isPatientFieldRequired('guardian') || h.includes('baby') || h.includes('child') || ['master', 'kumari'].includes(h) || !!this.bill.patient?.relation_type || !!this.bill.patient?.guardian_name;
   }
   patientInitials() { const name = String(this.bill.patient?.name || '').trim(); return name ? name.split(/\s+/).slice(0,2).map(x => x[0]).join('').toUpperCase() : 'P'; }
   patientRelationLine() { return [this.bill.patient?.relation_type, this.bill.patient?.guardian_name].filter(Boolean).join(' '); }
@@ -1884,17 +1613,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
 
   absValue(value: any) { return Math.abs(Number(value || 0)); }
 
-  patientAgeGenderSummary() {
-    const age = this.formattedAgeDisplay() || this.bill?.patient?.age || '-';
-    let gender = this.bill?.patient?.gender || '-';
-    if (this.patientFieldsCapsEnabled() && gender && gender !== '-') gender = String(gender).toUpperCase();
-    return `${age} / ${gender}`;
-  }
-
-  registrationTypeSummary() {
-    return this.normalizedRegistrationType() || '-';
-  }
-
   referenceSummary() {
     if (this.isWalkInRegistration()) return 'Self';
     return this.selectedConsultantName() || String(this.consultantQuery || '').trim() || '-';
@@ -1908,8 +1626,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     if (this.isWalkInRegistration()) return '-';
     return this.bill?.consultant_id ? `REF${this.bill.consultant_id}` : '-';
   }
-
-  savedBillStatus(b: any) { if (String(b?.status || '').toUpperCase() === 'CANCELLED') return 'Cancelled'; const paid = +b?.paid || 0; const due = +b?.due || 0; const excess = Math.max(0, paid - (+b?.total || 0)); return paid <= 0 ? 'Pending' : excess > 0 ? 'Excess paid' : due > 0 ? 'Partial paid' : 'Paid'; }
   isCancelledBill() { return String((this.lastBill()?.status || this.bill?.status || '')).toUpperCase() === 'CANCELLED'; }
   cancelledDetails() { const b:any = this.lastBill() || this.bill || {}; const parts = []; if (b.cancelled_at) parts.push(`Cancelled: ${DateTimeSettingsService.dateTime(b.cancelled_at)}`); if (b.cancel_reason) parts.push(`Reason: ${b.cancel_reason}`); if (+b.refund_amount > 0) parts.push(`Refund: ₹${b.refund_amount} ${b.refund_mode || ''}`); return parts.join(' · '); }
 
@@ -1976,19 +1692,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     return 'Patient and consultant fields are locked because finished Quick Reporting items exist. Enable “Allow patient / consultant edits…” in Settings → Billing Config to unlock.';
   }
 
-  hasUnsavedWork() {
-    const patient = this.bill?.patient || {};
-    const hasPatient = ['patient_no', 'title', 'name', 'dob', 'age', 'age_value', 'age_unit', 'age_split', 'gender', 'relation_type', 'guardian_name', 'guardian_mobile', 'mobile', 'email', 'address', 'history']
-      .some(key => String(patient[key] ?? '').trim().length > 0);
-    const hasPaymentChanges =
-      Number(this.bill?.discount_value || 0) !== 0 ||
-      Number(this.bill?.paid || 0) !== 0 ||
-      Number(this.bill?.cash_received || 0) !== 0 ||
-      String(this.bill?.round_mode || 'NONE') !== 'NONE' ||
-      String(this.bill?.payment_mode || 'Cash') !== 'Cash';
-    return hasPatient || (this.bill?.items?.length || 0) > 0 || hasPaymentChanges || this.step() !== 1;
-  }
-
   private setBillDateEdit(value: any) {
     const m = DateTimeSettingsService.toInputDateTime(value).match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/);
     const hour24 = Number(m?.[2] || 0) % 24;
@@ -2016,20 +1719,15 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     return `${d.date} ${String(hour24).padStart(2, '0')}:${d.minute}`;
   }
 
-  billDatePreview(): string {
-    const d = this.billDateEdit;
-    const [y, mo, day] = d.date.split('-');
-    return d.date ? `${day}-${mo}-${y} ${String(d.hour).padStart(2, '0')}:${d.minute} ${d.meridiem}` : 'Choose a date';
-  }
-
   loadExistingBill(existing: any) {
     if (!existing) return;
     this.editingBillId = Number(existing.id || 0) || null;
     this.editingBillNo = existing.bill_no || '';
     this.setBillDateEdit(existing.bill_date);
+    this.closePatientModal();
     this.bill = {
       id: this.editingBillId,
-      patient: {
+      patient: this.normalizePatient({
         id: existing.patient_id,
         patient_no: existing.patient_no,
         title: existing.title || '',
@@ -2050,8 +1748,9 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
         email: existing.email || '',
         address: existing.address || '',
         history: existing.history || ''
-      },
+      }),
       consultant_id: existing.consultant_id || null,
+      consultant_name: existing.consultant_name || '',
       referrer_type: existing.referrer_type || (existing.consultant_id ? 'Referral' : 'Walk-in'),
       receipts: existing.receipts || [],
       items: (existing.items || []).map((i: any) => ({
@@ -2087,86 +1786,24 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
       refund_mode: existing.refund_mode || '',
       has_finished_quick_items: +existing.has_finished_quick_items === 1
     };
-    this.patientBillQuery = this.patientSearchLabel(this.bill.patient);
-    this.consultantQuery = this.selectedConsultantName();
+    this.clearPatientSearch();
+    this.lastConsultantIdForRates = Number(this.bill.consultant_id || 0) || null;
+    this.consultantQuery = existing.consultant_name || this.selectedConsultantName();
     this.applyRegistrationDefaults();
     // Bill rows store title/gender in the saved case (often MR. / MALE when fields caps is on).
     // Selects only show a match when the model equals an option value (Mr. / Male).
     this.applyPatientFieldsCapsUi();
-    this.billingPatientResults.set([]);
     this.searchOpen = false;
     this.lastBill.set(existing);
+    this.startSession();
+    this.savedSnapshot = this.snapshot();
     this.step.set(2);
   }
 
-  async createBill() {
-    if (this.isCancelledBill()) { this.notify('Cancelled bills are read-only and cannot be updated.', 'error'); return; }
-    const validationError = this.billingValidationMessage();
-    if (validationError) { this.notify(validationError, 'error'); return; }
-    if (!this.canGoPayment() || this.creating()) return;
-    if (this.billDateChanged && !this.billDateValue()) { this.notify('Choose the bill date.', 'error'); return; }
-    this.commitAgeFromFields();
-    this.applyPatientFieldsCapsUi();
-    this.creating.set(true);
-    try {
-      const wasEditing = !!this.editingBillId;
-      const payload: any = { ...this.bill, id: this.editingBillId, paid: 0, cash_received: 0 };
-      if (this.billDateChanged) payload.bill_date = this.billDateValue();
-      const b = this.editingBillId
-        ? await window.limsApi.updateBill(payload)
-        : await window.limsApi.createBill(payload);
-      this.editingBillId = Number(b.id);
-      this.editingBillNo = b.bill_no || '';
-      this.setBillDateEdit(b.bill_date);
-      this.bill.id = this.editingBillId;
-      this.bill.patient = {
-        ...this.bill.patient,
-        id: b.patient_id,
-        patient_no: b.patient_no || this.bill.patient.patient_no
-      };
-      this.bill.receipts = b.receipts || [];
-      this.bill.paid = 0;
-      this.bill.cash_received = 0;
-      this.bill.has_finished_quick_items = +b.has_finished_quick_items === 1;
-      if (Array.isArray(b.items)) {
-        const finishedByKey = new Map(
-          (b.items as any[]).map((i: any) => [`${String(i.item_type || '').toUpperCase()}:${+i.item_id || 0}`, +i.quick_finished === 1])
-        );
-        this.bill.items = (this.bill.items || []).map((item: any) => ({
-          ...item,
-          quick_finished: finishedByKey.get(`${String(item.item_type || '').toUpperCase()}:${+item.item_id || 0}`) || false
-        }));
-      }
-      this.lastBill.set(b);
-      this.billCreated.emit(b);
-      this.notify(wasEditing ? `Bill ${b.bill_no} updated successfully.` : `Bill ${b.bill_no} created successfully.`);
-      if (wasEditing) this.promptReceiptReviewIfNeeded(b);
-      // Stay on the current Billing step after save/update; do not auto-navigate.
-    } catch (error: any) {
-      const message = String(error?.message || error || 'Unable to save bill.');
-      const friendly = message.includes('discount_type')
-        ? 'The billing database needs the new discount columns. The app has an auto-migration for this; please restart the app once and try again.'
-        : message;
-      this.notify(friendly, 'error');
-      this.errorOccurred.emit(friendly);
-    } finally {
-      this.creating.set(false);
-    }
-  }
-
-
+  /** The due is always in view; only an overpaid bill needs a pop-up. */
   private promptReceiptReviewIfNeeded(b: any) {
-    const paid = +b?.paid || 0;
-    const total = +b?.total || 0;
-    const due = Math.max(0, total - paid);
-    const excess = Math.max(0, paid - total);
-    if (excess > 0) {
-      this.receiptReviewPrompt.set({ open: true, message: `The edited bill total is lower than the receipt total. Excess receipt amount is ₹${excess}. Please review or delete receipts for this bill if needed.` });
-    } else if (due > 0 && paid > 0) {
-      this.receiptReviewPrompt.set({ open: true, message: `The edited bill is partially paid. Due amount is ₹${due}. Please review receipts or collect balance if needed.` });
-    } else if (paid >= total && total > 0) {
-      this.receiptReviewPrompt.set({ open: true, message: 'This bill is fully paid after the edit. Please verify the receipt list before printing or closing.' });
-    }
+    const excess = +Math.max(0, (+b?.paid || 0) - (+b?.total || 0)).toFixed(2);
+    if (excess > 0) this.receiptReviewPrompt.set({ open: true, message: `The new bill total is lower than what was paid. ₹${excess} is extra: return it to the patient, then correct the receipts.` });
   }
 
   askDeleteReceipt(r: any) {
@@ -2186,30 +1823,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
       this.notify(`Receipt ${receipt.receipt_no} deleted. Payment status recalculated.`);
     } catch (error: any) {
       this.notify(String(error?.message || error || 'Unable to delete receipt.'), 'error');
-    }
-  }
-
-  async generateReceiptNow() {
-    if (this.isCancelledBill()) { this.notify('Cancelled bills are read-only. Receipt collection is disabled.', 'error'); return; }
-    if (!this.editingBillId) { this.notify('Save the bill first, then generate receipt for that bill.', 'error'); return; }
-    if (this.remainingBeforeCurrentPayment() <= 0) { this.notify('This bill is fully paid. No additional payment is accepted.', 'error'); return; }
-    const amount = this.paidAmount();
-    if (amount <= 0) { this.notify('Enter a valid receipt amount.', 'error'); return; }
-    this.creating.set(true);
-    try {
-      await window.limsApi.addReceipt(this.editingBillId, amount, this.bill.payment_mode || 'Cash');
-      const b = await window.limsApi.getBill(this.editingBillId);
-      this.bill.receipts = b.receipts || [];
-      this.bill.paid = 0;
-      this.bill.cash_received = 0;
-      this.lastBill.set(b);
-      this.billCreated.emit(b);
-      this.notify(`Receipt generated for bill ${b.bill_no}.`);
-      // Stay on the current Billing/Receipt screen after collecting payment.
-    } catch (error: any) {
-      this.notify(String(error?.message || error || 'Unable to generate receipt.'), 'error');
-    } finally {
-      this.creating.set(false);
     }
   }
 
@@ -2273,23 +1886,588 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   }
   async receipt(id: number, receiptId?: number) { window.limsApi.openPath(await window.limsApi.receiptPdf(id, receiptId)); }
   notify(message: string, tone: 'success' | 'error' | 'info' = 'success') { this.snack.set(message); this.snackTone.set(tone); window.setTimeout(() => { if (this.snack() === message) this.snack.set(''); }, 3200); }
+  /** Nothing of the last bill stays behind: payment boxes, removed test, notice. */
+  private startSession() {
+    this.resetPay();
+    this.removedLine.set(null);
+    this.savedNotice.set(null);
+    this.billSearch = '';
+    this.searchOpen = false;
+    this.enterWaiting = false;
+  }
   resetBill() {
-    this.registrationTypeOpen = false;
+    this.closePatientModal();
+    this.closeDuplicateMobileModal();
     this.bill = this.emptyBill();
     this.editingBillId = null;
     this.editingBillNo = '';
+    this.lastConsultantIdForRates = null;
     this.useCurrentBillTime();
     this.lastBill.set(null);
-    this.patientBillQuery = '';
+    this.clearPatientSearch();
     this.consultantQuery = '';
     this.clearConsultantResults();
-    this.billingPatientResults.set([]);
-    this.selectedPatientMobileFromSearch = '';
-    this.mobileEditedManually = false;
-    this.duplicateMobileBypass = '';
-    this.closeDuplicateMobileModal();
+    this.startSession();
     this.applyRegistrationDefaults();
+    this.rebuildBillItemCaches();
     this.step.set(1);
+    void this.loadTodayPatients();
+    this.focusOn('[data-testid=bill-patient-search]');
     this.billCleared.emit();
   }
+
+  // ---- Steps -------------------------------------------------------------------------------------------
+  hasPatient() { return !!(this.bill?.patient?.id || String(this.bill?.patient?.name || '').trim()); }
+  /** What step 1 still needs ('' when complete). */
+  step1Problem(): string {
+    if (!this.canGoRegistration()) return 'Choose the referrer.';
+    if (!this.hasPatient()) return 'Choose the patient, or add a new one.';
+    return this.billingValidationMessage(true);
+  }
+
+  goStep(n: 1 | 2) {
+    if (n === this.step()) return;
+    const problem = n === 2 && !this.editingBillId ? this.step1Problem() : '';
+    if (problem) { this.notify(problem, 'error'); return; }
+    this.step.set(n);
+    if (n === 2) this.focusOn('[data-testid=bill-item-search]');
+    else this.focusOn('[data-testid=bill-patient-search]');
+  }
+
+  focusOn(selector: string, select = false) {
+    setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(selector);
+      el?.focus();
+      if (select && el instanceof HTMLInputElement) el.select();
+    });
+  }
+
+  /** What an update would send, as text. An open bill whose text has not changed has nothing to save. */
+  private snapshot(): string {
+    const b = this.bill, p = b.patient || {}, n = (v: any) => +v || 0, s = (v: any) => String(v ?? '').trim();
+    return JSON.stringify([
+      n(p.id), ...['title', 'name', 'dob', 'age', 'gender', 'relation_type', 'guardian_name', 'guardian_mobile', 'mobile', 'email', 'address', 'history'].map(k => s(p[k])),
+      s(b.referrer_type), n(b.consultant_id), n(b.discount_value), n(b.discount_value) ? s(b.discount_type) : '', s(b.round_mode), s(b.notes),
+      ...(b.items || []).map((i: any) => [i.item_type, n(i.item_id), n(i.price), n(i.quantity), n(i.discount_value), n(i.discount_value) ? i.discount_type : ''])
+    ]);
+  }
+  billChanged() { return !this.editingBillId || this.billDateChanged || this.snapshot() !== this.savedSnapshot; }
+
+  hasUnsavedWork() {
+    if (this.isCancelledBill()) return false;
+    if (this.patientModalOpen() || this.payRows.some(r => +r.amount > 0)) return true;
+    return this.editingBillId ? this.billChanged() : this.hasPatient() || this.bill.items.length > 0;
+  }
+
+  // ---- Patient -----------------------------------------------------------------------------------------
+  patientMeta() {
+    const p = this.bill.patient || {};
+    return [this.patientAgeLabel(p) || 'Age not given', p.gender || 'Gender not given', p.mobile || 'No mobile'].join(' · ');
+  }
+  patientDetails(): [string, string][] {
+    const p = this.bill.patient || {};
+    return [['Date of birth', this.displayDob()], ['Parent / guardian', this.patientRelationLine()], ['Guardian mobile', p.guardian_mobile], ['Email', p.email], ['Address', p.address], ['Notes', p.history]];
+  }
+  timeOf(value: any) { return DateTimeSettingsService.time(value); }
+
+  /** Patients billed today, newest first, one row each. */
+  private async loadTodayPatients() {
+    const today = DateTimeSettingsService.nowInputValue().slice(0, 10);
+    try {
+      const seen = new Set<number>();
+      const bills: any[] = await window.limsApi.listBills({ from: today, to: today }) || [];
+      this.todayPatients.set(bills.filter(b => String(b.status || '').toUpperCase() !== 'CANCELLED' && !seen.has(+b.patient_id) && !!seen.add(+b.patient_id)).slice(0, 40));
+    } catch { this.todayPatients.set([]); }
+  }
+  /** The full patient record is read again, so saving the bill never blanks an address or note the list does not carry. */
+  async pickTodayPatient(row: any) {
+    const bill = this.bill;
+    try {
+      const found = await window.limsApi.searchPatients!({ q: row.patient_no, searchField: 'PATIENT_ID', page: 1, pageSize: 100 });
+      const patient = (found?.rows || []).find((p: any) => +p.id === +row.patient_id);
+      if (this.bill !== bill) return;
+      if (patient) this.selectPatientForBill(patient);
+      else this.notify('Could not open this patient. Search by name instead.', 'error');
+    } catch (error) { this.notify(plainError(error, 'Could not open this patient.'), 'error'); }
+  }
+
+  onPatientLookupQueryChange(value: any) {
+    if (typeof value !== 'string') return;
+    this.patientBillQuery = value;
+    // Old results go at once: Enter must never pick a patient found for an earlier text.
+    this.billingPatientResults.set([]);
+    this.patientSearchedFor = '';
+    this.patientSearchSeq++;
+    clearTimeout(this.patientSearchTimer);
+    this.patientSearchTimer = setTimeout(() => void this.searchPatientsForBilling(), 120);
+  }
+  async searchPatientsForBilling() {
+    clearTimeout(this.patientSearchTimer);
+    const q = this.patientBillQuery.trim(), seq = ++this.patientSearchSeq;
+    if (q.length < 2) { this.billingPatientResults.set([]); return; }
+    try {
+      const result = await window.limsApi.searchPatients!({ q, page: 1, pageSize: 25 });
+      if (seq !== this.patientSearchSeq) return;
+      this.billingPatientResults.set(result?.rows || []);
+      this.patientSearchedFor = q;
+    } catch (error) { if (seq === this.patientSearchSeq) this.notify(plainError(error, 'Could not search patients.'), 'error'); }
+  }
+  patientNotFound() { return !!this.patientSearchedFor && this.patientSearchedFor === this.patientBillQuery.trim() && !this.billingPatientResults().length; }
+  /** Enter with no list row taken: search now and take the only match; with an empty box, go on when step 1 is complete. */
+  async onPatientEnter(event: Event) {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    if (!this.patientBillQuery.trim()) { if (!this.step1Problem()) this.goStep(2); return; }
+    if (!this.billingPatientResults().length) await this.searchPatientsForBilling();
+    if (this.billingPatientResults().length === 1) this.selectPatientForBill(this.billingPatientResults()[0]);
+  }
+
+  selectPatientForBill(p: any) {
+    this.bill.patient = this.normalizePatient(p);
+    this.applyPatientFieldsCapsUi();
+    this.clearPatientSearch();
+    this.closeDuplicateMobileModal();
+    this.focusAfterPatient();
+  }
+  private clearPatientSearch() {
+    clearTimeout(this.patientSearchTimer);
+    this.patientSearchSeq++;
+    this.patientBillQuery = '';
+    this.patientSearchedFor = '';
+    this.billingPatientResults.set([]);
+  }
+  private focusAfterPatient() {
+    if (this.step() !== 1) return;
+    this.focusOn(!this.canGoRegistration() ? '[data-testid=bill-referrer]' : this.step1Problem() ? '[data-testid=bill-patient-edit]' : '[data-testid=bill-next]');
+  }
+  removePatient() {
+    if (!this.patientEditable()) return;
+    this.bill.patient = this.emptyBill().patient;
+    this.focusOn('[data-testid=bill-patient-search]');
+  }
+
+  /** The pop-up edits a copy; Cancel brings back whoever was chosen before. */
+  openNewPatient() {
+    if (!this.patientEditable()) return;
+    const typed = this.patientBillQuery.trim(), digits = this.normalizeMobile(typed);
+    const start = digits.length >= 6 && /^[\d\s+()-]+$/.test(typed) ? { mobile: digits } : /^[^\d]{2,}$/.test(typed) ? { name: typed } : {};
+    this.openPatientModal({ ...this.emptyBill().patient, ...start });
+  }
+  editPatient() {
+    if (!this.patientEditable()) return;
+    this.openPatientModal({ ...this.bill.patient });
+  }
+  /** A search list left open would lie over the pop-up. */
+  private closeSearchLists() { this.searchLists?.forEach(list => list.closePanel()); }
+  private openPatientModal(patient: any) {
+    this.closeSearchLists();
+    this.patientBefore = this.bill.patient;
+    this.bill.patient = { ...patient, title: patient.title || '', gender: patient.gender || '', relation_type: patient.relation_type || '' };
+    this.ageTyped = false;
+    this.duplicateMobileBypass = '';
+    this.patientError.set('');
+    this.patientModalOpen.set(true);
+    this.focusOn('[data-testid=pat-name]');
+  }
+  cancelPatientModal() {
+    if (this.patientBefore) this.bill.patient = this.patientBefore;
+    this.closePatientModal();
+  }
+  private closePatientModal() {
+    this.duplicateMobileCheckToken++;
+    this.patientBefore = null;
+    this.patientModalOpen.set(false);
+  }
+  async savePatientModal() {
+    this.commitAgeFromFields();
+    this.applyPatientFieldsCapsUi();
+    const problem = !String(this.bill.patient.name || '').trim() ? 'Enter the patient name.' : this.billingValidationMessage(true);
+    this.patientError.set(problem);
+    if (problem || await this.checkMobileDuplicate() || !this.patientModalOpen()) return;
+    this.closePatientModal();
+    this.clearPatientSearch();
+    this.focusAfterPatient();
+  }
+  /** Enter goes to the next box, and from the last one to Save. */
+  nextField(event: Event) {
+    const target = event.target as HTMLElement;
+    if (!target.matches('input,select')) return;
+    event.preventDefault();
+    const boxes = Array.from((event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('input:not([type=checkbox]),select,textarea,[data-testid=pat-save]'));
+    boxes[boxes.indexOf(target) + 1]?.focus();
+  }
+
+  /** Opens the "already used" pop-up when another patient has this mobile number. */
+  private async checkMobileDuplicate() {
+    const p = this.bill.patient, mobile = this.normalizeMobile(p?.mobile);
+    if (mobile.length < 6 || this.duplicateMobileBypass === mobile) return false;
+    if (p.id && this.normalizeMobile(this.patientBefore?.mobile) === mobile) return false;
+    const token = ++this.duplicateMobileCheckToken;
+    let rows: any[] = [];
+    try { rows = (await window.limsApi.searchPatients!({ q: mobile, searchField: 'MOBILE', page: 1, pageSize: 25 }))?.rows || []; }
+    catch (error) { this.patientError.set(plainError(error, 'Could not check the mobile number.')); return true; }
+    if (token !== this.duplicateMobileCheckToken) return true;
+    const matches = rows.filter(x => this.normalizeMobile(x.mobile) === mobile && +x.id !== +(p.id || 0));
+    if (!matches.length) return false;
+    this.duplicateMobileModal.set({ open: true, mobile: p.mobile, patients: matches.slice(0, 8) });
+    return true;
+  }
+  useDuplicatePatient(p: any) {
+    this.closePatientModal();
+    this.selectPatientForBill(p);
+  }
+  closeDuplicateMobileModal() { this.duplicateMobileModal.set({ open: false, mobile: '', patients: [] }); }
+  proceedWithNewPatientDespiteDuplicate() {
+    this.duplicateMobileBypass = this.normalizeMobile(this.bill.patient?.mobile);
+    this.closeDuplicateMobileModal();
+    void this.savePatientModal();
+  }
+
+  // ---- Referrer ----------------------------------------------------------------------------------------
+  setReferrerType(type: string) {
+    if (!this.patientEditable()) return;
+    this.bill.referrer_type = type;
+    if (this.isWalkInRegistration()) { this.selectNoConsultantForBill(); this.bill.referrer_type = type; return; }
+    this.onRegistrationTypeChanged();
+    if (!this.bill.consultant_id) this.focusOn('[data-testid=bill-referrer]');
+  }
+  onReferrerTyped(value: any) {
+    if (typeof value !== 'string') return;
+    this.consultantQuery = value;
+    this.bill.consultant_id = null;
+    this.clearConsultantResults();
+    this.runConsultantAutocompleteSearch();
+  }
+  onReferrerEnter(event: Event) {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    if (this.bill.consultant_id) this.focusOn(this.hasPatient() ? '[data-testid=bill-next]' : '[data-testid=bill-patient-search]');
+    else void this.fetchConsultantResults(this.consultantQuery.trim());
+  }
+
+  // ---- Tests -------------------------------------------------------------------------------------------
+  /** Rows of the open search list: matches while searching, else suggestions. */
+  panelRows(): any[] {
+    if (this.hasBillSearch()) return this.billItemResultsCache;
+    return String(this.billSearch || '').trim() ? [] : this.suggestedBillItemCardsCache;
+  }
+  openItemPanel() {
+    if (!this.canAddBillItems()) return;
+    this.billItemActiveIndex = 0;
+    this.searchOpen = true;
+    if (!this.panelRows().length) this.scheduleBillItemCatalogRefresh(true);
+  }
+  onBillItemSearchInput() {
+    this.searchOpen = true;
+    this.billItemActiveIndex = 0;
+    this.enterWaiting = false;
+    this.scheduleBillItemCatalogRefresh();
+  }
+  clearBillItemSearch() {
+    this.billSearch = '';
+    this.onBillItemSearchInput();
+    this.focusOn('[data-testid=bill-item-search]');
+  }
+  onBillItemSearchKeydown(event: KeyboardEvent) {
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.key === 'Escape' && this.searchOpen) { event.preventDefault(); this.searchOpen = false; return; }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!this.searchOpen) { this.openItemPanel(); return; }
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      this.billItemActiveIndex = Math.max(0, Math.min(this.panelRows().length - 1, this.billItemActiveIndex + step));
+      setTimeout(() => document.querySelector('.bf-opt.active')?.scrollIntoView({ block: 'nearest' }));
+      return;
+    }
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    if (!this.searchOpen) return;
+    // Typed faster than the list: Enter waits for the list of this text instead of taking a row of the last one.
+    if (this.hasBillSearch() && this.resultsFor !== this.billSearch.trim()) { this.enterWaiting = true; return; }
+    this.addActiveItem();
+  }
+  private addActiveItem() {
+    this.enterWaiting = false;
+    const row = this.panelRows()[this.billItemActiveIndex];
+    if (!row) return;
+    if (this.isBillItemAlreadyAdded(row)) { this.notify(`${row.display_name || row.name} is already on this bill.`, 'info'); return; }
+    this.toggleBillItemSelection(row);
+    this.billSearch = '';
+    this.searchOpen = false;
+    this.billItemActiveIndex = 0;
+  }
+  toggleBillItemSelection(value: any) {
+    if (!value || !this.canAddBillItems()) return;
+    const index = this.bill.items.findIndex((i: any) => i.item_type === value.itemType && +i.item_id === +value.id);
+    if (index >= 0) { this.removeLine(index, false); return; }
+    this.addItem(value.itemType, value, false);
+    this.rememberRecent(this.billItemKey(value));
+    this.scheduleCommissionPreview();
+    this.rebuildBillItemCaches();
+  }
+
+  removeLine(index: number, focus = true) {
+    const item = this.bill.items[index];
+    if (!item) return;
+    if (this.isBillItemLineLocked(item)) { this.notify('This test is locked and cannot be removed.', 'error'); return; }
+    this.bill.items = this.bill.items.filter((_: any, i: number) => i !== index);
+    this.removedLine.set({ item, index });
+    this.scheduleCommissionPreview();
+    this.rebuildBillItemCaches();
+    if (focus) this.focusOn(this.bill.items.length ? `[data-line="${Math.min(index, this.bill.items.length - 1)}"]` : '[data-testid=bill-item-search]');
+  }
+  undoRemove() {
+    const removed = this.removedLine();
+    this.removedLine.set(null);
+    if (!removed || this.bill.items.some((i: any) => i.item_type === removed.item.item_type && +i.item_id === +removed.item.item_id)) return;
+    const items = [...this.bill.items];
+    items.splice(removed.index, 0, removed.item);
+    this.bill.items = items;
+    this.rebuildBillItemCaches();
+    this.focusOn(`[data-line="${removed.index}"]`);
+  }
+  /** On a bill line: up and down select, Alt+up and down move, Enter edits the rate, Delete removes. */
+  onLineKey(event: KeyboardEvent, index: number) {
+    if (event.target !== event.currentTarget) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const to = index + (event.key === 'ArrowDown' ? 1 : -1);
+      if (to < 0 && !event.altKey) { this.focusOn('[data-testid=bill-item-search]'); return; }
+      if (to < 0 || to >= this.bill.items.length) return;
+      if (event.altKey) this.dropSelectedBillItem({ previousIndex: index, currentIndex: to } as CdkDragDrop<any[]>);
+      this.focusOn(`[data-line="${to}"]`);
+    } else if (event.key === 'Enter') { event.preventDefault(); this.focusOn(`[data-line="${index}"] [data-rate]`, true); }
+    else if (event.key === 'Delete') { event.preventDefault(); this.removeLine(index); }
+  }
+  onLineInputKey(event: KeyboardEvent, index: number) {
+    if (event.key === 'Enter' || event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.focusOn(`[data-line="${index}"]`); }
+  }
+
+  // ---- Payment -----------------------------------------------------------------------------------------
+  /** Digits and one decimal point. */
+  cleanAmount(value: any): string {
+    const [whole, ...rest] = String(value ?? '').replace(/,/g, '.').replace(/[^\d.]/g, '').split('.');
+    return rest.length ? `${whole}.${rest.join('').slice(0, 2)}` : whole;
+  }
+  toggleBillDiscountType() {
+    if (this.canEditBillPricing()) this.bill.discount_type = this.bill.discount_type === 'PERCENT' ? 'VALUE' : 'PERCENT';
+  }
+  resetPay() { this.payRows = [{ mode: '', amount: '', typed: false }]; this.cashGiven = ''; }
+  canCollect() { return !this.isCancelledBill() && this.bill.items.length > 0 && this.receiptDueOnly() > 0 && this.login.can('payments:create'); }
+  private payParts() { return this.canCollect() ? this.payRows.filter(r => +r.amount > 0) : []; }
+  private sumOf(rows: PayRow[]) { return +rows.reduce((t, r) => t + (+r.amount || 0), 0).toFixed(2); }
+  /** What is left of the due for one payment, with the others taken out. */
+  partLeft(index: number) { return +Math.max(0, this.receiptDueOnly() - this.sumOf(this.payRows.filter((_, i) => i !== index))).toFixed(2); }
+  dueAfterPay() { return +Math.max(0, this.receiptDueOnly() - this.sumOf(this.payParts())).toFixed(2); }
+  hasCashRow() { return this.payRows.some(r => r.mode === 'Cash'); }
+  private cashPart() { return this.sumOf(this.payParts().filter(r => r.mode === 'Cash')); }
+  cashChange() { return +Math.max(0, (this.hasCashRow() ? +this.cashGiven || 0 : 0) - this.cashPart()).toFixed(2); }
+  /** Exact, then the next round notes. */
+  cashSuggestions(): number[] {
+    const need = this.payRows.length === 1 && !this.payRows[0].typed ? this.receiptDueOnly() : this.cashPart();
+    if (!need) return [];
+    return [...new Set([need, ...[10, 50, 100, 500, 2000].map(n => Math.ceil(need / n) * n)])].sort((a, b) => a - b).slice(0, 4);
+  }
+
+  pickMode(index: number, mode: PayMode) {
+    const row = this.payRows[index];
+    if (!row) return;
+    row.mode = mode;
+    if (!this.hasCashRow()) this.cashGiven = '';
+    this.focusOn(`[data-testid=pay-amount-${index}]`, true);
+  }
+  onPayAmount(row: PayRow, value: any) { row.amount = this.cleanAmount(value); row.typed = !!row.amount; }
+  /** Enter in an empty amount fills what is left; then on to the cash received, or the bill button. */
+  onPayEnter(event: Event, index: number) {
+    event.preventDefault();
+    const row = this.payRows[index];
+    if (!row.amount) this.onPayAmount(row, String(this.partLeft(index) || ''));
+    this.focusOn(row.mode === 'Cash' && !this.cashGiven ? '[data-testid=pay-cash-given]' : '[data-testid=bill-save]');
+  }
+  /** With one cash payment and no amount typed, the cash received sets the amount (up to the due); the rest is change. */
+  onCashGiven(value: any) {
+    this.cashGiven = this.cleanAmount(value);
+    const row = this.payRows[0];
+    if (this.payRows.length === 1 && row.mode === 'Cash' && !row.typed) row.amount = +this.cashGiven > 0 ? String(Math.min(+this.cashGiven, this.receiptDueOnly())) : '';
+  }
+  addPayRow() {
+    if (!this.canCollect() || this.payRows.length >= this.payModes.length) return;
+    this.payRows = [...this.payRows, { mode: '', amount: '', typed: false }];
+    this.focusOn(`[data-testid=pay-row-${this.payRows.length - 1}] .modes button`);
+  }
+  removePayRow(index: number) {
+    this.payRows = this.payRows.filter((_, i) => i !== index);
+    if (!this.hasCashRow()) this.cashGiven = '';
+  }
+  payLater() { this.resetPay(); this.focusOn('[data-testid=bill-save]'); }
+
+  /** What stops the payment ('' when it can be taken). */
+  private payProblem(): string {
+    if (!this.canCollect()) return '';
+    const parts = this.payParts(), due = this.receiptDueOnly(), sum = this.sumOf(parts);
+    if (parts.some(r => !r.mode)) return 'Pick the payment mode: Cash, UPI, Card or Bank.';
+    const empty = this.payRows.find(r => r.mode && !(+r.amount > 0));
+    if (empty) return `Enter the amount paid by ${empty.mode}, or choose Pay later.`;
+    if (sum > due + 0.004) return `The payment is ₹${+(sum - due).toFixed(2)} more than the due ₹${due}.`;
+    if (this.hasCashRow() && +this.cashGiven > 0 && +this.cashGiven < this.cashPart()) return `Cash received is ₹${+(this.cashPart() - +this.cashGiven).toFixed(2)} short.`;
+    return '';
+  }
+  /** What stops the bill button ('' when it can be pressed). */
+  saveProblem(): string {
+    if (this.isCancelledBill()) return 'A cancelled bill cannot be changed.';
+    if (this.creating()) return '';
+    if (this.billChanged()) {
+      if (!this.login.can(this.editingBillId ? 'bills:edit' : 'bills:create')) return this.editingBillId ? 'Your role cannot change saved bills.' : 'Your role cannot create bills.';
+      if (!this.bill.items.length) return 'Add at least one test or profile.';
+      const problem = this.step1Problem() || this.billingValidationMessage() || (this.billDateChanged && !this.billDateValue() ? 'Choose the bill date.' : '');
+      if (problem) return problem;
+    } else if (!this.payRows.some(r => r.mode || +r.amount > 0)) return this.receiptDueOnly() > 0 ? 'Saved. Enter a payment to collect the due.' : 'Saved. No changes to save.';
+    return this.payProblem();
+  }
+  saveLabel(): string {
+    if (this.creating()) return 'Saving…';
+    const take = this.sumOf(this.payParts()), changed = this.billChanged();
+    if (take > 0) return `${!this.editingBillId ? 'Bill & collect' : changed ? 'Save & collect' : 'Collect'} ₹${take}`;
+    return this.editingBillId ? 'Update bill' : 'Create bill';
+  }
+
+  /** One press: save the bill when it changed, then take each payment as its own receipt. */
+  async billAndCollect() {
+    if (this.creating()) return;
+    const problem = this.saveProblem();
+    if (problem) { this.notify(problem, this.billChanged() || this.payProblem() ? 'error' : 'info'); return; }
+    const parts = this.payParts(), change = this.cashChange(), wasEditing = !!this.editingBillId, changed = this.billChanged();
+    this.creating.set(true);
+    this.savedNotice.set(null);
+    let bill: any = null, taken = 0, failed = '';
+    try {
+      if (changed) bill = await this.saveBill(parts[0]?.mode);
+      const id = this.editingBillId!;
+      for (const part of parts) {
+        try {
+          await window.limsApi.addReceipt(id, +part.amount, part.mode);
+          taken = +(taken + +part.amount).toFixed(2);
+          this.payRows = this.payRows.filter(r => r !== part);
+        } catch (error) { failed = plainError(error, 'Unable to save the payment.'); break; }
+      }
+      if (parts.length) bill = await window.limsApi.getBill(id) || bill;
+      this.applySaved(bill);
+      if (failed) {
+        // The payments not taken stay in their boxes, so pressing the button again takes only those.
+        const message = `Bill ${bill.bill_no} is saved${taken ? ` and ₹${taken} was collected` : ''}, but the rest of the payment was not: ${failed}`;
+        this.errorOccurred.emit(message);
+      } else {
+        this.resetPay();
+        const due = +bill.due || 0;
+        this.savedNotice.set({ id, title: changed ? `Bill ${bill.bill_no} ${wasEditing ? 'updated' : 'created'}` : `Payment taken on bill ${bill.bill_no}`,
+          text: [taken ? `₹${taken} collected` : '', change ? `return ₹${change} in cash` : '', due > 0 ? `₹${due} due` : ''].filter(Boolean).join(' · ') || 'Paid in full' });
+      }
+      if (wasEditing && changed) this.promptReceiptReviewIfNeeded(bill);
+    } catch (error: any) {
+      const message = plainError(error, 'Unable to save bill.');
+      if (bill) this.applySaved(bill);
+      this.errorOccurred.emit(message);
+    } finally {
+      this.creating.set(false);
+    }
+  }
+  private async saveBill(mode?: string) {
+    this.applyPatientFieldsCapsUi();
+    const payload: any = { ...this.bill, id: this.editingBillId, discount_value: +this.bill.discount_value || 0, paid: 0, cash_received: 0 };
+    if (!this.editingBillId && mode) payload.payment_mode = mode;
+    if (this.billDateChanged) payload.bill_date = this.billDateValue();
+    const b = this.editingBillId ? await window.limsApi.updateBill(payload) : await window.limsApi.createBill(payload);
+    // From here the bill exists: a failed payment must lead to an update, never to a second bill.
+    this.editingBillId = Number(b.id);
+    this.editingBillNo = b.bill_no || '';
+    this.bill.id = this.editingBillId;
+    this.bill.patient = { ...this.bill.patient, id: b.patient_id, patient_no: b.patient_no || this.bill.patient.patient_no };
+    this.setBillDateEdit(b.bill_date);
+    this.savedSnapshot = this.snapshot();
+    this.lastSavedId = this.editingBillId;
+    return b;
+  }
+  private applySaved(b: any) {
+    this.bill.receipts = b.receipts || [];
+    this.bill.has_finished_quick_items = +b.has_finished_quick_items === 1;
+    if (Array.isArray(b.items)) {
+      const finished = new Set((b.items as any[]).filter(i => +i.quick_finished === 1).map(i => `${String(i.item_type || '').toUpperCase()}:${+i.item_id || 0}`));
+      this.bill.items = this.bill.items.map((i: any) => ({ ...i, quick_finished: finished.has(`${String(i.item_type || '').toUpperCase()}:${+i.item_id || 0}`) }));
+    }
+    this.removedLine.set(null);
+    this.lastBill.set(b);
+    this.billCreated.emit(b);
+    void this.loadTodayPatients();
+  }
+
+  // ---- Keys --------------------------------------------------------------------------------------------
+  @HostListener('document:keydown', ['$event'])
+  onKey(event: KeyboardEvent) {
+    const key = `${event.ctrlKey || event.metaKey ? 'Ctrl+' : ''}${event.altKey ? 'Alt+' : ''}${event.shiftKey ? 'Shift+' : ''}${event.key.length === 1 ? event.key.toUpperCase() : event.key}`;
+    if (key === 'Escape') { if (!event.defaultPrevented && this.closeTopPopup()) event.preventDefault(); return; }
+    if (key === 'F1' && this.keysOpen()) { event.preventDefault(); this.keysOpen.set(false); return; }
+    const popups = document.querySelectorAll('dialog[open], .modal-backdrop, div.dialog-backdrop, .pro-modal-backdrop, .report-process-overlay').length;
+    if (popups) {
+      if (key === 'F9' && !event.repeat && popups === 1 && this.patientModalOpen()) { event.preventDefault(); void this.savePatientModal(); }
+      return;
+    }
+    if (!this.runKey(key, event.repeat)) return;
+    this.closeSearchLists();
+    event.preventDefault();
+  }
+  private runKey(key: string, repeat: boolean): boolean {
+    const two = this.step() === 2;
+    if (repeat) return this.billKeys.some(k => k[0] === key);
+    switch (key) {
+      case 'F1': this.keysOpen.set(true); return true;
+      case 'F2': this.step.set(1); this.focusOn('[data-testid=bill-patient-search]', true); return true;
+      case 'Alt+N': this.openNewPatient(); return true;
+      case 'F3': if (two) { this.focusOn('[data-testid=bill-item-search]', true); this.openItemPanel(); } else this.goStep(2); return true;
+      case 'F7': if (two) this.focusOn('[data-testid=bill-discount]', true); return true;
+      case 'F8': if (this.login.can('bills:create')) this.newBill.emit(); return true;
+      case 'F9': if (two) void this.billAndCollect(); else this.goStep(2); return true;
+      case 'F10': if (two) this.focusOn('[data-testid=pay-amount-0]', true); return true;
+      case 'Alt+1': case 'Alt+2': case 'Alt+3':
+        if (two && this.canCollect()) this.pickMode(0, this.payModes[+key.slice(4) - 1]);
+        return true;
+      case 'Alt+4': if (two && this.canCollect()) this.payLater(); return true;
+      case 'Alt+S': if (two) this.addPayRow(); return true;
+      case 'Ctrl+P': {
+        const id = this.editingBillId || this.lastSavedId;
+        if (id) void this.billPdf(id); else this.notify('No saved bill to print yet.', 'info');
+        return true;
+      }
+      case 'Ctrl+Z':
+        // Text boxes keep their own undo.
+        if (!two || !this.removedLine() || document.activeElement?.matches('input,textarea,select')) return false;
+        this.undoRemove();
+        return true;
+      default: return false;
+    }
+  }
+  /** Esc closes the pop-up on top, as its Cancel button does. */
+  private closeTopPopup(): boolean {
+    if (this.customOptionModal.open) this.closeCustomOption();
+    else if (this.consultantModal.open) this.closeConsultantModal();
+    else if (this.duplicateMobileModal().open) this.closeDuplicateMobileModal();
+    else if (this.deleteReceiptChoice().open) this.deleteReceiptChoice.set({ open: false, receipt: null });
+    else if (this.billPrintChoice().open) this.billPrintChoice.set({ open: false, billId: null, receiptCount: 0 });
+    else if (this.receiptReviewPrompt().open) this.receiptReviewPrompt.set({ open: false, message: '' });
+    else if (this.keysOpen()) this.keysOpen.set(false);
+    else if (this.patientModalOpen()) this.cancelPatientModal();
+    else return false;
+    return true;
+  }
+  @HostListener('document:mousedown', ['$event'])
+  closeItemPanelOnOutsideClick(event: MouseEvent) {
+    if (this.searchOpen && !(event.target as HTMLElement | null)?.closest?.('.bf-itemsearch')) this.searchOpen = false;
+  }
+
+  // ---- Names the app shell calls -----------------------------------------------------------------------
+  footerSecondaryLabel() { return this.step() === 1 ? 'Cancel' : 'Back'; }
+  footerPrimaryLabel() { return this.step() === 1 ? 'Tests and payment' : this.saveLabel(); }
+  footerSecondaryDisabled() { return this.step() === 1 && this.isCancelledBill(); }
+  footerPrimaryDisabled() { return this.step() === 1 ? !!this.step1Problem() : this.creating() || !!this.saveProblem(); }
+  onFooterSecondary() { if (this.step() === 1) this.resetBill(); else this.goStep(1); }
+  onFooterPrimary() { if (this.step() === 1) this.goStep(2); else void this.billAndCollect(); }
 }

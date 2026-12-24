@@ -109,7 +109,7 @@ type ExitProgressState = {
 
       <p class="muted" style="padding:24px" *ngIf="!visibleNav().length">Your role has no pages yet. Ask an admin to give it access.</p>
       <app-dashboard-page *ngIf="tab()==='dashboard'" [dashboard]="dash()"></app-dashboard-page>
-      <app-billing-stepper *ngIf="tab()==='billing'" (billCreated)="onBillCreated($event)" (billCleared)="onBillCleared()" (errorOccurred)="showError($event)"></app-billing-stepper>
+      <app-billing-stepper *ngIf="tab()==='billing'" (newBill)="newBillFromTopbar()" (backToList)="requestTab('statements')" (billCreated)="onBillCreated($event)" (billCleared)="onBillCleared()" (errorOccurred)="showError($event)"></app-billing-stepper>
       <app-report-typing-page *ngIf="tab()==='reports'" (changed)="reload()"></app-report-typing-page>
       <app-masters-page *ngIf="tab()==='masters'" (changed)="reload()"></app-masters-page>
       <app-consultants-page *ngIf="tab()==='consultants'" (changed)="reload()"></app-consultants-page>

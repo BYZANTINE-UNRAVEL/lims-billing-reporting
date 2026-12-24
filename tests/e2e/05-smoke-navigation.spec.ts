@@ -5,7 +5,7 @@ test('smoke: main workflow pages open', async () => {
   const { electronApp, page } = await launchLims();
   try {
     await openMenu(page, 'Billing');
-    await expect(page.getByText(/Patient Registration/i).first()).toBeVisible();
+    await expect(page.getByTestId('bill-patient-step')).toBeVisible();
     await openMenu(page, 'Collection');
     await expect(page.getByText(/Pending Collection|Collection Log/i).first()).toBeVisible();
     await openMenu(page, 'Reporting');

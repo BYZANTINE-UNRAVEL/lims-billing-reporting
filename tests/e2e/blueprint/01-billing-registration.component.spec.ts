@@ -1,12 +1,12 @@
 import { expect, test } from '@playwright/test';
-import { closeLims, launchLims, resetTransactionData } from '../lims-test-utils';
-import { chooseBillableTests, createBillViaBillingUi, expectBillingRegistrationStepOne, uniqueMobile, uniquePatient, waitForApiRow } from './workflow-component-test-utils';
+import { closeLims, launchLims, openNewBill, resetTransactionData } from '../lims-test-utils';
+import { chooseBillableTests, createBillViaBillingUi, uniqueMobile, uniquePatient, waitForApiRow } from './workflow-component-test-utils';
 
-test('Billing component: Registration is first, then Patient Registration, Select Items, Payment, Create Bill', async () => {
+test('Billing component: patient first, then tests and payment, then Create bill', async () => {
   const { electronApp, page } = await launchLims();
   try {
     await resetTransactionData(page);
-    await expectBillingRegistrationStepOne(page);
+    await openNewBill(page);
 
     const patient = uniquePatient('E2E Billing');
     const mobile = uniqueMobile('91');

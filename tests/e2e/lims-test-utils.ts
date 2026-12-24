@@ -200,53 +200,35 @@ export async function fillByLabelOrPlaceholder(page: Page, labelOrPlaceholder: s
   throw new Error(`Input not found: ${labelOrPlaceholder}`);
 }
 
-async function addBillItemBySearch(page: Page, testName: string) {
-  const search = page.getByPlaceholder(/Search or click for suggestions/i).first();
-  await expect(search).toBeVisible();
-  await search.click();
-  await search.fill(testName);
-  await page.waitForTimeout(500);
-
-  // Prefer keyboard Enter because the suggestion list uses pointer/mousedown handlers
-  // and can re-render while Playwright is clicking the small text node.
-  // Enter calls the app's real addFirstMatch() handler and avoids intercepted pointer events.
-  await search.press('Enter');
-  await page.waitForTimeout(500);
-
-  const selectedItem = page.locator('.selected-compact-row, .selected-name').filter({ hasText: new RegExp(testName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }).first();
-  if (await selectedItem.isVisible({ timeout: 1000 }).catch(() => false)) return;
-
-  // Fallback 1: click the stable suggestion row/container, not the inner <small> text.
-  const row = page.locator('[data-testid="bill-item-suggestion"], .suggestion-row').filter({ hasText: new RegExp(testName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }).first();
-  if (await row.isVisible({ timeout: 1500 }).catch(() => false)) {
-    await row.dispatchEvent('pointerdown');
-    await row.dispatchEvent('mousedown');
-    await page.waitForTimeout(500);
-    if (await selectedItem.isVisible({ timeout: 1000 }).catch(() => false)) return;
-    await row.click({ force: true });
-    await page.waitForTimeout(500);
-    if (await selectedItem.isVisible({ timeout: 1000 }).catch(() => false)) return;
-  }
-
-  // Fallback 2: the Add button runs the same first-match logic.
-  await clickButton(page, /^Add$/i);
-  await page.waitForTimeout(500);
+/** Billing opens on step 1 (patient) of two. */
+export async function openNewBill(page: Page) {
+  await openMenu(page, 'Billing');
+  await expect(page.getByTestId('bill-patient-step')).toBeVisible();
+  await expect(page.getByTestId('bill-tests-step')).toHaveCount(0);
 }
 
-export async function createBasicBill(page: Page, patientName: string, mobile: string, tests: string[] = ['CBC', 'Lipid Profile']) {
-  await openMenu(page, 'Billing');
-  await fillByLabelOrPlaceholder(page, /Patient name/i, patientName);
-  await fillByLabelOrPlaceholder(page, /Mobile/i, mobile);
-  await clickButton(page, /Continue to Test Selection/i);
-  for (const testName of tests) {
-    await addBillItemBySearch(page, testName);
+/** A walk-in bill for a new patient, saved with the full amount due. */
+export async function createBasicBill(page: Page, patientName: string, mobile: string, tests: string[] = ['Complete Blood Count', 'Lipid Profile']) {
+  await openNewBill(page);
+  await page.getByRole('radio', { name: 'Walk-in' }).click();
+  await page.getByTestId('bill-new-patient').click();
+  await page.getByTestId('pat-name').fill(patientName);
+  await page.getByTestId('pat-mobile').fill(mobile);
+  await page.getByTestId('pat-age').fill('32');
+  await page.getByTestId('pat-gender').selectOption('Male');
+  await page.getByTestId('pat-save').click();
+  await page.getByTestId('bill-next').click();
+  const lines = page.locator('[data-line]');
+  for (let i = 0; i < tests.length; i++) {
+    await page.getByTestId('bill-item-search').fill(tests[i]);
+    await page.getByTestId('bill-item-search').press('Enter');
+    await expect(lines).toHaveCount(i + 1);
+    await expect(lines.nth(i)).toContainText(tests[i], { ignoreCase: true });
   }
-  await clickButton(page, /Continue to Payment/i);
-  await clickButton(page, /Create Bill/i);
-  await page.waitForTimeout(1500);
+  await page.getByTestId('bill-save').click();
+  await expect(page.getByTestId('bill-saved')).toBeVisible();
   await dismissExitDialog(page);
 }
-
 
 async function selectFirstOptionsForVisibleSpecimenSelects(page: Page) {
   const selects = page.locator('select').filter({ has: page.locator('option') });
