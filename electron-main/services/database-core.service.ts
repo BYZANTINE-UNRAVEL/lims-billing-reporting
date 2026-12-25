@@ -4360,8 +4360,9 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
   /**
    * Calculate and persist commission for fully paid bills in the statement period.
    * Skips lines already PAID / CANCELLED / REVERSAL_PENDING.
+   * With pendingOnly, calculates only lines that have no commission worked out yet and leaves every other line as it is.
    */
-  generateCommissionsForStatementPeriod(filters: any = {}) {
+  generateCommissionsForStatementPeriod(filters: any = {}, pendingOnly = false) {
     this.ensureCommissionSchema();
     const from = String(filters.from || filters.fromDate || '').trim().slice(0, 10);
     const to = String(filters.to || filters.toDate || '').trim().slice(0, 10);
@@ -4379,7 +4380,10 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       where.push('b.consultant_id=?');
       params.push(consultantId);
     }
+    if (pendingOnly) where.push(`EXISTS (SELECT 1 FROM bill_items bi WHERE bi.bill_id=b.id AND ${DatabaseCoreService.PENDING_COMMISSION_SQL})`);
     const bills = this.db.prepare(`SELECT b.* FROM bills b WHERE ${where.join(' AND ')} ORDER BY b.id`).all(...params) as any[];
+    const pendingLines = this.db.prepare(`SELECT bi.id FROM bill_items bi WHERE bi.bill_id=? AND ${DatabaseCoreService.PENDING_COMMISSION_SQL}`).pluck();
+    const added = { bills: 0, amount: 0 };
     const upd = this.db.prepare(`UPDATE bill_items SET
       running_cost=?, extra_deduction=?, commission_amount=?, profit_amount=?,
       bill_discount_share=?, commission_profile_name=?, commission_rule_source=?,
@@ -4391,6 +4395,8 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       for (const bill of bills) {
         const items = this.db.prepare('SELECT * FROM bill_items WHERE bill_id=? ORDER BY id').all(bill.id) as any[];
         if (!items.length) continue;
+        const pending = pendingOnly ? new Set(pendingLines.all(bill.id).map(Number)) : null;
+        let billAmount = 0;
         const prepared = this.prepareBillPayload({
           id: bill.id,
           consultant_id: bill.consultant_id,
@@ -4420,7 +4426,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
         });
         items.forEach((row: any, idx: number) => {
           const calc = prepared.preparedItems[idx];
-          if (!calc) return;
+          if (!calc || (pending && !pending.has(Number(row.id)))) return;
           // Locked lines keep prior amounts; SQL also refuses PAID / APPROVED / HELD / REVERSAL.
           if (calc._commission_locked || this.isCommissionRecalcLockedStatus(row.commission_status)) return;
           const info = upd.run(
@@ -4438,14 +4444,23 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
             row.id
           );
           updated += info.changes || 0;
+          if (info.changes) billAmount += +calc.commission_amount || 0;
         });
+        if (billAmount > 0) { added.bills += 1; added.amount = +(added.amount + billAmount).toFixed(2); }
       }
       return updated;
     });
     const updated = tx();
-    this.audit('commission.statement.generate', JSON.stringify({ from, to, consultantId, bills: bills.length, updated }));
-    return { bills: bills.length, updated };
+    if (!pendingOnly || added.bills) {
+      this.audit('commission.statement.generate', JSON.stringify({ from, to, consultantId, bills: bills.length, updated, ...(pendingOnly ? { added } : {}) }));
+    }
+    return { bills: bills.length, updated, added };
   }
+
+  /** Lines with no commission worked out yet: the bill was paid after the statement was made, or no profile applied then. */
+  protected static readonly PENDING_COMMISSION_SQL = `(UPPER(COALESCE(bi.commission_status,'GENERATED'))='GENERATED'
+    AND COALESCE(bi.commission_amount,0)=0
+    AND TRIM(COALESCE(bi.commission_rule_source,'')) IN ('','Pending statement generation','No active profile','Awaiting full bill settlement'))`;
 
   /** Whether a commission statement already exists for consultant + period (fully paid bills). */
   commissionStatementPeriodInfo(filters: any = {}) {
@@ -4536,7 +4551,8 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
   }
 
   /** Bill-grouped commission statement for review/settle/export.
-   *  Generates commission only on first load for the period, or when regenerate=true. */
+   *  First load (or regenerate=true) calculates the whole period. Opening an existing statement only adds
+   *  lines that were never calculated, such as bills paid since; approvals, holds and overrides stay. */
   listCommissionStatementBills(filters:any = {}) {
     this.ensureCommissionSchema();
     this.assertFilterDateRange(filters?.from || filters?.fromDate, filters?.to || filters?.toDate, { required: true });
@@ -4559,6 +4575,9 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     } else if (!skipGenerate && !period.exists) {
       this.generateCommissionsForStatementPeriod(statementFilters);
     }
+    const added = !regenerate && !skipGenerate && period.exists
+      ? this.generateCommissionsForStatementPeriod(statementFilters, true).added
+      : null;
 
     const wantsPage = statementFilters.page != null || statementFilters.pageSize != null || statementFilters.limit != null;
     const pageSize = wantsPage
@@ -4688,6 +4707,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     });
     return {
       bills,
+      added,
       total: billTotal,
       page: wantsPage ? page : 1,
       pageSize: wantsPage ? pageSize : billTotal,
@@ -5297,6 +5317,44 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     return { preparedItems, subtotal, discountType, discountValue, finalDiscount, total, paid, due, paymentMode: payload.payment_mode || 'Cash', roundMode, roundOff, cashReceived, cashReturn, notes: payload.notes || '' };
   }
 
+  /**
+   * Default profiles that an earlier version switched off when a new default replaced them, so older bills found no
+   * profile. Only reads. Listed only when the saved dates match what that version wrote (one or two days before the new one).
+   */
+  listDefaultProfileRepairs() {
+    this.ensureCommissionSchema();
+    const rows = this.db.prepare(`SELECT old.id, old.consultant_id, c.name consultant_name, old.profile_name,
+        date(old.effective_from) effective_from, date(old.effective_to) effective_to,
+        next.profile_name next_profile_name, date(next.effective_from) next_from, date(next.effective_from,'-1 day') repaired_to
+      FROM consultant_commission_profiles old
+      JOIN consultants c ON c.id=old.consultant_id
+      JOIN consultant_commission_profiles next ON next.id=(
+        SELECT MAX(n.id) FROM consultant_commission_profiles n
+        WHERE n.supersedes_profile_id=old.id AND n.consultant_id=old.consultant_id AND n.id>old.id
+          AND (COALESCE(n.is_default,0)=1 OR n.profile_key='default:'||n.consultant_id))
+      WHERE old.active=1 AND COALESCE(old.is_default,0)=0
+        AND date(old.effective_from)<date(next.effective_from)
+        AND date(old.effective_to) IN (date(next.effective_from,'-1 day'), MAX(date(old.effective_from),date(next.effective_from,'-2 days')))
+      ORDER BY c.name, old.effective_from, old.id`).all() as any[];
+    const waiting = this.db.prepare(`SELECT COUNT(DISTINCT b.id) FROM bills b JOIN bill_items bi ON bi.bill_id=b.id
+      WHERE b.consultant_id=? AND UPPER(COALESCE(b.status,'')) NOT IN ('CANCELLED','CANCELED') AND COALESCE(b.due,0)<=0
+        AND date(b.bill_date)>=? AND date(b.bill_date)<=? AND ${DatabaseCoreService.PENDING_COMMISSION_SQL}`).pluck();
+    return rows.map(r => ({ ...r, waiting_bills: Number(waiting.get(r.consultant_id, r.effective_from, r.repaired_to)) }));
+  }
+
+  /** Makes the chosen profiles the default again for their own dates. No bill or commission amount is changed here. */
+  repairDefaultProfiles(ids: any[] = []) {
+    const wanted = new Set((Array.isArray(ids) ? ids : []).map(Number));
+    const chosen = this.listDefaultProfileRepairs().filter(r => wanted.has(Number(r.id)));
+    if (!chosen.length) throw new Error('Select at least one profile to repair.');
+    const upd = this.db.prepare('UPDATE consultant_commission_profiles SET is_default=1, effective_to=? WHERE id=?');
+    this.db.transaction(() => {
+      for (const r of chosen) upd.run(r.repaired_to, r.id);
+      this.audit('commission.default.repair', JSON.stringify(chosen.map(r => ({ id: r.id, consultantId: r.consultant_id, was_to: r.effective_to, to: r.repaired_to }))));
+    })();
+    return { repaired: chosen.length };
+  }
+
   /** Versioned commission config save (does not wipe history). */
   saveConsultantCommissionConfig(payload:any = {}) {
     this.ensureCommissionSchema();
@@ -5311,12 +5369,17 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       if (closeId && newFrom) {
         const prev = this.db.prepare('SELECT * FROM consultant_commission_profiles WHERE id=? AND consultant_id=?').get(closeId, consultantId) as any;
         if (prev) {
-          const d = new Date(newFrom + 'T00:00:00');
-          d.setDate(d.getDate() - 1);
-          const closeTo = d.toISOString().slice(0, 10);
+          // Whole days in UTC, so the old profile ends the day before the new one starts in every time zone.
+          const d = new Date(newFrom + 'T00:00:00Z');
+          d.setUTCDate(d.getUTCDate() - 1);
+          const dayBefore = d.toISOString().slice(0, 10);
           const from = String(prev.effective_from || '').slice(0, 10);
-          const effectiveTo = from && closeTo < from ? from : closeTo;
-          this.db.prepare('UPDATE consultant_commission_profiles SET effective_to=?, is_default=0 WHERE id=?').run(effectiveTo, closeId);
+          const to = String(prev.effective_to || '').slice(0, 10);
+          const closeTo = to && to < dayBefore ? to : dayBefore;
+          // It stays the default for bills dated in its own period, unless the new one replaces that period entirely.
+          const replaced = !!from && closeTo < from;
+          this.db.prepare('UPDATE consultant_commission_profiles SET effective_to=?, is_default=? WHERE id=?')
+            .run(replaced ? from : closeTo, !replaced && prev.is_default ? 1 : 0, closeId);
         }
       }
 
@@ -5357,8 +5420,13 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
         profileIdMap.set(raw.temp_id || raw.id || name, newId);
         profileIdMap.set(String(raw.temp_id || raw.id || name), newId);
         if (p.is_default) {
-          this.db.prepare('UPDATE consultant_commission_profiles SET is_default=0 WHERE consultant_id=? AND id<>? AND COALESCE(is_default,0)=1 AND (effective_to IS NULL OR effective_to>=?)')
-            .run(consultantId, newId, String(p.effective_from).slice(0,10));
+          // Other defaults end the day before; only those starting on or after this one's first day are replaced entirely.
+          const start = String(p.effective_from).slice(0,10);
+          this.db.prepare(`UPDATE consultant_commission_profiles SET
+              is_default=CASE WHEN COALESCE(effective_from,'')<? THEN 1 ELSE 0 END,
+              effective_to=CASE WHEN COALESCE(effective_from,'')<? THEN date(?,'-1 day') ELSE effective_to END
+            WHERE consultant_id=? AND id<>? AND COALESCE(is_default,0)=1 AND (effective_to IS NULL OR effective_to='' OR effective_to>=?)`)
+            .run(start, start, start, consultantId, newId, start);
           this.db.prepare('UPDATE consultants SET default_commission_profile_id=?, default_commission_type=?, default_commission_value=? WHERE id=?')
             .run(newId, this.normalizeCommissionType(p.commission_type), +p.commission_value || 0, consultantId);
         }

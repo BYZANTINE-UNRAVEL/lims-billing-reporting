@@ -102,7 +102,9 @@ export interface LimsApi {
   listConsultantItemRates?(consultantId: number): Promise<any[]>;
   saveConsultantItemRates?(payload: any): Promise<any[]>;
   listCommissions?(filters?: any): Promise<{rows:any[]; totals:any; total?: number; page?: number; pageSize?: number}>;
-  listCommissionStatement?(filters?: any): Promise<{bills:any[]; totals:any; period?: any; total?: number; page?: number; pageSize?: number}>;
+  listDefaultProfileRepairs?(): Promise<any[]>;
+  repairDefaultProfiles?(ids: number[]): Promise<{ repaired: number; backup: string }>;
+  listCommissionStatement?(filters?: any): Promise<{bills:any[]; added?: {bills:number; amount:number} | null; totals:any; period?: any; total?: number; page?: number; pageSize?: number}>;
   commissionStatementPeriodInfo?(filters?: any): Promise<any>;
   resetCommissionStatementPeriod?(filters?: any): Promise<any>;
   applyCommissionOverrides?(payload: any): Promise<{updated:number}>;

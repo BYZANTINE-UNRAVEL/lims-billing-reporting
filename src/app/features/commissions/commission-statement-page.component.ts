@@ -105,6 +105,9 @@ type Step = 1 | 2 | 3;
               <button class="action-btn primary" type="button" [disabled]="!selectedItemIds().size || settling()" (click)="openSettle()">Settle</button>
             </div>
           </div>
+          <div class="note info" *ngIf="addedLate() as late">
+            Added <b>{{late.bills}}</b> {{late.bills === 1 ? 'bill' : 'bills'}} that had no commission yet (such as bills paid since), commission <b>{{money(late.amount)}}</b>. Everything already in this statement is unchanged.
+          </div>
           <div class="note info" *ngIf="viewingExisting()">
             Commission for this period was already generated. You are viewing the saved statement — no reset needed unless you want to recalculate unsettled lines with current rules.
           </div>
@@ -204,7 +207,7 @@ type Step = 1 | 2 | 3;
           Commission for <b>{{consultantName()}}</b>
           ({{info.from}} → {{info.to}}) has <b>already been generated</b> —
           <b>{{info.bill_count || 0}}</b> bills, commission {{money(info.commission_total)}}.
-          You can open and review that saved statement without resetting.
+          You can open it without resetting: bills paid since then are added, and the rest stays as it is.
           <ng-container *ngIf="info.paid_lines"> {{info.paid_lines}} paid line(s) stay locked.</ng-container>
           Use reset only if you need to recalculate unsettled lines with current rules.
         </p>
@@ -392,6 +395,8 @@ export class CommissionStatementPageComponent implements OnInit, OnDestroy {
   existingModal = signal(false);
   existingInfo = signal<any>(null);
   viewingExisting = signal(false);
+  /** Bills calculated on opening an existing statement (paid since it was made). */
+  addedLate = signal<{ bills: number; amount: number } | null>(null);
   persistOverrides = false;
   exportPreset: 'summary' | 'detailed' | 'custom' = 'summary';
   exportFields = new Set<string>(['bill_no','bill_date','patient_name','bill_total','bill_discount','commission_total','commission_status','method_summary']);
@@ -521,7 +526,7 @@ export class CommissionStatementPageComponent implements OnInit, OnDestroy {
     try {
       this.closeExistingModal();
       this.viewingExisting.set(true);
-      await this.fetchStatement({ skipGenerate: true });
+      await this.fetchStatement();
     } catch (e: any) {
       this.message.set(e?.message || String(e));
     } finally {
@@ -587,6 +592,7 @@ export class CommissionStatementPageComponent implements OnInit, OnDestroy {
       pageSize: this.pageSize
     });
     if (seq !== this.loadSeq) return;
+    if (!opts.keepSelection) this.addedLate.set(data?.added?.bills ? data.added : null);
     const bills = (data?.bills || []).map((b: any) => ({
       ...b,
       items: (b.items || []).map((it: any) => ({ ...it, engine_commission: +Number(it.commission_amount || 0).toFixed(2) }))

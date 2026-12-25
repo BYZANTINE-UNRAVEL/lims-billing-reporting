@@ -43,6 +43,32 @@ type LocalProfile = {
       </div>
 
       <ng-container *ngIf="view==='list'; else configForm">
+        <div class="note ok" *ngIf="repairDone()">{{repairDone()}}</div>
+        <div class="note err" *ngIf="repairError()">{{repairError()}}</div>
+        <div class="entry-card" *ngIf="repairs().length">
+          <div class="form-section-title">Old fallback profiles to repair</div>
+          <p class="muted-hint">An earlier version switched these profiles off when a new fallback replaced them, so bills from their dates can earn ₹0. Repairing makes each one apply again to its own dates only. Commission amounts do not change until you open a statement. A backup is made first.</p>
+          <div class="table-scroll">
+            <table class="masters-table">
+              <thead><tr><th style="width:44px"></th><th>Consultant</th><th>Old profile</th><th>Applies from</th><th style="width:210px">To (now → repaired)</th><th>Replaced by</th><th class="num" title="Paid bills from these dates that have no commission yet">Bills waiting</th></tr></thead>
+              <tbody>
+                <tr *ngFor="let r of repairs()">
+                  <td><input type="checkbox" [checked]="repairIds().has(r.id)" (change)="toggleRepair(r.id)" [attr.aria-label]="'Repair ' + r.profile_name + ' for ' + r.consultant_name"></td>
+                  <td><strong>{{r.consultant_name}}</strong></td>
+                  <td>{{r.profile_name}}</td>
+                  <td>{{r.effective_from | date:'dd-MM-yyyy'}}</td>
+                  <td>{{r.effective_to | date:'dd-MM-yyyy'}} → <b>{{r.repaired_to | date:'dd-MM-yyyy'}}</b></td>
+                  <td>{{r.next_profile_name}} ({{r.next_from | date:'dd-MM-yyyy'}})</td>
+                  <td class="num">{{r.waiting_bills}}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="config-step-actions">
+            <span class="spacer"></span>
+            <button class="action-btn primary" type="button" [disabled]="repairing() || !repairIds().size" (click)="repairSelected()">{{repairing() ? 'Repairing…' : 'Repair selected (' + repairIds().size + ')'}}</button>
+          </div>
+        </div>
         <div class="test-list-toolbar">
           <label class="test-list-search">
             <span>Search</span>
@@ -659,7 +685,45 @@ export class CommissionConfigPageComponent implements OnInit {
     { id: 'CUSTOM_FORMULA', label: 'Custom formula' }
   ];
 
-  async ngOnInit() { await this.reloadList(); }
+  repairs = signal<any[]>([]);
+  repairIds = signal<Set<number>>(new Set());
+  repairing = signal(false);
+  repairDone = signal('');
+  repairError = signal('');
+
+  async ngOnInit() { await Promise.all([this.reloadList(), this.loadRepairs()]); }
+
+  /** Old fallback profiles an earlier version switched off; nothing is changed until Repair is confirmed. */
+  private async loadRepairs() {
+    try {
+      const rows = (await window.limsApi.listDefaultProfileRepairs?.()) || [];
+      this.repairs.set(rows);
+      this.repairIds.set(new Set(rows.map(r => r.id)));
+    } catch (e: any) { this.repairError.set(e?.message || String(e)); }
+  }
+  toggleRepair(id: number) {
+    const next = new Set(this.repairIds());
+    if (!next.delete(id)) next.add(id);
+    this.repairIds.set(next);
+  }
+  async repairSelected() {
+    const ids = [...this.repairIds()];
+    if (!ids.length || this.repairing()) return;
+    const ok = await this.uiDialog.confirm({
+      title: 'Repair old fallback profiles?',
+      message: `Make ${ids.length} old profile(s) apply again to bills from their own dates?`,
+      details: 'A backup is made first. Commission amounts do not change until you open a statement for those dates.',
+      tone: 'warning', confirmText: 'Back up and repair', cancelText: 'Cancel'
+    });
+    if (!ok) return;
+    this.repairing.set(true); this.repairDone.set(''); this.repairError.set('');
+    try {
+      const done = await window.limsApi.repairDefaultProfiles?.(ids);
+      if (done) this.repairDone.set(`Repaired ${done.repaired} profile(s). Open the statements for those dates to add the missing commission. Backup: ${done.backup}`);
+      await this.loadRepairs();
+    } catch (e: any) { this.repairError.set(e?.message || String(e)); }
+    finally { this.repairing.set(false); }
+  }
 
   today() { return new Date().toISOString().slice(0, 10); }
   emptyProfileDraft() {

@@ -76,6 +76,8 @@ contextBridge.exposeInMainWorld('limsApi', {
   saveConsultantCommissionConfig: (payload: any) => ipcRenderer.invoke('consultants:commission-config:save', payload || {}),
   listConsultantItemRates: (consultantId: number) => ipcRenderer.invoke('consultants:item-rates:list', consultantId),
   saveConsultantItemRates: (payload: any) => ipcRenderer.invoke('consultants:item-rates:save', payload || {}),
+  listDefaultProfileRepairs: () => ipcRenderer.invoke('commissions:default-repair:list'),
+  repairDefaultProfiles: (ids: number[]) => ipcRenderer.invoke('commissions:default-repair:apply', ids),
   listCommissions: (filters?: any) => ipcRenderer.invoke('commissions:list', filters || {}),
   listCommissionStatement: (filters?: any) => ipcRenderer.invoke('commissions:statement:list', filters || {}),
   commissionStatementPeriodInfo: (filters?: any) => ipcRenderer.invoke('commissions:statement:period-info', filters || {}),

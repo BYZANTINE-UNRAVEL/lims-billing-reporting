@@ -599,6 +599,12 @@ function registerIpc() {
   safeIpcHandle('consultants:commission-config:save', (_e, payload={}) => db.saveConsultantCommissionConfig(payload));
   safeIpcHandle('consultants:item-rates:list', (_e, consultantId) => db.listConsultantItemRates(Number(consultantId)));
   safeIpcHandle('consultants:item-rates:save', (_e, payload={}) => db.saveConsultantItemRates(payload));
+  safeIpcHandle('commissions:default-repair:list', () => db.listDefaultProfileRepairs());
+  safeIpcHandle('commissions:default-repair:apply', async (_e, ids=[]) => {
+    // A backup always comes first; if it cannot be made, nothing is repaired.
+    const backup = await backups.createBackup('before-commission-repair');
+    return { ...db.repairDefaultProfiles(ids), backup: backup.path };
+  });
   safeIpcHandle('commissions:list', (_e, filters={}) => db.listCommissionEntries(filters));
   safeIpcHandle('commissions:statement:list', (_e, filters={}) => db.listCommissionStatementBills(filters));
   safeIpcHandle('commissions:statement:period-info', (_e, filters={}) => db.commissionStatementPeriodInfo(filters));

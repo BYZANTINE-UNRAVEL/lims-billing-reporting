@@ -119,6 +119,7 @@ const CHANNELS: Record<string, Need | ((args: any[]) => Need)> = {
   'consultants:list': 'ANY', 'consultants:search': 'ANY', 'consultants:get': 'ANY', 'consultants:item-rates:list': 'ANY', 'consultants:commission:calculate': 'ANY',
   'consultants:save': ([x]) => [id(x) ? 'consultants:edit' : 'consultants:create'], 'consultants:delete': ['consultants:delete'],
   'consultants:commission-config:save': ['commissions:edit'], 'consultants:item-rates:save': ['commissions:edit'],
+  'commissions:default-repair:list': ['commissions:view'], 'commissions:default-repair:apply': ['commissions:edit'],
   'commissions:list': ['commissions:view'], 'commissions:statement:list': ['commissions:view'], 'commissions:statement:period-info': ['commissions:view'],
   'commissions:settlements': ['commissions:view'], 'commissions:settlement:get': ['commissions:view'],
   'commissions:statement:excel': ['commissions:view'], 'commissions:statement:pdf': ['commissions:view'], 'commissions:settlement:pdf': ['commissions:view'], 'commissions:settlement:excel': ['commissions:view'],
