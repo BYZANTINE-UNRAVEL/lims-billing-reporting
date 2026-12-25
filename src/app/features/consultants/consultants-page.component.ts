@@ -17,18 +17,23 @@ import { NeedDirective } from '../../shared/login.service';
           <div class="panel-heading-left">
             <div class="panel-icon">◎</div>
             <div>
-              <h2>Consultant Master</h2>
-              <p>Name, phone, email and clinic. Commission rates are configured in Commission Config.</p>
+              <h2>Referrers</h2>
+              <p>Doctors, institutions and referral laboratories. Commission rates are configured in Commission Config.</p>
             </div>
           </div>
-          <span class="info-pill">{{ listTotal }} consultants</span>
+          <span class="info-pill">{{ listTotal }} referrers</span>
         </div>
 
         <div class="entry-card consultant-entry" *ngIf="formOpen">
-          <label class="master-field"><span>Name</span><input [(ngModel)]="consultant.name" placeholder="Consultant name"></label>
+          <label class="master-field"><span>Type</span><select [(ngModel)]="consultant.kind"><option *ngFor="let k of kinds" [value]="k.value">{{ k.label }}</option></select></label>
+          <label class="master-field"><span>Name</span><input [(ngModel)]="consultant.name" placeholder="Name"></label>
           <label class="master-field"><span>Phone</span><input [(ngModel)]="consultant.phone" placeholder="Phone"></label>
           <label class="master-field"><span>Email</span><input type="email" [(ngModel)]="consultant.email" placeholder="Email for report mailing"></label>
-          <label class="master-field"><span>Clinic</span><input [(ngModel)]="consultant.clinic" placeholder="Clinic / hospital"></label>
+          <label class="master-field" *ngIf="consultant.kind === 'CONSULTANT'"><span>Institution</span><select [(ngModel)]="consultant.hospital_id"><option [ngValue]="0">Not linked</option><option *ngFor="let h of hospitals" [ngValue]="h.id">{{ h.name }}</option></select></label>
+          <label class="master-field" *ngIf="consultant.kind === 'CONSULTANT' && !consultant.hospital_id"><span>Clinic</span><input [(ngModel)]="consultant.clinic" placeholder="Clinic name"></label>
+          <label class="master-field"><span>Landline</span><input [(ngModel)]="consultant.landline" placeholder="Landline"></label>
+          <label class="master-field"><span>Address</span><input [(ngModel)]="consultant.address" placeholder="Address"></label>
+          <label class="master-field" *ngIf="consultant.kind === 'INSTITUTION'"><span>Commission goes to</span><select [(ngModel)]="consultant.commission_model"><option value="HOSPITAL">The institution</option><option value="DOCTOR">Its doctor on the bill</option></select></label>
           <label class="switch-field">
             <span>Active</span>
             <span class="switch-line">
@@ -46,8 +51,12 @@ import { NeedDirective } from '../../shared/login.service';
         <div class="test-list-toolbar">
           <div class="test-list-search">
             <span>Search</span>
-            <input [(ngModel)]="listSearch" (ngModelChange)="onSearchChange()" placeholder="Search by name, phone, email, clinic">
+            <input [(ngModel)]="listSearch" (ngModelChange)="onSearchChange()" placeholder="Search by name, code, phone, email, clinic">
           </div>
+          <label class="test-list-filter">
+            <span>Type</span>
+            <select [(ngModel)]="listKind" (ngModelChange)="onFilterChange()"><option value="ALL">All</option><option *ngFor="let k of kinds" [value]="k.value">{{ k.label }}</option></select>
+          </label>
           <label class="test-list-filter">
             <span>Status</span>
             <select [(ngModel)]="listStatus" (ngModelChange)="onFilterChange()">
@@ -57,7 +66,7 @@ import { NeedDirective } from '../../shared/login.service';
             </select>
           </label>
           <div class="test-list-actions">
-            <button class="action-btn primary" type="button" appNeed="consultants:create" (click)="openCreate()">+ Add Consultant</button>
+            <button class="action-btn primary" type="button" appNeed="consultants:create" (click)="openCreate()">+ Add referrer</button>
           </div>
         </div>
 
@@ -72,11 +81,13 @@ import { NeedDirective } from '../../shared/login.service';
         <div class="table-card" [class.is-loading]="loading">
           <table class="masters-table">
             <thead>
-              <tr><th>Name</th><th>Phone</th><th>Email</th><th>Clinic</th><th>Status</th><th>Actions</th></tr>
+              <tr><th>Name</th><th>Code</th><th>Type</th><th>Phone</th><th>Email</th><th>Clinic / institution</th><th>Status</th><th>Actions</th></tr>
             </thead>
             <tbody>
               <tr *ngFor="let c of consultants(); trackBy: trackById">
                 <td><strong class="entity-name">{{ c.name || '(unnamed)' }}</strong><app-record-stamp type="consultant" [recordId]="c.id" [name]="'Consultant · ' + c.name"></app-record-stamp></td>
+                <td>{{ c.code || '—' }}</td>
+                <td>{{ kindLabel(c.kind) }}</td>
                 <td>{{ c.phone || '—' }}</td>
                 <td>{{ c.email || '—' }}</td>
                 <td>{{ c.clinic || '—' }}</td>
@@ -89,13 +100,13 @@ import { NeedDirective } from '../../shared/login.service';
                 </td>
               </tr>
               <tr *ngIf="!loading && !consultants().length">
-                <td colspan="6" class="empty-cell">No consultants found</td>
+                <td colspan="8" class="empty-cell">No referrers found</td>
               </tr>
             </tbody>
           </table>
           <div class="table-footer">
-            <span>Showing <b>{{ consultants().length }}</b> of <b>{{ listTotal }}</b> consultants</span>
-            <span>Archive keeps bill history when a consultant is already used.</span>
+            <span>Showing <b>{{ consultants().length }}</b> of <b>{{ listTotal }}</b> referrers</span>
+            <span>Archive keeps bill history when a referrer is already used.</span>
           </div>
           <div class="masters-pager" *ngIf="listTotal > 0">
             <label>Rows
@@ -129,7 +140,7 @@ import { NeedDirective } from '../../shared/login.service';
     .consultant-entry{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-items:end}
     .master-field{display:grid;gap:6px;min-width:0}
     .master-field span{font-size:11px;font-weight:950;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
-    .master-field input{height:34px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 11px;font-size:12.5px;font-weight:750;outline:0}
+    .master-field input,.master-field select{height:34px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 11px;font-size:12.5px;font-weight:750;outline:0}
     .master-field input:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}
     .switch-field{display:grid;gap:6px}
     .switch-field>span{font-size:11px;font-weight:950;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
@@ -140,7 +151,7 @@ import { NeedDirective } from '../../shared/login.service';
     .action-btn,.edit-btn{height:34px;border-radius:10px;border:1px solid var(--border);padding:0 15px;color:var(--text);font-size:12px;font-weight:850;background:color-mix(in srgb,var(--row) 74%,transparent);cursor:pointer}
     .action-btn.primary{border-color:transparent;background:linear-gradient(135deg,#2563eb,#3b82f6);color:#fff;box-shadow:0 10px 20px rgba(37,99,235,.20)}
     .action-btn.ghost:hover,.edit-btn:hover{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
-    .test-list-toolbar{display:grid;grid-template-columns:1.35fr .55fr auto;gap:10px;align-items:end;margin-bottom:10px}
+    .test-list-toolbar{display:grid;grid-template-columns:1.35fr .45fr .45fr auto;gap:10px;align-items:end;margin-bottom:10px}
     .test-list-search,.test-list-filter{display:flex;flex-direction:column;gap:6px}
     .test-list-search span,.test-list-filter span{font-size:11px;font-weight:950;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
     .test-list-search input,.test-list-filter select{height:34px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);padding:0 11px;font-size:12.5px;font-weight:750;outline:0}
@@ -188,6 +199,9 @@ export class ConsultantsPageComponent implements OnInit, OnDestroy {
   loading = false;
   listSearch = '';
   listStatus: 'ALL' | 'ACTIVE' | 'ARCHIVED' = 'ALL';
+  listKind = 'ALL';
+  readonly kinds = [{ value: 'CONSULTANT', label: 'Doctor' }, { value: 'INSTITUTION', label: 'Institution' }, { value: 'LABORATORY', label: 'Laboratory' }];
+  hospitals: any[] = [];
   page = 1;
   pageSize = 50;
   listTotal = 0;
@@ -222,7 +236,9 @@ export class ConsultantsPageComponent implements OnInit, OnDestroy {
     this.page = Math.max(1, Math.floor(Number(saved.page) || 1));
   }
 
-  emptyConsultant() { return { active: true, name: '', phone: '', email: '', clinic: '' }; }
+  emptyConsultant() { return { active: true, name: '', phone: '', email: '', clinic: '', kind: this.listKind && this.listKind !== 'ALL' ? this.listKind : 'CONSULTANT', hospital_id: 0, landline: '', address: '', commission_model: 'HOSPITAL' }; }
+  kindLabel(kind: string) { return this.kinds.find(k => k.value === kind)?.label || 'Doctor'; }
+  private async loadHospitals() { this.hospitals = (await window.limsApi.searchConsultants?.({ kind: 'INSTITUTION', status: 'ACTIVE', page: 1, pageSize: 100 }))?.rows || []; }
   trackById = (_: number, c: any) => c?.id;
   isActive(c: any) { return c?.active !== false && c?.active !== 0; }
   totalPages() { return Math.max(1, Math.ceil(this.listTotal / Math.max(1, this.pageSize))); }
@@ -277,6 +293,7 @@ export class ConsultantsPageComponent implements OnInit, OnDestroy {
       const result = await api.searchConsultants({
         q: this.listSearch,
         status: this.listStatus,
+        kind: this.listKind,
         page: this.page,
         pageSize: this.pageSize
       });
@@ -297,6 +314,7 @@ export class ConsultantsPageComponent implements OnInit, OnDestroy {
   }
 
   openCreate() {
+    void this.loadHospitals();
     this.consultant = this.emptyConsultant();
     this.formOpen = true;
     this.actionMessage = '';
@@ -306,8 +324,10 @@ export class ConsultantsPageComponent implements OnInit, OnDestroy {
     this.consultant = this.emptyConsultant();
   }
   editConsultant(c: any) {
+    void this.loadHospitals();
     this.consultant = {
       id: c.id,
+      kind: c.kind || 'CONSULTANT', hospital_id: +c.hospital_id || 0, landline: c.landline || '', address: c.address || '', commission_model: c.commission_model || 'HOSPITAL',
       name: c.name,
       phone: c.phone || '',
       email: c.email || '',
@@ -319,18 +339,19 @@ export class ConsultantsPageComponent implements OnInit, OnDestroy {
   }
   async saveConsultant() {
     if (!String(this.consultant.name || '').trim()) {
-      this.actionMessage = 'Consultant name is required.';
+      this.actionMessage = 'Name is required.';
       return;
     }
     const payload = {
       id: this.consultant.id,
+      kind: this.consultant.kind, hospital_id: this.consultant.hospital_id || 0, landline: this.consultant.landline || '', address: this.consultant.address || '', commission_model: this.consultant.commission_model,
       name: this.consultant.name,
       phone: this.consultant.phone || '',
       email: this.consultant.email || '',
-      clinic: this.consultant.clinic || '',
+      clinic: this.consultant.kind === 'CONSULTANT' ? this.consultant.clinic || '' : '',
       active: this.consultant.active !== false
     };
-    await window.limsApi.saveConsultant(payload);
+    try { await window.limsApi.saveConsultant(payload); } catch (e: any) { this.actionMessage = e?.message || String(e); return; }
     this.closeForm();
     await this.reload();
     this.changed.emit();

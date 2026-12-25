@@ -102,15 +102,22 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   readonly billMinuteOptions = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
   settings: Record<string, string> = {};
   honorificOptions: string[] = ['Mr.', 'Mrs.', 'Ms.', 'Miss', 'Mx.', 'Baby', 'Baby Boy', 'Baby Girl', 'Master', 'Kumari', 'Child', 'Dr.', 'Prof.', 'Rev.', 'Sr.', 'Br.', 'Elder', 'Baby of'];
-  registrationTypeOptions: string[] = ['Walk-in', 'Referral'];
+  readonly registrationTypeOptions: string[] = ['Walk-in', 'Doctor', 'Institution', 'Laboratory'];
   relationOptions: string[] = ['Father of', 'Mother of', 'Daughter of', 'Son of', 'Baby of', 'Child of', 'Parent', 'Guardian', 'Spouse', 'Self', 'Other'];
   patientRequiredFields: string[] = ['name'];
   billingRequiredFields: string[] = ['items'];
-  customOptionModal: { open: boolean; kind: 'honorific' | 'relation' | 'registrationType'; value: string } = { open: false, kind: 'honorific', value: '' };
+  customOptionModal: { open: boolean; kind: 'honorific' | 'relation'; value: string } = { open: false, kind: 'honorific', value: '' };
   consultantQuery = '';
   consultantSearchOpen = false;
   registrationTypeOpen = false;
-  consultantModal: { open: boolean; name: string; phone: string; clinic: string } = { open: false, name: '', phone: '', clinic: '' };
+  consultantModal: { open: boolean; id?: number; name: string; phone: string; landline: string; clinic: string; hospital_id: number; kind: string } = this.emptyReferrer();
+  institutionModal = { open: false, name: '', phone: '', landline: '' };
+  institutions: any[] = [];
+  savingReferrer = false;
+  private editedReferrer: any = null;
+  private referrersSearchedFor = '';
+  /** Doctors linked to the hospital chosen as referrer. */
+  hospitalDoctors: any[] = [];
 
   displayConsultantOption = (value: any) => {
     if (!value) return '';
@@ -618,7 +625,6 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.settings = await api.getSettings();
     this.honorificOptions = this.parseSettingList(this.settings['patient.honorifics'], this.honorificOptions);
     this.relationOptions = this.parseSettingList(this.settings['patient.relationTypes'], this.relationOptions);
-    this.registrationTypeOptions = this.parseSettingList(this.settings['billing.registrationTypes'], this.registrationTypeOptions);
     this.patientRequiredFields = this.parseSettingList(this.settings['patient.requiredFields'], ['name']);
     this.billingRequiredFields = this.parseSettingList(this.settings['billing.requiredFields'], ['items']);
     // Never load full masters into Billing — search DB with LIMIT instead.
@@ -696,17 +702,14 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
       .sort((a: any, b: any) => b._score - a._score || String(a.name).localeCompare(String(b.name)))
       .slice(0, query ? 8 : 5);
   }
-  consultantAutocompleteOptions() {
-    const q = String(this.consultantQuery || '').trim();
-    return q.length >= 1 ? this.consultantResults() : [];
-  }
+  consultantAutocompleteOptions() { return this.consultantResults(); }
   shouldShowConsultantEmpty() {
-    return this.consultantSearchOpen && String(this.consultantQuery || '').trim().length >= 1 && this.consultantResults().length === 0;
+    return this.consultantSearchOpen && !this.bill.consultant_id && this.consultantResults().length === 0;
   }
   private consultantSearchTimer: any = null;
   private runConsultantAutocompleteSearch() {
     const q = String(this.consultantQuery || '').trim();
-    if (q.length < 1) {
+    if (q.length < 1 && this.referenceKind() === 'CONSULTANT') {
       this.clearConsultantResults();
       return;
     }
@@ -714,10 +717,10 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.consultantSearchTimer = setTimeout(() => void this.fetchConsultantResults(q), 180);
   }
   private async fetchConsultantResults(q: string) {
-    const api: any = window.limsApi, seq = ++this.consultantSearchSeq;
+    const api: any = window.limsApi, seq = ++this.consultantSearchSeq, kind = this.referenceKind();
     try {
       if (api.searchConsultants) {
-        const result = await api.searchConsultants({ q, status: 'ACTIVE', page: 1, pageSize: 12 });
+        const result = await api.searchConsultants({ q, kind, status: 'ACTIVE', page: 1, pageSize: 12 });
         if (seq !== this.consultantSearchSeq) return;
         const rows = Array.isArray(result?.rows) ? result.rows : [];
         this.consultantResults.set(rows.map((c: any) => ({ ...c, _score: this.consultantSearchScore(c, q.toLowerCase()) }))
@@ -725,6 +728,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
       } else {
         this.consultantResults.set(this.filteredConsultants(q));
       }
+      this.referrersSearchedFor = `${kind}:${q}`;
       this.consultantSearchOpen = true;
     } catch {
       this.consultantResults.set(this.filteredConsultants(q));
@@ -764,13 +768,22 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.registrationTypeOpen = false;
     this.onRegistrationTypeChanged();
   }
-  normalizedRegistrationType() { return String(this.bill?.referrer_type || 'Walk-in').trim(); }
+  /** Any wording saved earlier becomes one of the four choices. */
+  referralType(raw: any): string {
+    const t = String(raw || '').trim().toLowerCase();
+    if (!t || t === 'walk-in' || t === 'walkin' || t === 'self') return 'Walk-in';
+    return t.includes('institution') || t.includes('hospital') ? 'Institution' : t.includes('lab') ? 'Laboratory' : 'Doctor';
+  }
+  kindLabel(kind: any): string { return kind === 'INSTITUTION' ? 'Institution' : kind === 'LABORATORY' ? 'Laboratory' : 'Doctor'; }
+  referenceKind(): string { const t = this.normalizedRegistrationType(); return t === 'Institution' ? 'INSTITUTION' : t === 'Laboratory' ? 'LABORATORY' : 'CONSULTANT'; }
+  referenceLabel(): string { return this.kindLabel(this.referenceKind()); }
+  normalizedRegistrationType() { return this.referralType(this.bill?.referrer_type); }
   isWalkInRegistration() { return this.normalizedRegistrationType().toLowerCase() === 'walk-in'; }
   requiresReference() { return !this.isWalkInRegistration(); }
   canGoRegistration() { return !!this.normalizedRegistrationType() && (!this.requiresReference() || !!this.bill.consultant_id); }
   applyRegistrationDefaults() {
     if (!this.bill) return;
-    const configuredType = String(this.settings?.['billing.defaultRegistrationType'] || '').trim();
+    const savedType = String(this.settings?.['billing.defaultRegistrationType'] || '').trim(), configuredType = savedType ? this.referralType(savedType) : '';
     if (!this.editingBillId && configuredType) this.bill.referrer_type = configuredType;
     if (!this.bill.referrer_type) this.bill.referrer_type = configuredType || 'Walk-in';
     const configuredReferenceId = +(this.settings?.['billing.defaultReferenceId'] || 0);
@@ -784,14 +797,17 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   }
 
   private async applyDefaultReference(configuredReferenceId: number) {
-    const api: any = window.limsApi;
+    const api: any = window.limsApi, bill = this.bill;
     let found = (this.consultants || []).find((c: any) => +c.id === configuredReferenceId);
     if (!found && api.getConsultant) {
       found = await api.getConsultant(configuredReferenceId);
       if (found) this.rememberConsultant(found);
     }
-    if (!found) return;
+    // Nothing is filled in when the user has already changed the bill, or the default was archived.
+    if (!found || +(found.active ?? 1) === 0 || this.bill !== bill || bill.consultant_id || this.isWalkInRegistration()) return;
+    this.bill.referrer_type = this.kindLabel(found.kind);
     this.bill.consultant_id = +found.id;
+    void this.loadHospitalDoctors(found.kind === 'INSTITUTION' ? +found.id : null);
     this.consultantQuery = found.name || '';
     if (this.bill.patient) {
       this.bill.patient.referrer_type = this.bill.referrer_type;
@@ -828,11 +844,26 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   openReferenceSearch() {
     this.openRegistrationReferenceSearch();
   }
+  referrerNote(c: any): string {
+    return c?.kind === 'INSTITUTION' || c?.kind === 'LABORATORY' ? [this.kindLabel(c.kind), c.code].filter(Boolean).join(' · ') : c?.clinic || 'Doctor';
+  }
+  /** Lists the hospital's doctors. Any other referrer has none, and a doctor of another hospital is cleared. */
+  private async loadHospitalDoctors(id: number | null, keep: any = null) {
+    this.hospitalDoctors = [];
+    const bill = this.bill;
+    if (id) {
+      const found = (await window.limsApi.searchConsultants?.({ hospital_id: id, status: 'ACTIVE', page: 1, pageSize: 100 }))?.rows || [];
+      if (this.bill !== bill || +(bill.consultant_id || 0) !== id) return;
+      this.hospitalDoctors = keep && !found.some((d: any) => +d.id === +keep.id) ? [keep, ...found] : found;
+    }
+  }
   selectConsultantForBill(c: any) {
-    if (c?.id && this.isWalkInRegistration()) this.bill.referrer_type = 'Referral';
+    this.bill.doctor_id = null;
+    if (c?.id) this.bill.referrer_type = this.kindLabel(c.kind);
     const prevId = this.lastConsultantIdForRates;
     this.bill.consultant_id = c?.id ?? null;
     this.consultantQuery = c?.name || '';
+    void this.loadHospitalDoctors(c?.kind === 'INSTITUTION' ? +c.id : null);
     this.rememberConsultant(c);
     this.clearConsultantResults();
     void this.onBillConsultantChanged(prevId, Number(this.bill.consultant_id || 0) || null);
@@ -846,6 +877,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   }
   selectNoConsultantForBill() {
     this.bill.referrer_type = 'Walk-in';
+    this.bill.doctor_id = null; void this.loadHospitalDoctors(null);
     const prevId = this.lastConsultantIdForRates;
     this.bill.consultant_id = null;
     this.consultantQuery = 'Self';
@@ -853,45 +885,105 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     void this.onBillConsultantChanged(prevId, null);
     this.scheduleCommissionPreview();
   }
-  openConsultantModal() { this.consultantModal = { open: true, name: this.consultantQuery && !['No consultant','Self'].includes(this.consultantQuery) ? this.consultantQuery : '', phone: '', clinic: '' }; }
-  closeConsultantModal() { this.consultantModal = { open: false, name: '', phone: '', clinic: '' }; }
+  private emptyReferrer(kind = 'CONSULTANT') { return { open: false, name: '', phone: '', landline: '', clinic: '', hospital_id: 0, kind }; }
+  /** "+ Add …" at the end of the list, once the list for what is typed is in, so Enter never adds by mistake. */
+  showAddReferrerOption() {
+    return this.requiresReference() && this.patientEditable() && !this.bill.consultant_id && this.login.can('consultants:create')
+      && this.consultantSearchOpen && this.referrersSearchedFor === `${this.referenceKind()}:${String(this.consultantQuery || '').trim()}`;
+  }
+  addReferrerLabel() {
+    const q = String(this.consultantQuery || '').trim(), what = this.referenceLabel().toLowerCase();
+    return q ? `Add ${what} “${q}”` : `Add a new ${what}`;
+  }
+  onAddReferrerOption(event: any) { if (event?.isUserInput) setTimeout(() => this.openConsultantModal()); }
+  openConsultantModal() {
+    const typed = String(this.consultantQuery || '').trim();
+    this.editedReferrer = null;
+    this.consultantModal = { ...this.emptyReferrer(this.referenceKind()), open: true, name: this.bill.consultant_id || ['No consultant', 'Self'].includes(typed) ? '' : typed };
+    void this.loadInstitutions();
+  }
+  async editSelectedReferrer() {
+    if (!this.patientEditable() || !this.bill.consultant_id) return;
+    const rec = await window.limsApi.getConsultant?.(+this.bill.consultant_id);
+    if (!rec?.id) { this.notify('Could not open this referrer.', 'error'); return; }
+    this.editedReferrer = rec;
+    await this.loadInstitutions();
+    if (+rec.hospital_id && !this.institutions.some((h: any) => +h.id === +rec.hospital_id)) this.institutions = [{ id: +rec.hospital_id, name: rec.clinic }, ...this.institutions];
+    this.consultantModal = { open: true, id: +rec.id, name: rec.name || '', phone: rec.phone || '', landline: rec.landline || '', clinic: rec.clinic || '', hospital_id: +rec.hospital_id || 0, kind: rec.kind || 'CONSULTANT' };
+  }
+  closeConsultantModal() { this.editedReferrer = null; this.institutionModal.open = false; this.consultantModal = this.emptyReferrer(); }
+  private async loadInstitutions() {
+    this.institutions = (await window.limsApi.searchConsultants?.({ kind: 'INSTITUTION', status: 'ACTIVE', page: 1, pageSize: 100 }))?.rows || [];
+  }
+  /** Saves and returns the stored record. Among equal names the newest of that type is the one just added. */
+  private async storeReferrer(payload: any): Promise<any> {
+    const same = (c: any) => String(c.name || '').trim().toLowerCase() === payload.name.toLowerCase() && String(c.kind || 'CONSULTANT') === payload.kind;
+    const rows = await window.limsApi.saveConsultant(payload);
+    if (payload.id) return { ...payload };
+    let found = (Array.isArray(rows) ? rows : []).filter(same);
+    if (!found.length) found = ((await window.limsApi.searchConsultants?.({ q: payload.name, kind: payload.kind, status: 'ACTIVE', page: 1, pageSize: 100 }))?.rows || []).filter(same);
+    return found.sort((a: any, b: any) => +b.id - +a.id)[0];
+  }
   async saveQuickConsultant() {
-    const name = String(this.consultantModal.name || '').trim();
-    if (!name) { this.notify('Consultant name is required.', 'error'); return; }
-    const updated = await window.limsApi.saveConsultant({ name, phone: this.consultantModal.phone || '', clinic: this.consultantModal.clinic || '', active: 1, default_commission_type: 'PERCENT', default_commission_value: 0 });
-    const api: any = window.limsApi;
-    let created = (updated || []).find((c: any) => String(c.name || '').toLowerCase() === name.toLowerCase());
-    if (!created && api.searchConsultants) {
-      const result = await api.searchConsultants({ q: name, status: 'ACTIVE', page: 1, pageSize: 10 });
-      created = (result?.rows || []).find((c: any) => String(c.name || '').toLowerCase() === name.toLowerCase()) || result?.rows?.[0];
-    }
-    if (created) this.selectConsultantForBill(created);
-    this.closeConsultantModal();
-    this.notify(`${name} added to consultants.`);
+    const m = this.consultantModal, name = String(m.name || '').trim(), label = this.kindLabel(m.kind);
+    if (!name) { this.notify(`${label} name is required.`, 'error'); return; }
+    if (this.savingReferrer) return;
+    this.savingReferrer = true;
+    try {
+      const doctor = m.kind === 'CONSULTANT', old = this.editedReferrer;
+      const saved = await this.storeReferrer({
+        id: m.id, name, kind: m.kind, phone: m.phone || '', landline: m.landline || '', hospital_id: doctor ? m.hospital_id || 0 : 0,
+        clinic: !doctor ? '' : m.hospital_id ? this.institutions.find((h: any) => +h.id === +m.hospital_id)?.name || '' : m.clinic || '',
+        email: old?.email || '', address: old?.address || '', active: 1, commission_model: old?.commission_model || 'HOSPITAL',
+        default_commission_type: old?.default_commission_type || 'PERCENT', default_commission_value: +old?.default_commission_value || 0, default_commission_profile_id: old?.default_commission_profile_id || null
+      });
+      if (m.id) {
+        if (+this.bill.consultant_id === +m.id) { this.consultantQuery = name; this.bill.consultant_name = name; }
+        this.rememberConsultant(saved);
+      } else if (saved) this.selectConsultantForBill(saved);
+      this.closeConsultantModal();
+      this.notify(m.id ? `${name} updated.` : `${name} added.`);
+    } catch (e: any) { this.notify(plainError(e), 'error'); }
+    finally { this.savingReferrer = false; }
+  }
+  async saveQuickInstitution() {
+    const name = String(this.institutionModal.name || '').trim();
+    if (!name) { this.notify('Institution name is required.', 'error'); return; }
+    if (this.savingReferrer) return;
+    this.savingReferrer = true;
+    try {
+      const saved = await this.storeReferrer({ name, kind: 'INSTITUTION', phone: this.institutionModal.phone || '', landline: this.institutionModal.landline || '', active: 1 });
+      await this.loadInstitutions();
+      if (saved) {
+        if (!this.institutions.some((h: any) => +h.id === +saved.id)) this.institutions = [saved, ...this.institutions];
+        this.consultantModal.hospital_id = +saved.id;
+      }
+      this.institutionModal.open = false;
+    } catch (e: any) { this.notify(plainError(e), 'error'); }
+    finally { this.savingReferrer = false; }
   }
   isPatientFieldRequired(key: string) { return this.patientRequiredFields.includes(key); }
   isBillingFieldRequired(key: string) { return this.billingRequiredFields.includes(key); }
-  openCustomOption(kind: 'honorific' | 'relation' | 'registrationType') { this.customOptionModal = { open: true, kind, value: '' }; }
+  openCustomOption(kind: 'honorific' | 'relation') { this.customOptionModal = { open: true, kind, value: '' }; }
   closeCustomOption() { this.customOptionModal = { ...this.customOptionModal, open: false, value: '' }; }
   async saveCustomOption() {
     const value = this.customOptionModal.value.trim();
     if (!value) return;
     const kind = this.customOptionModal.kind;
-    const key = kind === 'honorific' ? 'patient.honorifics' : kind === 'relation' ? 'patient.relationTypes' : 'billing.registrationTypes';
-    const fallback = kind === 'honorific' ? this.honorificOptions : kind === 'relation' ? this.relationOptions : this.registrationTypeOptions;
+    const key = kind === 'honorific' ? 'patient.honorifics' : 'patient.relationTypes';
+    const fallback = kind === 'honorific' ? this.honorificOptions : this.relationOptions;
     const current = this.parseSettingList(this.settings[key], fallback);
     const next = Array.from(new Set([...current, value]));
     this.settings[key] = next.join(',');
     const saved = await window.limsApi.saveSettings(this.settings);
     this.settings = saved;
     if (kind === 'honorific') { this.honorificOptions = next; this.bill.patient.title = value; this.onHonorificChanged(); }
-    else if (kind === 'relation') { this.relationOptions = next; this.bill.patient.relation_type = value; }
-    else { this.registrationTypeOptions = next; this.bill.referrer_type = value; this.onRegistrationTypeChanged(); }
+    else { this.relationOptions = next; this.bill.patient.relation_type = value; }
     this.closeCustomOption();
-    this.notify(`${value} added to ${kind === 'honorific' ? 'honorifics' : kind === 'relation' ? 'relations' : 'registration types'}.`);
+    this.notify(`${value} added to ${kind === 'honorific' ? 'honorifics' : 'relations'}.`);
   }
-  customOptionTitle() { return this.customOptionModal.kind === 'honorific' ? 'Add honorific' : this.customOptionModal.kind === 'relation' ? 'Add relation label' : 'Add registration type'; }
-  customOptionPlaceholder() { return this.customOptionModal.kind === 'honorific' ? 'Example: Baby of' : this.customOptionModal.kind === 'relation' ? 'Example: Daughter of' : 'Example: Camp'; }
+  customOptionTitle() { return this.customOptionModal.kind === 'honorific' ? 'Add honorific' : 'Add relation label'; }
+  customOptionPlaceholder() { return this.customOptionModal.kind === 'honorific' ? 'Example: Baby of' : 'Example: Daughter of'; }
   billingValidationMessage(stepOnly = false) {
     const p = this.bill.patient || {};
     const missing: string[] = [];
@@ -920,7 +1012,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   }
 
   emptyBill() {
-    return { patient: { age_unit: 'YEARS', age_split: false }, referrer_type: 'Walk-in', consultant_id: null, items: [], receipts: [], discount_type: 'VALUE', discount_value: 0, round_mode: 'NONE', paid: 0, cash_received: 0, payment_mode: 'Cash', status: 'BILLED' };
+    return { patient: { age_unit: 'YEARS', age_split: false }, referrer_type: 'Walk-in', consultant_id: null, doctor_id: null, items: [], receipts: [], discount_type: 'VALUE', discount_value: 0, round_mode: 'NONE', paid: 0, cash_received: 0, payment_mode: 'Cash', status: 'BILLED' };
   }
   matchesSearch(text: string, q: string) {
     if (!q) return true;
@@ -1751,7 +1843,8 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
       }),
       consultant_id: existing.consultant_id || null,
       consultant_name: existing.consultant_name || '',
-      referrer_type: existing.referrer_type || (existing.consultant_id ? 'Referral' : 'Walk-in'),
+      doctor_id: existing.doctor_id || null,
+      referrer_type: existing.consultant_id ? this.kindLabel(existing.referrer_kind) : 'Walk-in',
       receipts: existing.receipts || [],
       items: (existing.items || []).map((i: any) => ({
         item_type: i.item_type,
@@ -1789,6 +1882,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     this.clearPatientSearch();
     this.lastConsultantIdForRates = Number(this.bill.consultant_id || 0) || null;
     this.consultantQuery = existing.consultant_name || this.selectedConsultantName();
+    void this.loadHospitalDoctors(existing.referrer_kind === 'INSTITUTION' ? +existing.consultant_id : null, existing.doctor_id ? { id: existing.doctor_id, name: existing.doctor_name } : null);
     this.applyRegistrationDefaults();
     // Bill rows store title/gender in the saved case (often MR. / MALE when fields caps is on).
     // Selects only show a match when the model equals an option value (Mr. / Male).
@@ -1920,7 +2014,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   hasPatient() { return !!(this.bill?.patient?.id || String(this.bill?.patient?.name || '').trim()); }
   /** What step 1 still needs ('' when complete). */
   step1Problem(): string {
-    if (!this.canGoRegistration()) return 'Choose the referrer.';
+    if (!this.canGoRegistration()) return `Choose the ${this.referenceLabel().toLowerCase()}.`;
     if (!this.hasPatient()) return 'Choose the patient, or add a new one.';
     return this.billingValidationMessage(true);
   }
@@ -1947,7 +2041,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     const b = this.bill, p = b.patient || {}, n = (v: any) => +v || 0, s = (v: any) => String(v ?? '').trim();
     return JSON.stringify([
       n(p.id), ...['title', 'name', 'dob', 'age', 'gender', 'relation_type', 'guardian_name', 'guardian_mobile', 'mobile', 'email', 'address', 'history'].map(k => s(p[k])),
-      s(b.referrer_type), n(b.consultant_id), n(b.discount_value), n(b.discount_value) ? s(b.discount_type) : '', s(b.round_mode), s(b.notes),
+      s(b.referrer_type), n(b.consultant_id), n(b.doctor_id), n(b.discount_value), n(b.discount_value) ? s(b.discount_type) : '', s(b.round_mode), s(b.notes),
       ...(b.items || []).map((i: any) => [i.item_type, n(i.item_id), n(i.price), n(i.quantity), n(i.discount_value), n(i.discount_value) ? i.discount_type : ''])
     ]);
   }
@@ -2125,7 +2219,11 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
 
   // ---- Referrer ----------------------------------------------------------------------------------------
   setReferrerType(type: string) {
-    if (!this.patientEditable()) return;
+    if (!this.patientEditable() || this.bill.referrer_type === type) return;
+    // Each type has its own list, so the one picked before does not carry over.
+    if (this.bill.consultant_id) this.selectNoConsultantForBill();
+    this.consultantQuery = '';
+    this.clearConsultantResults();
     this.bill.referrer_type = type;
     if (this.isWalkInRegistration()) { this.selectNoConsultantForBill(); this.bill.referrer_type = type; return; }
     this.onRegistrationTypeChanged();
@@ -2135,6 +2233,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
     if (typeof value !== 'string') return;
     this.consultantQuery = value;
     this.bill.consultant_id = null;
+    this.bill.doctor_id = null; void this.loadHospitalDoctors(null);
     this.clearConsultantResults();
     this.runConsultantAutocompleteSearch();
   }
@@ -2448,6 +2547,7 @@ export class BillingStepperComponent implements OnInit, OnDestroy {
   /** Esc closes the pop-up on top, as its Cancel button does. */
   private closeTopPopup(): boolean {
     if (this.customOptionModal.open) this.closeCustomOption();
+    else if (this.institutionModal.open) this.institutionModal.open = false;
     else if (this.consultantModal.open) this.closeConsultantModal();
     else if (this.duplicateMobileModal().open) this.closeDuplicateMobileModal();
     else if (this.deleteReceiptChoice().open) this.deleteReceiptChoice.set({ open: false, receipt: null });

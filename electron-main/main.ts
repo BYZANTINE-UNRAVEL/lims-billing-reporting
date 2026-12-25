@@ -614,6 +614,7 @@ function registerIpc() {
   safeIpcHandle('commissions:status', (_e, payload={}) => db.updateCommissionStatus(payload));
   safeIpcHandle('commissions:settle', (_e, payload={}) => db.createCommissionSettlement(payload));
   safeIpcHandle('commissions:settlements', (_e, filters={}) => db.listCommissionSettlements(filters));
+  safeIpcHandle('commissions:settlement:void', (_e, id, payload={}) => db.voidCommissionSettlement(Number(id), payload));
   safeIpcHandle('commissions:settlement:get', (_e, id) => db.getCommissionSettlement(Number(id)));
   safeIpcHandle('commissions:statement:excel', async (_e, payload={}) => {
     const file = await reports.createCommissionStatementExport(payload, 'excel');
@@ -1019,7 +1020,7 @@ function registerIpc() {
   safeIpcHandle('billing:pdf', async (_e, billId, includeReceipts) => reports.createBillPdf(Number(billId), !!includeReceipts));
   safeIpcHandle('receipts:pdf', async (_e, billId, receiptId) => reports.createReceiptPdf(Number(billId), receiptId ? Number(receiptId) : undefined));
   safeIpcHandle('billing:register', (_e, filters={}) => db.billsRegister(filters));
-  safeIpcHandle('billing:register:export', async (_e, filters={}, format='pdf') => reports.exportBillsRegister(filters, String(format)));
+  safeIpcHandle('billing:register:export', async (_e, filters={}, format='pdf') => format === 'consolidated' ? reports.createConsolidatedStatementPdf(filters) : reports.exportBillsRegister(filters, String(format)));
   safeIpcHandle('billing:pdf:joined', async (_e, billIds, includeReceipts) => reports.createBillsPdf(billIds, !!includeReceipts));
   safeIpcHandle('backup:create', (_e, reason) => {
     const cleaned = String(reason || 'manual').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);

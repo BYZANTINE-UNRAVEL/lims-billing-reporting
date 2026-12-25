@@ -217,9 +217,9 @@ export class BillsListComponent implements OnInit {
     finally { this.working.set(''); }
   }
   private fail(title: string, message: string) { return this.ui.alert({ title, message, tone: 'danger' }); }
-  exportList(format: 'pdf' | 'excel' | 'csv', tickedOnly = false) {
+  exportList(format: 'pdf' | 'excel' | 'csv' | 'consolidated', tickedOnly = false) {
     const filters = tickedOnly ? { ids: [...this.ticked()] } : { ...this.query(), filters_line: [this.form.controls.q.value.trim() && `Search: ${this.form.controls.q.value.trim()}`, ...this.chips().map(c => c.label)].filter(Boolean).join(', ') };
-    return this.make(format === 'pdf' ? 'the PDF' : format === 'excel' ? 'the Excel file' : 'the CSV file', () => window.limsApi.billsRegisterExport(filters, format));
+    return this.make(format === 'consolidated' ? 'the consolidated statement' : format === 'pdf' ? 'the PDF' : format === 'excel' ? 'the Excel file' : 'the CSV file', () => window.limsApi.billsRegisterExport(filters, format));
   }
   printTicked(withReceipts: boolean) { return this.make('the bills PDF', () => window.limsApi.billsPdf([...this.ticked()], withReceipts)); }
   askPrint(r: BillRow) { this.printRow.set(r); }

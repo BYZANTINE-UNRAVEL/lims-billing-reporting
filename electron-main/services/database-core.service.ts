@@ -439,6 +439,7 @@ CREATE INDEX IF NOT EXISTS idx_quick_report_items_bill_test ON quick_report_item
     this.ensureColumn('tests', 'commission_allowed', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureColumn('consultants', 'default_commission_profile_id', 'INTEGER');
     this.ensureColumn('consultants', 'email', 'TEXT');
+    this.ensureReferrerColumns();
     this.db.exec(`CREATE TABLE IF NOT EXISTS consultant_commission_profiles(id INTEGER PRIMARY KEY AUTOINCREMENT, consultant_id INTEGER NOT NULL, profile_name TEXT NOT NULL, description TEXT, commission_type TEXT NOT NULL DEFAULT 'PERCENT', commission_value REAL NOT NULL DEFAULT 0, calculation_base TEXT NOT NULL DEFAULT 'GROSS', extra_deduction_type TEXT NOT NULL DEFAULT 'NONE', extra_deduction_value REAL NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, is_default INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(consultant_id) REFERENCES consultants(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS consultant_commission_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, consultant_id INTEGER NOT NULL, item_type TEXT NOT NULL, item_id INTEGER NOT NULL, action TEXT NOT NULL DEFAULT 'USE_PROFILE', commission_profile_id INTEGER, FOREIGN KEY(consultant_id) REFERENCES consultants(id) ON DELETE CASCADE, FOREIGN KEY(commission_profile_id) REFERENCES consultant_commission_profiles(id) ON DELETE SET NULL);`);
     this.ensureColumn('bill_items', 'running_cost', 'REAL NOT NULL DEFAULT 0');
@@ -522,7 +523,32 @@ CREATE TABLE IF NOT EXISTS consultant_commission_rules(id INTEGER PRIMARY KEY AU
       FOREIGN KEY(bill_item_id) REFERENCES bill_items(id)
     );
     CREATE INDEX IF NOT EXISTS idx_bill_items_commission_status ON bill_items(commission_status);
-    CREATE INDEX IF NOT EXISTS idx_commission_settlement_consultant ON commission_settlements(consultant_id, settlement_date);`);
+    CREATE INDEX IF NOT EXISTS idx_commission_settlement_consultant ON commission_settlements(consultant_id, settlement_date);
+    CREATE TABLE IF NOT EXISTS commission_rule_history(id INTEGER PRIMARY KEY AUTOINCREMENT, consultant_id INTEGER NOT NULL, item_type TEXT NOT NULL, item_id INTEGER NOT NULL, commission_profile_id INTEGER NOT NULL, used_until TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS commission_adjustments(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      consultant_id INTEGER NOT NULL,
+      bill_id INTEGER, bill_no TEXT, bill_item_id INTEGER, item_name TEXT, settlement_id INTEGER,
+      amount REAL NOT NULL DEFAULT 0,
+      remaining REAL NOT NULL DEFAULT 0,
+      reason TEXT,
+      status TEXT NOT NULL DEFAULT 'OPEN',
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS commission_settlement_adjustments(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      settlement_id INTEGER NOT NULL,
+      adjustment_id INTEGER NOT NULL,
+      amount REAL NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_commission_adjustments ON commission_adjustments(consultant_id,status);`);
+    // amount is what was paid out: gross_amount less adjustment_amount and tds_amount. Older rows have gross_amount 0.
+    for (const col of ['gross_amount', 'adjustment_amount', 'tds_percent', 'tds_amount']) this.ensureColumn('commission_settlements', col, 'REAL NOT NULL DEFAULT 0');
+    this.ensureColumn('commission_settlements', 'status', "TEXT NOT NULL DEFAULT 'PAID'");
+    this.ensureColumn('commission_settlements', 'voided_at', 'TEXT');
+    this.ensureColumn('commission_settlements', 'void_reason', 'TEXT');
+    this.ensureColumn('consultant_commission_rules', 'custom_type', 'TEXT');
+    this.ensureColumn('consultant_commission_rules', 'custom_value', 'REAL');
     this.db.exec(`CREATE TABLE IF NOT EXISTS consultant_item_rates(
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       consultant_id INTEGER NOT NULL,
@@ -551,6 +577,36 @@ CREATE TABLE IF NOT EXISTS consultant_commission_rules(id INTEGER PRIMARY KEY AU
         AND UPPER(COALESCE(commission_status,'GENERATED')) NOT IN ('PAID','CANCELLED','REVERSAL_PENDING')
         AND bill_id IN (SELECT id FROM bills WHERE COALESCE(due,0)>0 AND UPPER(COALESCE(status,''))<>'CANCELLED')`).run();
   }
+
+  /** Referrers are doctors, hospitals or referral laboratories, all kept in `consultants`. */
+  protected ensureReferrerColumns() {
+    this.ensureColumn('consultants', 'kind', "TEXT NOT NULL DEFAULT 'CONSULTANT'");
+    this.ensureColumn('consultants', 'code', 'TEXT');
+    this.ensureColumn('consultants', 'landline', 'TEXT');
+    this.ensureColumn('consultants', 'address', 'TEXT');
+    this.ensureColumn('consultants', 'hospital_id', 'INTEGER');
+    this.ensureColumn('consultants', 'commission_model', "TEXT NOT NULL DEFAULT 'HOSPITAL'");
+    // The hospital's doctor on the bill, and who earns when that is not the referrer itself (0 = nobody).
+    this.ensureColumn('bills', 'doctor_id', 'INTEGER');
+    this.ensureColumn('bills', 'commission_owner_id', 'INTEGER');
+  }
+
+  protected normalizeReferrerKind(value: any): 'CONSULTANT' | 'INSTITUTION' | 'LABORATORY' {
+    const v = String(value || '').toUpperCase();
+    return v === 'INSTITUTION' || v === 'LABORATORY' ? v : 'CONSULTANT';
+  }
+
+  /** Who earns commission on a bill: its referrer, or the hospital's doctor when the hospital is set up that way. */
+  protected commissionOwnerFor(consultantId: any, doctorId: any): number | null {
+    const id = Number(consultantId || 0);
+    if (!id) return null;
+    this.ensureReferrerColumns();
+    const row = this.db.prepare('SELECT kind,commission_model FROM consultants WHERE id=?').get(id) as any;
+    return row?.kind === 'INSTITUTION' && row.commission_model === 'DOCTOR' ? Number(doctorId || 0) : id;
+  }
+
+  /** The referrer earning commission on bill `b`. */
+  protected static readonly OWNER_SQL = 'COALESCE(b.commission_owner_id,b.consultant_id)';
 
   listConsultantItemRates(consultantId: number) {
     this.ensureCommissionSchema();
@@ -590,10 +646,36 @@ CREATE TABLE IF NOT EXISTS consultant_commission_rules(id INTEGER PRIMARY KEY AU
         if (sellingRate === null && !cpt) continue;
         ins.run(consultantId, itemType, itemId, sellingRate, cpt, now, now);
       }
+      if (Array.isArray(payload.commissions)) this.replaceItemCommissions(consultantId, payload.commissions);
     });
     tx();
     this.audit('commission.item-rates.save', JSON.stringify({ consultantId, count: rates.length }));
     return this.listConsultantItemRates(consultantId);
+  }
+
+  /** Commission set for single tests or profiles: a % of the line after its own discount, or an amount for each quantity. */
+  protected replaceItemCommissions(consultantId: number, rows: any[]) {
+    const wanted = new Map<string, { type: string; value: number }>();
+    for (const r of rows) {
+      const itemType = String(r.item_type || '').toUpperCase(), itemId = Number(r.item_id || 0);
+      if ((itemType !== 'TEST' && itemType !== 'PROFILE') || !itemId || r.value === null || r.value === undefined || String(r.value).trim() === '') continue;
+      const type = String(r.type || '').toUpperCase() === 'AMOUNT' ? 'AMOUNT' : 'PERCENT', value = Number(r.value);
+      if (!Number.isFinite(value) || value < 0) throw new Error('Commission must be zero or more.');
+      if (type === 'PERCENT' && value > 100) throw new Error('A percentage commission cannot be over 100%.');
+      wanted.set(`${itemType}:${itemId}`, { type, value });
+    }
+    const existing = this.db.prepare('SELECT * FROM consultant_commission_rules WHERE consultant_id=? ORDER BY id').all(consultantId) as any[];
+    const set = this.db.prepare('UPDATE consultant_commission_rules SET custom_type=?,custom_value=?,action=? WHERE id=?');
+    for (const rule of existing) {
+      const key = `${String(rule.item_type).toUpperCase()}:${rule.item_id}`, w = wanted.get(key);
+      if (w) { set.run(w.type, w.value, rule.commission_profile_id ? 'USE_PROFILE' : 'CUSTOM', rule.id); wanted.delete(key); }
+      else if (rule.custom_value !== null && rule.custom_value !== undefined) {
+        if (rule.action === 'CUSTOM') this.db.prepare('DELETE FROM consultant_commission_rules WHERE id=?').run(rule.id);
+        else set.run(null, null, rule.action, rule.id);
+      }
+    }
+    const ins = this.db.prepare("INSERT INTO consultant_commission_rules(consultant_id,item_type,item_id,action,custom_type,custom_value) VALUES(?,?,?,'CUSTOM',?,?)");
+    for (const [key, w] of wanted) { const [type, id] = key.split(':'); ins.run(consultantId, type, Number(id), w.type, w.value); }
   }
 
   /** Resolve consultant selling rate for a billed item; null = use master. */
@@ -3576,6 +3658,8 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
 
     const where: string[] = [];
     const args: any[] = [];
+    if (filters?.kind && filters.kind !== 'ALL') { where.push('c.kind=?'); args.push(this.normalizeReferrerKind(filters.kind)); }
+    if (+filters?.hospital_id) { where.push('c.hospital_id=?'); args.push(+filters.hospital_id); }
     if (activeOnly) where.push('COALESCE(c.active,1)=1');
     else if (archivedOnly) where.push('COALESCE(c.active,1)=0');
     if (q) {
@@ -3584,12 +3668,13 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
         OR lower(COALESCE(c.phone,'')) LIKE ? ESCAPE '\\'
         OR lower(COALESCE(c.email,'')) LIKE ? ESCAPE '\\'
         OR lower(COALESCE(c.clinic,'')) LIKE ? ESCAPE '\\'
+        OR lower(COALESCE(c.code,'')) LIKE ? ESCAPE '\\'
       )`);
-      args.push(like, like, like, like);
+      args.push(like, like, like, like, like);
     }
     const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
     const total = +((this.db.prepare(`SELECT COUNT(*) c FROM consultants c${whereSql}`).get(...args) as any)?.c || 0);
-    const rows = this.db.prepare(`SELECT c.id, c.name, c.phone, c.email, c.clinic, c.active,
+    const rows = this.db.prepare(`SELECT c.id, c.name, c.phone, c.email, c.clinic, c.active, c.kind, c.code, c.landline, c.address, c.hospital_id, c.commission_model,
       c.default_commission_type, c.default_commission_value, c.default_commission_profile_id,
       (SELECT COUNT(*) FROM consultant_commission_profiles p
         WHERE p.consultant_id=c.id AND COALESCE(p.active,1)<>0
@@ -3653,9 +3738,21 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     this.ensureCommissionSchema();
     const vals=[c.name,c.phone||'',c.email||'',c.clinic||'',c.active?1:0,c.default_commission_type||'PERCENT',+c.default_commission_value||0,c.default_commission_profile_id || null];
     let id=+c.id||0;
+    const old = id ? this.db.prepare('SELECT * FROM consultants WHERE id=?').get(id) as any : null;
+    const kind = this.normalizeReferrerKind(c.kind ?? old?.kind);
+    const hospitalId = kind === 'CONSULTANT' ? +(c.hospital_id ?? old?.hospital_id ?? 0) || null : null;
+    if (hospitalId) {
+      const hospital = this.db.prepare("SELECT name FROM consultants WHERE id=? AND kind='INSTITUTION'").get(hospitalId) as any;
+      if (!hospital) throw new Error('Choose an institution from the list.');
+      vals[3] = hospital.name;
+    }
     const tx = this.db.transaction(() => {
       if(id) this.db.prepare('UPDATE consultants SET name=?,phone=?,email=?,clinic=?,active=?,default_commission_type=?,default_commission_value=?,default_commission_profile_id=? WHERE id=?').run(...vals,id);
       else id = Number(this.db.prepare('INSERT INTO consultants(name,phone,email,clinic,active,default_commission_type,default_commission_value,default_commission_profile_id) VALUES(?,?,?,?,?,?,?,?)').run(...vals).lastInsertRowid);
+      this.db.prepare('UPDATE consultants SET kind=?,code=?,landline=?,address=?,hospital_id=?,commission_model=? WHERE id=?')
+        .run(kind, old?.code || this.nextReferrerCode(kind), c.landline ?? old?.landline ?? '', c.address ?? old?.address ?? '', hospitalId,
+          kind === 'INSTITUTION' && String(c.commission_model ?? old?.commission_model) === 'DOCTOR' ? 'DOCTOR' : 'HOSPITAL', id);
+      if (kind === 'INSTITUTION') this.db.prepare('UPDATE consultants SET clinic=? WHERE hospital_id=?').run(c.name, id);
       if (Array.isArray(c.commission_profiles)) {
         this.db.prepare('DELETE FROM consultant_commission_rules WHERE consultant_id=?').run(id);
         this.db.prepare('DELETE FROM consultant_commission_profiles WHERE consultant_id=?').run(id);
@@ -3701,6 +3798,13 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     return this.searchConsultants({ page: 1, pageSize: 50 }).rows;
   }
 
+  /** CON-2026-0001 for doctors, INS- for hospitals, LAB- for laboratories. */
+  protected nextReferrerCode(kind: string) {
+    const stem = `${kind === 'INSTITUTION' ? 'INS' : kind === 'LABORATORY' ? 'LAB' : 'CON'}-${this.nowIst().slice(0, 4)}-`;
+    const last = this.db.prepare('SELECT MAX(CAST(SUBSTR(code,?) AS INTEGER)) FROM consultants WHERE code LIKE ?').pluck().get(stem.length + 1, `${stem}%`);
+    return stem + String(Number(last || 0) + 1).padStart(4, '0');
+  }
+
   deleteConsultant(id: number) {
     this.ensureCommissionSchema();
     const consultantId = Number(id || 0);
@@ -3709,7 +3813,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const lightList = () => this.searchConsultants({ page: 1, pageSize: 50 }).rows;
     if (!consultant) return { action: 'missing', consultants: lightList() };
 
-    const billCount = Number((this.db.prepare('SELECT COUNT(*) count FROM bills WHERE consultant_id=?').get(consultantId) as any)?.count || 0);
+    const billCount = Number((this.db.prepare('SELECT COUNT(*) count FROM bills WHERE ? IN (consultant_id,doctor_id,commission_owner_id)').get(consultantId) as any)?.count || 0);
     const hasAuditReferences = billCount > 0;
 
     if (hasAuditReferences) {
@@ -3722,6 +3826,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       this.db.prepare('DELETE FROM consultant_commission_rules WHERE consultant_id=?').run(consultantId);
       this.db.prepare('DELETE FROM consultant_commission_profiles WHERE consultant_id=?').run(consultantId);
       this.db.prepare('DELETE FROM consultant_commissions WHERE consultant_id=?').run(consultantId);
+      this.db.prepare('UPDATE consultants SET hospital_id=NULL WHERE hospital_id=?').run(consultantId);
       this.db.prepare('DELETE FROM consultants WHERE id=?').run(consultantId);
     });
     tx();
@@ -3930,6 +4035,16 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     return rows.find((p:any) => this.profileEffectiveOnDate(p, billDate)) || null;
   }
 
+  /** For a bill dated before the test's current profile starts: the profile the test had then, else the default of that date. */
+  protected findEarlierAssignedProfile(consultantId:number, itemType:string, itemId:number, currentProfileId:number, billDate:any) {
+    const day = String(billDate || '').trim().slice(0, 10);
+    const current = this.db.prepare('SELECT effective_from FROM consultant_commission_profiles WHERE id=?').get(currentProfileId) as any;
+    if (!day || !current || day >= String(current.effective_from || '').slice(0, 10)) return null;
+    const earlier = this.db.prepare(`SELECT p.* FROM commission_rule_history h JOIN consultant_commission_profiles p ON p.id=h.commission_profile_id
+      WHERE h.consultant_id=? AND h.item_type=? AND h.item_id=? AND h.used_until>? ORDER BY h.used_until, h.id DESC`).all(consultantId, itemType, itemId, day) as any[];
+    return earlier.find((p:any) => this.profileEffectiveOnDate(p, day)) || this.findInPeriodDefaultProfile(consultantId, day);
+  }
+
   protected findInPeriodProfileById(profileId:number, billDate:any) {
     if (!profileId) return null;
     const p = this.db.prepare('SELECT * FROM consultant_commission_profiles WHERE id=? AND active=1').get(profileId) as any;
@@ -4012,10 +4127,11 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
 
   protected commissionFormulaVariables(item:any, netAmount:number, runningCost:number, beforeDiscountAmount:number) {
     const quantity = Math.max(1, Number(item?.quantity || 1));
-    const sellingPrice = Math.max(0, Number(beforeDiscountAmount || netAmount || 0));
+    const gross = Math.max(0, Number(beforeDiscountAmount || netAmount || 0));
+    const sellingPrice = Math.max(0, Number(item?.price || 0)) || gross; // for one; the other amounts are for the whole line
     const net = Math.max(0, Number(netAmount || 0));
-    const discount = Math.max(0, sellingPrice - net);
-    const profit = net - Math.max(0, Number(runningCost || 0));
+    const discount = Math.max(0, gross - net);
+    const profit = Math.max(0, net - Math.max(0, Number(runningCost || 0)));
     return { SELLING_PRICE:sellingPrice, NET_AMOUNT:net, TEST_COST:Math.max(0,Number(runningCost||0)), PROFIT:profit, DISCOUNT:discount, QUANTITY:quantity, COLLECTED_AMOUNT:net, DUE_AMOUNT:0 };
   }
 
@@ -4138,14 +4254,15 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     this.audit('commission.consultant-groups.save',JSON.stringify({consultantId,count:(payload.assignments||[]).length})); return this.listConsultantGroupAssignments(consultantId);
   }
 
-  protected resolveCommissionGroup(consultantId:number,itemType:string,itemId:number):any {
-    return this.db.prepare(`SELECT g.*,a.custom_formula,a.custom_rate,a.priority FROM consultant_commission_group_assignments a JOIN commission_groups g ON g.id=a.group_id JOIN commission_group_items gi ON gi.group_id=g.id WHERE a.consultant_id=? AND a.active=1 AND g.active=1 AND gi.item_type=? AND gi.item_id=? AND (g.effective_from IS NULL OR date(g.effective_from)<=date('now','+330 minutes')) AND (g.effective_to IS NULL OR date(g.effective_to)>=date('now','+330 minutes')) ORDER BY a.priority ASC,a.id ASC LIMIT 1`).get(consultantId,itemType,itemId) as any;
+  protected resolveCommissionGroup(consultantId:number,itemType:string,itemId:number,billDate:any):any {
+    return this.db.prepare(`SELECT g.*,a.custom_formula,a.custom_rate,a.priority FROM consultant_commission_group_assignments a JOIN commission_groups g ON g.id=a.group_id JOIN commission_group_items gi ON gi.group_id=g.id WHERE a.consultant_id=? AND a.active=1 AND g.active=1 AND gi.item_type=? AND gi.item_id=? AND (g.effective_from IS NULL OR date(g.effective_from)<=date(?)) AND (g.effective_to IS NULL OR date(g.effective_to)>=date(?)) ORDER BY a.priority ASC,a.id ASC LIMIT 1`).get(consultantId,itemType,itemId,billDate,billDate) as any;
   }
 
   protected computeItemCommission(consultantId:number, item:any, netAmount:number, runningCost:number, beforeDiscountAmount?:any, billDate?:any, itemNetOnly?:number): any {
     // netAmount = after item disc and after allocated bill disc (default base)
     // itemNetOnly = after item disc only (used by PERCENT_NET_NO_BILL)
     let effectiveNetAmount = Math.max(0, +netAmount || 0);
+    const lineNet = effectiveNetAmount;
     const rawBeforeDiscountAmount = beforeDiscountAmount === undefined || beforeDiscountAmount === null ? effectiveNetAmount : Number(beforeDiscountAmount);
     const preDiscountAmount = Math.max(effectiveNetAmount, Number.isFinite(rawBeforeDiscountAmount) ? rawBeforeDiscountAmount : effectiveNetAmount);
     const onDate = billDate || new Date().toISOString().slice(0, 10);
@@ -4157,8 +4274,20 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     let profile:any = null;
     let group:any = null;
     if (rule?.commission_profile_id) profile = this.findInPeriodProfileById(+rule.commission_profile_id, onDate);
-    if (!profile && !rule) group = this.resolveCommissionGroup(consultantId,itemType,+item.item_id||0);
-    if (!profile && !group) profile = this.findInPeriodDefaultProfile(consultantId, onDate);
+    if (rule && rule.custom_value !== null && rule.custom_value !== undefined) {
+      const value = Math.max(0, Number(rule.custom_value) || 0), isAmount = String(rule.custom_type || '').toUpperCase() === 'AMOUNT';
+      let commission = isAmount ? value * Math.max(1, +item.quantity || 1) : Math.max(0, +(itemNetOnly ?? lineNet) || 0) * value / 100;
+      if (profile) {
+        if (commission > 0) commission = Math.max(commission, +profile.min_commission || 0);
+        if (+profile.max_commission > 0) commission = Math.min(commission, +profile.max_commission);
+        commission = this.applyCommissionRounding(commission, profile.round_mode);
+      }
+      commission = +commission.toFixed(2);
+      return { commission_amount:commission, extra_deduction:0, profit_amount:+(lineNet-runningCost-commission).toFixed(2), commission_profile_name:profile?.profile_name || (isAmount ? `₹${value} per item` : `${value}%`), commission_rule_source:'Item rate', commission_status:'GENERATED' };
+    }
+    if (!profile && !rule) group = this.resolveCommissionGroup(consultantId,itemType,+item.item_id||0,onDate);
+    // A test with no profile earns nothing. A bill older than the test's profile uses what applied on its date.
+    if (!profile && !group && rule?.commission_profile_id) profile = this.findEarlierAssignedProfile(consultantId, itemType, +item.item_id || 0, +rule.commission_profile_id, onDate);
     // No silent legacy default — unconfigured / out of period => 0
     if (!profile && !group) return { commission_amount:0, extra_deduction:0, profit_amount:+(effectiveNetAmount-runningCost).toFixed(2), commission_profile_name:'', commission_rule_source:'No active profile', commission_status:'GENERATED' };
     if (profile && this.normalizeCommissionMode(profile.commission_mode) === 'BILL') {
@@ -4201,10 +4330,10 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       const vars=this.commissionFormulaVariables(item,effectiveNetAmount,runningCost,preDiscountAmount);
       const kind=String(group.calculation_type||'PERCENT_NET').toUpperCase();
       let commission=0; let formula='';
-      if(kind==='FORMULA') { formula=String(group.custom_formula||group.formula_expression||''); commission=this.evaluateCommissionFormula(formula,vars); }
+      if(kind==='FORMULA') { formula=String(group.custom_formula||group.formula_expression||''); try { commission=this.evaluateCommissionFormula(formula,vars); } catch { commission=0; } }
       else if(kind==='PERCENT_PROFIT') commission=Math.max(0,vars.PROFIT)*Number(group.custom_rate??group.rate??0)/100;
-      else if(kind==='PERCENT_GROSS') commission=vars.SELLING_PRICE*Number(group.custom_rate??group.rate??0)/100;
-      else if(kind==='FIXED') commission=Number(group.fixed_amount||group.custom_rate||group.rate||0)*Math.max(1,vars.QUANTITY);
+      else if(kind==='PERCENT_GROSS') commission=preDiscountAmount*Number(group.custom_rate??group.rate??0)/100;
+      else if(kind==='FIXED') commission=Number(group.custom_rate??(group.fixed_amount||group.rate||0))*Math.max(1,vars.QUANTITY);
       else commission=vars.NET_AMOUNT*Number(group.custom_rate??group.rate??0)/100;
       if(Number(group.min_commission||0)>0&&commission>0) commission=Math.max(commission,Number(group.min_commission));
       if(Number(group.max_commission||0)>0) commission=Math.min(commission,Number(group.max_commission));
@@ -4230,11 +4359,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     } else if (type === 'FIXED') {
       const applyMode = this.normalizeFixedApplyMode(profile.fixed_apply_mode);
       const qty = Math.max(1, +item.quantity || 1);
-      let fixed = applyMode === 'PER_QUANTITY' ? Math.max(0,+profile.commission_value||0) * qty : Math.max(0,+profile.commission_value||0);
-      if (technique === 'FIXED_PER_QTY' && discountBasis === 'AFTER_DISCOUNT') {
-        if (preDiscountAmount > 0) fixed = fixed * (effectiveNetAmount / preDiscountAmount);
-      }
-      commission = Math.max(0, fixed);
+      commission = Math.max(0, +profile.commission_value || 0) * (applyMode === 'PER_QUANTITY' ? qty : 1);
     } else if (type === 'PERCENT') {
       commission = Math.max(0, commissionBase * (+profile.commission_value || 0) / 100);
     }
@@ -4244,7 +4369,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     if (max > 0) commission = Math.min(commission, max);
     commission = this.applyCommissionRounding(commission, profile.round_mode);
     const totalExtra = baseMode === 'NET_AFTER_COST_DEDUCTION' ? extraDeduction : 0;
-    return { commission_amount:+commission.toFixed(2), extra_deduction:+totalExtra.toFixed(2), profit_amount:+(effectiveNetAmount - runningCost - totalExtra - commission).toFixed(2), commission_profile_name:profile.profile_name || '', commission_rule_source: rule ? 'Item override' : 'Default profile', commission_status:this.normalizeCommissionStatus(profile.status) };
+    return { commission_amount:+commission.toFixed(2), extra_deduction:+totalExtra.toFixed(2), profit_amount:+(lineNet - runningCost - totalExtra - commission).toFixed(2), commission_profile_name:profile.profile_name || '', commission_rule_source: rule ? 'Item override' : 'Default profile', commission_status:this.normalizeCommissionStatus(profile.status) };
   }
 
   listCommissionEntries(filters:any = {}) {
@@ -4262,7 +4387,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const where:string[] = includeZero ? ['1=1'] : ['(COALESCE(bi.commission_amount,0) > 0 OR COALESCE(b.total,0) = 0)'];
     if (from) { where.push("b.bill_date >= ?"); params.push(from); }
     if (to) { where.push("b.bill_date < date(?,'+1 day')"); params.push(to); }
-    if (consultantId) { where.push('b.consultant_id=?'); params.push(consultantId); }
+    if (consultantId) { where.push(`${DatabaseCoreService.OWNER_SQL}=?`); params.push(consultantId); }
     if (billStatus === 'ACTIVE') where.push("UPPER(COALESCE(b.status,'')) NOT IN ('CANCELLED','CANCELED')");
     else if (billStatus === 'CANCELLED') where.push("UPPER(COALESCE(b.status,'')) IN ('CANCELLED','CANCELED')");
     if (paymentStatus !== 'ALL') {
@@ -4294,7 +4419,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const whereSql = where.join(' AND ');
     const fromSql = `FROM bill_items bi
       JOIN bills b ON b.id=bi.bill_id
-      LEFT JOIN consultants c ON c.id=b.consultant_id
+      LEFT JOIN consultants c ON c.id=${DatabaseCoreService.OWNER_SQL}
       LEFT JOIN patients p ON p.id=b.patient_id
       WHERE ${whereSql}`;
 
@@ -4308,7 +4433,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const simple = this.db.prepare(`SELECT
         COUNT(bi.id) records,
         COUNT(DISTINCT bi.bill_id) billCount,
-        COUNT(DISTINCT b.consultant_id) consultantCount,
+        COUNT(DISTINCT ${DatabaseCoreService.OWNER_SQL}) consultantCount,
         ROUND(SUM(CASE WHEN UPPER(COALESCE(b.status,'')) IN ('CANCELLED','CANCELED') THEN 0 ELSE COALESCE(bi.commission_amount,0) END), 2) commission,
         ROUND(SUM(CASE WHEN UPPER(COALESCE(b.status,'')) NOT IN ('CANCELLED','CANCELED') AND UPPER(COALESCE(bi.commission_status,'GENERATED'))='GENERATED' THEN COALESCE(bi.commission_amount,0) ELSE 0 END), 2) generated,
         ROUND(SUM(CASE WHEN UPPER(COALESCE(b.status,'')) NOT IN ('CANCELLED','CANCELED') AND UPPER(COALESCE(bi.commission_status,'GENERATED'))='APPROVED' THEN COALESCE(bi.commission_amount,0) ELSE 0 END), 2) approved,
@@ -4374,10 +4499,10 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       'COALESCE(b.due,0) <= 0',
       'date(b.bill_date) >= date(?)',
       'date(b.bill_date) <= date(?)',
-      'COALESCE(b.consultant_id,0) > 0'
+      `COALESCE(${DatabaseCoreService.OWNER_SQL},0) > 0`
     ];
     if (consultantId) {
-      where.push('b.consultant_id=?');
+      where.push(`${DatabaseCoreService.OWNER_SQL}=?`);
       params.push(consultantId);
     }
     if (pendingOnly) where.push(`EXISTS (SELECT 1 FROM bill_items bi WHERE bi.bill_id=b.id AND ${DatabaseCoreService.PENDING_COMMISSION_SQL})`);
@@ -4400,6 +4525,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
         const prepared = this.prepareBillPayload({
           id: bill.id,
           consultant_id: bill.consultant_id,
+          commission_owner_id: bill.commission_owner_id ?? bill.consultant_id,
           bill_date: String(bill.bill_date || '').slice(0, 10),
           discount_type: bill.discount_type,
           discount_value: bill.discount_value,
@@ -4490,7 +4616,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
         AND COALESCE(b.due,0) <= 0
         AND date(b.bill_date) >= date(?)
         AND date(b.bill_date) <= date(?)
-        AND b.consultant_id=?
+        AND ${DatabaseCoreService.OWNER_SQL}=?
     `).get(from, to, consultantId) as any;
     const generatedLines = Number(row?.generated_lines || 0);
     const paidLines = Number(row?.paid_lines || 0);
@@ -4507,7 +4633,8 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       resettable_lines: resettableLines,
       commission_total: Number(row?.commission_total || 0),
       can_reset: resettableLines > 0,
-      fully_paid_locked: paidLines > 0 && resettableLines === 0 && generatedLines > 0
+      fully_paid_locked: paidLines > 0 && resettableLines === 0 && generatedLines > 0,
+      to_take_back: this.openAdjustments(consultantId).reduce((sum, x) => +(sum + x.remaining).toFixed(2), 0)
     };
   }
 
@@ -4542,7 +4669,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
           AND COALESCE(b.due,0) <= 0
           AND date(b.bill_date) >= date(?)
           AND date(b.bill_date) <= date(?)
-          AND b.consultant_id=?
+          AND ${DatabaseCoreService.OWNER_SQL}=?
           AND UPPER(COALESCE(bi.commission_status,'GENERATED')) NOT IN ('PAID','CANCELLED','REVERSAL_PENDING')
       )
     `).run(from, to, consultantId);
@@ -4607,7 +4734,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const idWhere: string[] = includeZero ? ['1=1'] : ['(COALESCE(bi.commission_amount,0) > 0 OR COALESCE(b.total,0) = 0)'];
     if (from) { idWhere.push("b.bill_date >= ?"); idParams.push(from); }
     if (to) { idWhere.push("b.bill_date < date(?,'+1 day')"); idParams.push(to); }
-    if (consultantId) { idWhere.push('b.consultant_id=?'); idParams.push(consultantId); }
+    if (consultantId) { idWhere.push(`${DatabaseCoreService.OWNER_SQL}=?`); idParams.push(consultantId); }
     if (billStatus === 'ACTIVE') idWhere.push("UPPER(COALESCE(b.status,'')) NOT IN ('CANCELLED','CANCELED')");
     else if (billStatus === 'CANCELLED') idWhere.push("UPPER(COALESCE(b.status,'')) IN ('CANCELLED','CANCELED')");
     if (paymentStatus !== 'ALL') {
@@ -4633,7 +4760,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const idSql = `SELECT DISTINCT b.id
       FROM bill_items bi
       JOIN bills b ON b.id=bi.bill_id
-      LEFT JOIN consultants c ON c.id=b.consultant_id
+      LEFT JOIN consultants c ON c.id=${DatabaseCoreService.OWNER_SQL}
       LEFT JOIN patients p ON p.id=b.patient_id
       WHERE ${idWhere.join(' AND ')}
       ORDER BY datetime(b.bill_date) DESC, b.id DESC`;
@@ -4767,7 +4894,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     }
 
     const placeholders = ids.map(()=>'?').join(',');
-    const rows = this.db.prepare(`SELECT bi.id,bi.commission_amount,bi.commission_status,b.consultant_id,b.bill_no,b.status bill_status
+    const rows = this.db.prepare(`SELECT bi.id,bi.commission_amount,bi.commission_status,${DatabaseCoreService.OWNER_SQL} consultant_id,b.bill_no,b.status bill_status
       FROM bill_items bi JOIN bills b ON b.id=bi.bill_id
       WHERE bi.id IN (${placeholders})`).all(...ids) as any[];
     if (!rows.length) throw new Error('No commission entries found.');
@@ -4786,36 +4913,87 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     }
 
     // Re-read approved rows and settle with optional statement-only override amounts.
-    const approved = this.db.prepare(`SELECT bi.id,bi.commission_amount,b.consultant_id
+    const approved = this.db.prepare(`SELECT bi.id,bi.commission_amount,${DatabaseCoreService.OWNER_SQL} consultant_id
       FROM bill_items bi JOIN bills b ON b.id=bi.bill_id
       WHERE bi.id IN (${eligible.map(()=>'?').join(',')}) AND UPPER(COALESCE(bi.commission_status,'GENERATED'))='APPROVED'
         AND UPPER(COALESCE(b.status,'')) NOT IN ('CANCELLED','CANCELED')`).all(...eligible.map(r=>r.id)) as any[];
     if (!approved.length) throw new Error('No approved commission entries are available for settlement.');
 
-    const amount = +approved.reduce((s:number,r:any)=>s+(overrideMap.has(Number(r.id)) ? overrideMap.get(Number(r.id))! : Number(r.commission_amount||0)),0).toFixed(2);
-    const tx=this.db.transaction(()=>{
-      const base = `CS-${this.nowIst().replace(/[^0-9]/g,'').slice(0,14)}`;
-      let settlementNo=base, n=1;
-      while(this.db.prepare('SELECT 1 FROM commission_settlements WHERE settlement_no=?').get(settlementNo)) settlementNo=`${base}-${n++}`;
-      const result=this.db.prepare('INSERT INTO commission_settlements(settlement_no,consultant_id,settlement_date,amount,payment_mode,reference_no,notes) VALUES(?,?,?,?,?,?,?)')
-        .run(settlementNo,consultantId,this.nowIst(),amount,String(payload.payment_mode||'Cash'),String(payload.reference_no||''),String(payload.notes||''));
-      const settlementId=Number(result.lastInsertRowid);
-      const itemInsert=this.db.prepare('INSERT INTO commission_settlement_items(settlement_id,bill_item_id,amount) VALUES(?,?,?)');
-      const now=this.nowIst();
-      for(const r of approved){
-        const lineAmount = overrideMap.has(Number(r.id)) ? overrideMap.get(Number(r.id))! : Number(r.commission_amount||0);
-        if (!payload.persist_overrides && overrideMap.has(Number(r.id))) {
-          // Keep bill snapshot; settlement voucher stores the payable override amount.
-        } else if (payload.persist_overrides && overrideMap.has(Number(r.id))) {
-          // already persisted above
-        }
-        itemInsert.run(settlementId,r.id,+Number(lineAmount).toFixed(2));
-        this.db.prepare("UPDATE bill_items SET commission_status='PAID',commission_paid_at=?,commission_settlement_id=? WHERE id=?").run(now,settlementId,r.id);
+    if (payload.persist_overrides) overrideMap.clear(); // already saved on the bill lines above
+    const lines = approved.map(r => ({ id: Number(r.id), amount: overrideMap.get(Number(r.id)) ?? Number(r.commission_amount || 0) }));
+    return this.paySettlement(consultantId, lines, payload);
+  }
+
+  protected openAdjustments(consultantId: number) {
+    return this.db.prepare("SELECT id,remaining FROM commission_adjustments WHERE consultant_id=? AND status='OPEN' AND remaining>0 ORDER BY id").all(consultantId) as { id: number; remaining: number }[];
+  }
+
+  /** Marks the lines paid. Commission to take back comes off first (oldest first), then TDS on what is left. */
+  protected paySettlement(consultantId: number, lines: { id: number; amount: number }[], payload: any = {}) {
+    const tdsPercent = Number(payload.tds_percent || 0);
+    if (!Number.isFinite(tdsPercent) || tdsPercent < 0 || tdsPercent > 100) throw new Error('TDS must be between 0 and 100%.');
+    return this.db.transaction(() => {
+      const gross = +lines.reduce((sum, x) => sum + x.amount, 0).toFixed(2);
+      let left = gross;
+      const applied: { id: number; amount: number; remaining: number }[] = [];
+      for (const adj of this.openAdjustments(consultantId)) {
+        const take = +Math.min(adj.remaining, left).toFixed(2);
+        if (take <= 0) break;
+        applied.push({ id: adj.id, amount: take, remaining: +(adj.remaining - take).toFixed(2) });
+        left = +(left - take).toFixed(2);
       }
-      this.audit('commission.statement.settle',JSON.stringify({settlementId,settlementNo,consultantId,amount,ids:approved.map(r=>r.id),persist:!!payload.persist_overrides}));
-      return {settlementId,settlementNo,amount};
-    });
-    return tx();
+      const adjustment = +(gross - left).toFixed(2), tds = +(left * tdsPercent / 100).toFixed(2), amount = +(left - tds).toFixed(2);
+      const now = this.nowIst(), base = `CS-${now.replace(/[^0-9]/g,'').slice(0,14)}`;
+      let settlementNo = base, n = 1;
+      while (this.db.prepare('SELECT 1 FROM commission_settlements WHERE settlement_no=?').get(settlementNo)) settlementNo = `${base}-${n++}`;
+      const settlementId = Number(this.db.prepare(`INSERT INTO commission_settlements(settlement_no,consultant_id,settlement_date,amount,gross_amount,adjustment_amount,tds_percent,tds_amount,payment_mode,reference_no,notes)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(settlementNo, consultantId, now, amount, gross, adjustment, tdsPercent, tds,
+        String(payload.payment_mode || 'Cash'), String(payload.reference_no || ''), String(payload.notes || '')).lastInsertRowid);
+      const item = this.db.prepare('INSERT INTO commission_settlement_items(settlement_id,bill_item_id,amount) VALUES(?,?,?)');
+      const paid = this.db.prepare("UPDATE bill_items SET commission_status='PAID',commission_paid_at=?,commission_settlement_id=? WHERE id=?");
+      for (const x of lines) { item.run(settlementId, x.id, +x.amount.toFixed(2)); paid.run(now, settlementId, x.id); }
+      const link = this.db.prepare('INSERT INTO commission_settlement_adjustments(settlement_id,adjustment_id,amount) VALUES(?,?,?)');
+      const adjust = this.db.prepare('UPDATE commission_adjustments SET remaining=?,status=? WHERE id=?');
+      for (const x of applied) { link.run(settlementId, x.id, x.amount); adjust.run(x.remaining, x.remaining > 0 ? 'OPEN' : 'CLOSED', x.id); }
+      this.audit('commission.settlement.create', JSON.stringify({ settlementId, settlementNo, consultantId, gross, adjustment, tds, amount, ids: lines.map(x => x.id) }));
+      return { settlementId, settlementNo, amount, gross, adjustment, tds };
+    })();
+  }
+
+  /** Commission already paid on a cancelled bill: recorded so the referrer's next payment takes it back. */
+  protected takeBackPaidCommission(bill: any, reason: string) {
+    this.ensureCommissionSchema();
+    const rows = this.db.prepare(`SELECT bi.id,bi.name,bi.commission_settlement_id,cs.consultant_id,
+        COALESCE((SELECT csi.amount FROM commission_settlement_items csi WHERE csi.settlement_id=cs.id AND csi.bill_item_id=bi.id),bi.commission_amount) amount
+      FROM bill_items bi JOIN commission_settlements cs ON cs.id=bi.commission_settlement_id
+      WHERE bi.bill_id=? AND UPPER(COALESCE(bi.commission_status,''))='PAID'`).all(bill.id) as any[];
+    const ins = this.db.prepare('INSERT INTO commission_adjustments(consultant_id,bill_id,bill_no,bill_item_id,item_name,settlement_id,amount,remaining,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)');
+    for (const r of rows) if (r.amount > 0) ins.run(r.consultant_id, bill.id, bill.bill_no, r.id, r.name, r.commission_settlement_id, r.amount, r.amount, reason, this.nowIst());
+  }
+
+  /** Cancels a payment made by mistake: its lines can be paid again, and what it took back is owed again. */
+  voidCommissionSettlement(settlementId: number, payload: any = {}) {
+    this.ensureCommissionSchema();
+    const id = Number(settlementId || 0), reason = String(payload?.reason || '').trim();
+    if (!reason) throw new Error('Give a reason for voiding this settlement.');
+    this.db.transaction(() => {
+      const s = this.db.prepare('SELECT * FROM commission_settlements WHERE id=?').get(id) as any;
+      if (!s) throw new Error('Settlement not found.');
+      if (s.status === 'VOID') throw new Error('This settlement is already void.');
+      const later = this.db.prepare(`SELECT DISTINCT cs.settlement_no FROM commission_adjustments a
+        JOIN commission_settlement_adjustments l ON l.adjustment_id=a.id JOIN commission_settlements cs ON cs.id=l.settlement_id
+        WHERE a.settlement_id=? AND a.status<>'DROPPED' AND cs.status<>'VOID'`).pluck().all(id);
+      if (later.length) throw new Error(`Later settlement ${later.join(', ')} already took back part of this one. Void that first.`);
+      this.db.prepare("UPDATE commission_adjustments SET status='DROPPED',remaining=0 WHERE settlement_id=?").run(id);
+      this.db.prepare(`UPDATE commission_adjustments SET status='OPEN',
+          remaining=ROUND(remaining+(SELECT SUM(l.amount) FROM commission_settlement_adjustments l WHERE l.settlement_id=? AND l.adjustment_id=commission_adjustments.id),2)
+        WHERE status<>'DROPPED' AND id IN (SELECT adjustment_id FROM commission_settlement_adjustments WHERE settlement_id=?)`).run(id, id);
+      this.db.prepare("UPDATE bill_items SET commission_status='APPROVED',commission_paid_at=NULL,commission_settlement_id=NULL WHERE commission_settlement_id=? AND commission_status='PAID'").run(id);
+      this.db.prepare("UPDATE bill_items SET commission_status='CANCELLED',commission_amount=0,commission_settlement_id=NULL WHERE commission_settlement_id=? AND commission_status='REVERSAL_PENDING'").run(id);
+      this.db.prepare("UPDATE commission_settlements SET status='VOID',voided_at=?,void_reason=? WHERE id=?").run(this.nowIst(), reason, id);
+      this.audit('commission.settlement.void', JSON.stringify({ settlementId: id, settlementNo: s.settlement_no, reason }));
+    })();
+    return { ok: true, settlementId: id };
   }
 
   updateCommissionStatus(payload:any = {}) {
@@ -4841,7 +5019,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const ids = Array.from(new Set((payload.ids || []).map((x:any)=>Number(x)).filter(Boolean)));
     if (!ids.length) throw new Error('Select approved commission entries to settle.');
     const placeholders = ids.map(()=>'?').join(',');
-    const rows = this.db.prepare(`SELECT bi.id,bi.commission_amount,b.consultant_id,b.bill_no
+    const rows = this.db.prepare(`SELECT bi.id,bi.commission_amount,${DatabaseCoreService.OWNER_SQL} consultant_id,b.bill_no
       FROM bill_items bi JOIN bills b ON b.id=bi.bill_id
       WHERE bi.id IN (${placeholders}) AND UPPER(COALESCE(bi.commission_status,'GENERATED'))='APPROVED'
         AND UPPER(COALESCE(b.status,'')) NOT IN ('CANCELLED','CANCELED')`).all(...ids) as any[];
@@ -4849,21 +5027,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const consultantIds = new Set(rows.map(r=>Number(r.consultant_id || 0)));
     if (consultantIds.size !== 1 || consultantIds.has(0)) throw new Error('A settlement can contain entries for one consultant only.');
     const consultantId = Number(rows[0].consultant_id);
-    const amount = +rows.reduce((s:number,r:any)=>s+Number(r.commission_amount||0),0).toFixed(2);
-    const tx=this.db.transaction(()=>{
-      const base = `CS-${this.nowIst().replace(/[^0-9]/g,'').slice(0,14)}`;
-      let settlementNo=base, n=1;
-      while(this.db.prepare('SELECT 1 FROM commission_settlements WHERE settlement_no=?').get(settlementNo)) settlementNo=`${base}-${n++}`;
-      const result=this.db.prepare('INSERT INTO commission_settlements(settlement_no,consultant_id,settlement_date,amount,payment_mode,reference_no,notes) VALUES(?,?,?,?,?,?,?)')
-        .run(settlementNo,consultantId,this.nowIst(),amount,String(payload.payment_mode||'Cash'),String(payload.reference_no||''),String(payload.notes||''));
-      const settlementId=Number(result.lastInsertRowid);
-      const itemInsert=this.db.prepare('INSERT INTO commission_settlement_items(settlement_id,bill_item_id,amount) VALUES(?,?,?)');
-      const now=this.nowIst();
-      for(const r of rows){ itemInsert.run(settlementId,r.id,Number(r.commission_amount||0)); this.db.prepare("UPDATE bill_items SET commission_status='PAID',commission_paid_at=?,commission_settlement_id=? WHERE id=?").run(now,settlementId,r.id); }
-      this.audit('commission.settlement.create',JSON.stringify({settlementId,settlementNo,consultantId,amount,ids:rows.map(r=>r.id)}));
-      return {settlementId,settlementNo,amount};
-    });
-    return tx();
+    return this.paySettlement(consultantId, rows.map(r => ({ id: Number(r.id), amount: Number(r.commission_amount || 0) })), payload);
   }
 
   listCommissionSettlements(filters:any = {}) {
@@ -4927,14 +5091,14 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       const filtered = consultantId
         ? settlements.filter((s: any) => Number(s.consultant_id) === consultantId)
         : settlements;
-      const totalAmount = +filtered.reduce((s: number, r: any) => s + Number(r.amount || 0), 0).toFixed(2);
+      const totalAmount = +filtered.reduce((s: number, r: any) => s + (r.status === 'VOID' ? 0 : Number(r.amount || 0)), 0).toFixed(2);
       return {
         report_type: reportType,
         title: 'Paid Settlement History',
         period: periodLabel,
         columns: ['Settlement No', 'Date', 'Consultant', 'Items', 'Mode', 'Reference', 'Amount'],
         rows: filtered.map((s: any) => ({
-          settlement_no: s.settlement_no,
+          settlement_no: s.settlement_no + (s.status === 'VOID' ? ' (VOID)' : ''),
           settlement_date: s.settlement_date,
           consultant_name: s.consultant_name,
           item_count: s.item_count,
@@ -5161,6 +5325,9 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const items = (payload.items || []);
     const computeCommission = payload.computeCommission === true;
     const consultantId = +payload.consultant_id || 0;
+    // Prices come from the referrer; the commission may belong to the hospital's doctor.
+    const ownerId = payload.commission_owner_id === null || payload.commission_owner_id === undefined
+      ? Number(this.commissionOwnerFor(consultantId, payload.doctor_id) || 0) : +payload.commission_owner_id || 0;
     const billId = +payload.id || 0;
     // On bill edit, consume one protected prior per matching line so paid/held/approved
     // rows are not reallocated and duplicate catalog keys do not clone one lock onto many lines.
@@ -5210,14 +5377,13 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     const roundMode = payload.round_mode || 'NONE';
     const roundedTotal = roundMode === 'NEAREST' ? Math.round(beforeRound) : roundMode === 'UP' ? Math.ceil(beforeRound) : roundMode === 'DOWN' ? Math.floor(beforeRound) : beforeRound;
     const roundOff = +(roundedTotal - beforeRound).toFixed(2);
-    const billModeProfile = computeCommission && consultantId ? this.findInPeriodDefaultProfile(consultantId, billDate) : null;
-    const useBillMode = !!(billModeProfile && this.normalizeCommissionMode(billModeProfile.commission_mode) === 'BILL');
     preparedItems.forEach((i:any) => {
       const share = itemsNetTotal > 0 ? finalDiscount * ((+i.net_amount || 0) / itemsNetTotal) : 0;
       const itemNet = Math.max(0, +i.net_amount || 0);
       const commissionNetAmount = Math.max(0, itemNet - share);
       const runningCost = this.resolveItemRunningCost(i) * (+i.quantity || 1);
       i.running_cost = +runningCost.toFixed(2);
+      i._line_net = commissionNetAmount;
       i.bill_discount_share = +share.toFixed(2);
       if (!computeCommission) {
         i.commission_amount = 0;
@@ -5251,63 +5417,37 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
         i._alloc_bill = false;
         return;
       }
-      const calc = this.computeItemCommission(consultantId, i, commissionNetAmount, runningCost, +i.gross || itemNet, billDate, itemNet);
+      const calc = this.computeItemCommission(ownerId, i, commissionNetAmount, runningCost, +i.gross || itemNet, billDate, itemNet);
       Object.assign(i, calc);
-      i._alloc_bill = !!(calc as any)._bill_mode_profile;
+      i._alloc_bill = (calc as any)._bill_mode_profile || null;
       delete i._bill_mode_profile;
     });
-    if (computeCommission && useBillMode && billModeProfile) {
-      const billTech = this.deriveCommissionTechnique(billModeProfile);
-      const allocItems = preparedItems.filter((i:any) =>
-        i._alloc_bill
-        && !i._commission_locked
-        && !this.isCommissionRecalcLockedStatus(i.commission_status)
-      );
-      const useBeforeBillDisc = billTech === 'PERCENT_BILL_BEFORE' || this.normalizeDiscountBasis(billModeProfile.discount_basis) === 'BEFORE_DISCOUNT';
-      const allocBase = +allocItems.reduce((s:number,i:any)=>{
-        const line = useBeforeBillDisc
-          ? Math.max(0, +i.net_amount || 0)
-          : Math.max(0, (+i.net_amount || 0) - (+i.bill_discount_share || 0));
-        return s + line;
-      }, 0).toFixed(2);
-      const type = this.normalizeCommissionType(billModeProfile.commission_type);
-      let billCommission = 0;
-      if (type === 'FIXED') billCommission = allocItems.length ? Math.max(0, +billModeProfile.commission_value || 0) : 0;
-      else if (type === 'PERCENT') billCommission = Math.max(0, allocBase * (+billModeProfile.commission_value || 0) / 100);
-      const min = Math.max(0, +billModeProfile.min_commission || 0);
-      const max = Math.max(0, +billModeProfile.max_commission || 0);
-      if (billCommission > 0 && min > 0) billCommission = Math.max(billCommission, min);
-      if (max > 0) billCommission = Math.min(billCommission, max);
-      billCommission = this.applyCommissionRounding(billCommission, billModeProfile.round_mode);
+    // A profile paid per bill gives one amount, shared over the lines that use it by their value.
+    const billProfiles = new Map<number, any>();
+    for (const i of preparedItems) if (i._alloc_bill) billProfiles.set(+i._alloc_bill.id, i._alloc_bill);
+    for (const [profileId, billProfile] of billProfiles) {
+      const beforeDiscount = this.deriveCommissionTechnique(billProfile) === 'PERCENT_BILL_BEFORE';
+      const lines = preparedItems.filter((i:any) => +(i._alloc_bill?.id || 0) === profileId && !i._commission_locked && !this.isCommissionRecalcLockedStatus(i.commission_status));
+      const net = (i:any) => +i._line_net || 0;
+      const weight = (i:any) => beforeDiscount ? Math.max(0, +i.gross || 0) : net(i);
+      const base = +lines.reduce((sum:number, i:any) => sum + weight(i), 0).toFixed(2);
+      const value = Math.max(0, +billProfile.commission_value || 0), type = this.normalizeCommissionType(billProfile.commission_type);
+      let billCommission = base <= 0 || type === 'NONE' ? 0 : type === 'FIXED' ? value : base * value / 100;
+      if (billCommission > 0) billCommission = Math.max(billCommission, +billProfile.min_commission || 0);
+      if (+billProfile.max_commission > 0) billCommission = Math.min(billCommission, +billProfile.max_commission);
+      billCommission = +this.applyCommissionRounding(billCommission, billProfile.round_mode).toFixed(2);
       let allocated = 0;
-      allocItems.forEach((i:any, idx:number) => {
-        const lineNet = useBeforeBillDisc
-          ? Math.max(0, +i.net_amount || 0)
-          : Math.max(0, (+i.net_amount || 0) - (+i.bill_discount_share || 0));
-        let share = 0;
-        if (allocBase > 0) {
-          if (idx === allocItems.length - 1) {
-            share = Math.max(0, +(billCommission - allocated).toFixed(2));
-          } else {
-            share = +(billCommission * (lineNet / allocBase)).toFixed(2);
-            allocated = +(allocated + share).toFixed(2);
-          }
-        } else if (billCommission > 0 && allocItems.length) {
-          // FIXED (or any) with all-zero nets: split evenly; remainder on last line.
-          if (idx === allocItems.length - 1) {
-            share = Math.max(0, +(billCommission - allocated).toFixed(2));
-          } else {
-            share = +(billCommission / allocItems.length).toFixed(2);
-            allocated = +(allocated + share).toFixed(2);
-          }
-        }
+      lines.forEach((i:any, idx:number) => {
+        const share = billCommission <= 0 ? 0 : idx === lines.length - 1
+          ? Math.max(0, +(billCommission - allocated).toFixed(2)) : +(billCommission * weight(i) / base).toFixed(2);
+        allocated = +(allocated + share).toFixed(2);
         i.commission_amount = share;
-        i.commission_profile_name = billModeProfile.profile_name || 'Bill commission';
-        i.commission_rule_source = billTech === 'PERCENT_BILL_BEFORE' ? 'Bill before discount (excl. exceptions)' : 'Bill default (excl. exceptions)';
-        i.profit_amount = +(lineNet - (+i.running_cost || 0) - (+i.commission_amount || 0)).toFixed(2);
+        i.commission_profile_name = billProfile.profile_name || 'Bill commission';
+        i.commission_rule_source = beforeDiscount ? 'Bill before discount (excl. exceptions)' : 'Bill default (excl. exceptions)';
+        i.profit_amount = +(net(i) - (+i.running_cost || 0) - share).toFixed(2);
       });
     }
-    preparedItems.forEach((i:any) => { delete i._alloc_bill; });
+    preparedItems.forEach((i:any) => { delete i._alloc_bill; delete i._line_net; });
     const total = +roundedTotal.toFixed(2);
     const cashReceived = +payload.cash_received || 0;
     const paidInput = +payload.paid || 0;
@@ -5337,7 +5477,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
         AND date(old.effective_to) IN (date(next.effective_from,'-1 day'), MAX(date(old.effective_from),date(next.effective_from,'-2 days')))
       ORDER BY c.name, old.effective_from, old.id`).all() as any[];
     const waiting = this.db.prepare(`SELECT COUNT(DISTINCT b.id) FROM bills b JOIN bill_items bi ON bi.bill_id=b.id
-      WHERE b.consultant_id=? AND UPPER(COALESCE(b.status,'')) NOT IN ('CANCELLED','CANCELED') AND COALESCE(b.due,0)<=0
+      WHERE ${DatabaseCoreService.OWNER_SQL}=? AND UPPER(COALESCE(b.status,'')) NOT IN ('CANCELLED','CANCELED') AND COALESCE(b.due,0)<=0
         AND date(b.bill_date)>=? AND date(b.bill_date)<=? AND ${DatabaseCoreService.PENDING_COMMISSION_SQL}`).pluck();
     return rows.map(r => ({ ...r, waiting_bills: Number(waiting.get(r.consultant_id, r.effective_from, r.repaired_to)) }));
   }
@@ -5457,6 +5597,13 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
             throw new Error('Remove the existing exception first before applying a new commission plan for this item.');
           }
         }
+        // Commission set for single tests stays when the profile assignments are saved.
+        const customs = (this.db.prepare('SELECT * FROM consultant_commission_rules WHERE consultant_id=? AND custom_value IS NOT NULL').all(consultantId) as any[])
+          .filter(o => !incoming.some((r: any) => r.action === 'NO_COMMISSION' && r.item_type === String(o.item_type).toUpperCase() && r.item_id === Number(o.item_id)));
+        const before = new Map((this.db.prepare('SELECT item_type,item_id,commission_profile_id FROM consultant_commission_rules WHERE consultant_id=? AND commission_profile_id IS NOT NULL ORDER BY id').all(consultantId) as any[])
+          .map(o => [`${String(o.item_type).toUpperCase()}:${Number(o.item_id)}`, Number(o.commission_profile_id)]));
+        const startOf = this.db.prepare("SELECT substr(COALESCE(effective_from,''),1,10) FROM consultant_commission_profiles WHERE id=?").pluck();
+        const remember = this.db.prepare('INSERT INTO commission_rule_history(consultant_id,item_type,item_id,commission_profile_id,used_until) VALUES(?,?,?,?,?)');
         this.db.prepare('DELETE FROM consultant_commission_rules WHERE consultant_id=?').run(consultantId);
         const ruleInsert = this.db.prepare('INSERT INTO consultant_commission_rules(consultant_id,item_type,item_id,action,commission_profile_id) VALUES(?,?,?,?,?)');
         for (const r of incoming) {
@@ -5464,7 +5611,10 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
             ? null
             : (profileIdMap.get(r.profileRef) || profileIdMap.get(String(r.profileRef)) || Number(r.profileRef) || null);
           ruleInsert.run(consultantId, r.item_type, r.item_id, r.action, commissionProfileId);
+          const was = before.get(`${r.item_type}:${r.item_id}`), start = commissionProfileId ? String(startOf.get(commissionProfileId) || '') : '';
+          if (was && start && was !== commissionProfileId) remember.run(consultantId, r.item_type, r.item_id, was, start);
         }
+        if (customs.length) this.replaceItemCommissions(consultantId, customs.map(o => ({ item_type: o.item_type, item_id: o.item_id, type: o.custom_type, value: o.custom_value })));
       }
 
       const removeIds = [...new Set((payload.remove_profile_ids || []).map((x: any) => Number(x)).filter((id: number) => id > 0))];
@@ -5477,7 +5627,9 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
           if (!row) continue;
           const used = Number((stillUsed.get(consultantId, id) as any)?.c || 0);
           if (used) throw new Error(`“${row.profile_name}” is still assigned to items. Clear those assignments before deleting it.`);
-          del.run(id, consultantId);
+          // A replaced profile still pays bills dated before its replacement, so it is only hidden.
+          if (this.db.prepare('SELECT 1 FROM commission_rule_history WHERE commission_profile_id=? LIMIT 1').get(id)) this.db.prepare('UPDATE consultant_commission_profiles SET active=0 WHERE id=?').run(id);
+          else del.run(id, consultantId);
         }
         this.db.prepare(`UPDATE consultants SET default_commission_profile_id=NULL
           WHERE id=? AND default_commission_profile_id IS NOT NULL

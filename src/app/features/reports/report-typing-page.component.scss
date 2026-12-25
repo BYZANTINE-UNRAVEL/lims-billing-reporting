@@ -327,3 +327,10 @@
 .workspace-card.entry-grid .form-head{position:sticky;top:0;z-index:30;height:var(--entry-head-h);box-sizing:border-box;align-items:center;margin:0 -16px 8px;padding:0 16px;background:var(--panel);border-bottom:1px solid var(--border)}
 .workspace-card.entry-grid .form-head h3,.workspace-card.entry-grid .form-head p{margin:0}
 .workspace-card.entry-grid .form-head p{color:var(--text);font-weight:800}
+
+.send-back-list { display: grid; max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; margin: 10px 0; }
+.send-back-list label { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.send-back-list label:last-child { border-bottom: 0; }
+.send-back-list .all { position: sticky; top: 0; background: var(--panel); }
+.send-back-list small { margin-left: auto; color: var(--muted); }
+.result-name small.sent-back { color: #dc2626; font-weight: 700; }

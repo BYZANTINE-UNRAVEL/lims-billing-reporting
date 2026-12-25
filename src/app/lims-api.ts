@@ -92,7 +92,7 @@ export interface LimsApi {
   listConsultants(): Promise<any[]>;
   searchConsultants?(filters?: {
     q?: string; search?: string; activeOnly?: boolean | number | string;
-    status?: string; page?: number; pageSize?: number; limit?: number;
+    status?: string; page?: number; pageSize?: number; limit?: number; kind?: string; hospital_id?: number;
   }): Promise<{ rows: any[]; total: number; page: number; pageSize: number }>;
   getConsultant?(id: number): Promise<any | null>;
   saveConsultant(item: any): Promise<any[]>;
@@ -112,6 +112,7 @@ export interface LimsApi {
   updateCommissionStatus?(payload: any): Promise<any>;
   settleCommissions?(payload: any): Promise<any>;
   listCommissionSettlements?(filters?: any): Promise<any[]>;
+  voidCommissionSettlement?(id: number, payload: any): Promise<any>;
   getCommissionSettlement?(id: number): Promise<any>;
   commissionStatementExcel?(payload?: any): Promise<string>;
   commissionStatementPdf?(payload?: any): Promise<string>;
@@ -225,7 +226,7 @@ export interface LimsApi {
   billPdf(billId: number, includeReceipts?: boolean): Promise<string>;
   receiptPdf(billId: number, receiptId?: number): Promise<string>;
   billsRegister(filters?: any): Promise<any>;
-  billsRegisterExport(filters: any, format: 'pdf' | 'excel' | 'csv'): Promise<string>;
+  billsRegisterExport(filters: any, format: 'pdf' | 'excel' | 'csv' | 'consolidated'): Promise<string>;
   billsPdf(billIds: number[], includeReceipts?: boolean): Promise<string>;
   createBackup(reason?: string): Promise<any>;
   listBackups(): Promise<any[]>;

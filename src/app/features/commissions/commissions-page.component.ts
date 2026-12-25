@@ -1,3 +1,4 @@
+import { NeedDirective } from '../../shared/login.service';
 import { CommonModule } from '@angular/common';
 import { Component, ElementRef, OnDestroy, OnInit, ViewChild, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -8,7 +9,7 @@ import { loadPageListState, savePageListState } from '../../shared/page-list-mem
 @Component({
   selector: 'app-commissions-page',
   standalone: true,
-  imports: [CommonModule, FormsModule, MatCardModule],
+  imports: [CommonModule, FormsModule, MatCardModule, NeedDirective],
   template: `
     <section class="commission-workspace">
       <div class="toolbar">
@@ -95,7 +96,7 @@ import { loadPageListState, savePageListState } from '../../shared/page-list-mem
 
       <mat-card class="data-card settlement-card">
         <div class="panel-title"><div><h3>Settlement History</h3><p>One settlement groups approved entries for a single consultant.</p></div><span class="status-pill">{{settlements().length}}</span></div>
-        <div class="settlement-list"><div class="settlement-row" *ngFor="let s of settlements()"><div><b>{{s.settlement_no}}</b><small>{{localDateTime(s.settlement_date)}}</small></div><div><b>{{s.consultant_name}}</b><small>{{s.item_count}} items</small></div><div><b>{{s.payment_mode}}</b><small>{{s.reference_no || 'No reference'}}</small></div><strong>{{money(s.amount)}}</strong></div><div class="empty" *ngIf="!settlements().length">No settlements in this period.</div></div>
+        <div class="settlement-list"><div class="settlement-row" *ngFor="let s of settlements()"><div><b>{{s.settlement_no}}</b><small>{{localDateTime(s.settlement_date)}}</small></div><div><b>{{s.consultant_name}}</b><small>{{s.item_count}} items</small></div><div><b>{{s.payment_mode}}</b><small>{{s.reference_no || 'No reference'}}</small></div><div><strong>{{money(s.amount)}}</strong><small *ngIf="s.adjustment_amount || s.tds_amount">Taken back {{money(s.adjustment_amount)}} · TDS {{money(s.tds_amount)}}</small><small *ngIf="s.status === 'VOID'">VOID · {{s.void_reason}}</small><button class="btn secondary" type="button" appNeed="commissions:settle" *ngIf="s.status !== 'VOID'" (click)="voidSettlement(s)">Void</button></div></div><div class="empty" *ngIf="!settlements().length">No settlements in this period.</div></div>
       </mat-card>
     </section>
 
@@ -158,7 +159,7 @@ import { loadPageListState, savePageListState } from '../../shared/page-list-mem
       <section class="modal settlement-modal" role="document" aria-label="Commission settlement" (click)="$event.stopPropagation()">
         <div class="modal-head"><div><small>COMMISSION SETTLEMENT</small><h2>Pay selected commission</h2></div><button (click)="closeSettlement()">×</button></div>
         <div class="modal-summary"><span>Consultant<strong>{{selectedConsultantName()}}</strong></span><span>Entries<strong>{{selectedIds().size}}</strong></span><span>Amount<strong>{{money(selectedAmount())}}</strong></span></div>
-        <div class="modal-body"><label>Payment mode<select [(ngModel)]="settlement.payment_mode"><option>Cash</option><option>Bank Transfer</option><option>UPI</option><option>Cheque</option></select></label><label>Reference number<input [(ngModel)]="settlement.reference_no" placeholder="Optional"></label><label class="wide">Notes<textarea [(ngModel)]="settlement.notes" rows="3" placeholder="Optional settlement note"></textarea></label></div>
+        <div class="modal-body"><label>Payment mode<select [(ngModel)]="settlement.payment_mode"><option>Cash</option><option>Bank Transfer</option><option>UPI</option><option>Cheque</option></select></label><label>TDS %<input type="number" min="0" max="100" step="0.01" [(ngModel)]="settlement.tds_percent"></label><label>Reference number<input [(ngModel)]="settlement.reference_no" placeholder="Optional"></label><label class="wide">Notes<textarea [(ngModel)]="settlement.notes" rows="3" placeholder="Optional settlement note"></textarea></label></div>
         <div class="modal-foot"><button class="btn secondary" (click)="closeSettlement()">Cancel</button><button class="btn success" [disabled]="saving()" (click)="settle()">{{saving() ? 'Creating settlement…' : 'Confirm & mark paid'}}</button></div>
       </section>
     </dialog>
@@ -317,9 +318,15 @@ export class CommissionsPageComponent implements OnInit, OnDestroy {
   selectedAmount(){return this.selectedRows().reduce((s,r)=>s+Number(r.commission_amount||0),0);}
   selectedConsultantName(){const names=[...new Set(this.selectedRows().map(r=>r.consultant_name).filter(Boolean))];return names.length===1?names[0]:names.length?`${names.length} consultants`:'-';}
   async openSettlement(){const rows=this.selectedRows();if(!rows.length)return;const consultants=new Set(rows.map(r=>Number(r.consultant_id||0)));if(consultants.size!==1){await this.notify('Select one consultant','Choose commission entries belonging to one consultant only.','warning');return;}if(rows.some(r=>r.commission_status!=='APPROVED')){await this.notify('Approval required','Only approved commission entries can be settled.','warning');return;}this.settlementModal.set(true);setTimeout(()=>this.settlementDialog?.nativeElement.showModal(),0);}
+  async voidSettlement(s:any){
+    const result=await this.ask({title:`Void ${s.settlement_no}?`,message:'Its commission can be paid again. Anything it took back is owed again.',tone:'danger',confirmText:'Void',cancelText:'Keep',input:true,inputLabel:'Reason'});
+    const reason=typeof result==='string'?result.trim():'';
+    if(!reason)return;
+    try{await window.limsApi.voidCommissionSettlement?.(Number(s.id),{reason});await this.load();}catch(e:any){await this.notify('Could not void',e?.message||String(e),'danger');}
+  }
   closeSettlement(){const d=this.settlementDialog?.nativeElement;if(d?.open)d.close();this.settlementModal.set(false);this.settlement={payment_mode:'Cash',reference_no:'',notes:''};}
   onSettlementBackdropClick(event:MouseEvent){if(event.target===event.currentTarget)this.closeSettlement();}
-  async settle(){this.saving.set(true);try{await window.limsApi.settleCommissions?.({ids:[...this.selectedIds()],...this.settlement});this.closeSettlement();await this.load();}catch(e:any){await this.notify('Settlement failed',e?.message||String(e),'danger');}finally{this.saving.set(false);}}
+  async settle(){this.saving.set(true);try{const paid=await window.limsApi.settleCommissions?.({ids:[...this.selectedIds()],...this.settlement});this.closeSettlement();await this.load();if(paid?.adjustment||paid?.tds)await this.notify('Commission paid',`Net paid ${this.money(paid.amount)}. Commission ${this.money(paid.gross)}, taken back for cancelled bills ${this.money(paid.adjustment)}, TDS ${this.money(paid.tds)}.`,'success');}catch(e:any){await this.notify('Settlement failed',e?.message||String(e),'danger');}finally{this.saving.set(false);}}
   blankGroup(){return {name:'',code:'',description:'',calculation_type:'PERCENT_NET',rate:10,fixed_amount:0,formula_type:'CUSTOM',formula_expression:'PROFIT * 20 / 100',discount_basis:'AFTER_DISCOUNT',profile_mode:'PROFILE_ONLY',min_commission:0,max_commission:0,effective_from:'',effective_to:'',active:true,items:[],consultant_ids:[]};}
   newGroup(){this.groupForm=this.blankGroup();this.itemSearch='';this.itemTypeFilter='ALL';this.itemSearchOpen=false;this.formulaState='';this.formulaMessage='';this.groupModal.set(true);setTimeout(()=>this.groupDialog?.nativeElement.showModal(),0);}
   editGroup(g:any){this.groupForm=JSON.parse(JSON.stringify(g));this.groupForm.items=this.groupForm.items||[];this.groupForm.consultant_ids=this.groupForm.consultant_ids||[];this.itemSearch='';this.itemTypeFilter='ALL';this.itemSearchOpen=false;this.formulaState='';this.formulaMessage='';this.groupModal.set(true);setTimeout(()=>this.groupDialog?.nativeElement.showModal(),0);}

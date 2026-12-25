@@ -74,7 +74,7 @@ type EmailComposeState = {
   institutionName: string;
   institutionEmail: string;
 } | null;
-type RejectState = { report: ReportVm; mode: 'ENTRY' | 'RECOLLECTION' | 'RECHECK'; reason: string; error: string } | null;
+type RejectState = { report: ReportVm; mode: 'ENTRY' | 'RECOLLECTION' | 'RECHECK'; reason: string; error: string; picked: Set<number> } | null;
 type RecheckRequestState = { report: ReportVm; items: any[]; mode: 'INHOUSE' | 'OUTSOURCE' | 'BOTH'; vendor_id: number; reason: string; error: string } | null;
 type ReportSection = { key: string; name: string; items: any[]; entered: number; itemCount: number; order: number; kind: 'PROFILE' | 'SINGLE' | 'GROUP' | 'DEPARTMENT'; department?: string };
 /** One interpretation as used on one report. `text` is undefined until it is edited here. */
@@ -374,15 +374,19 @@ type HistoryState = {
 
       <div class="modal-backdrop" *ngIf="rejectState() as rej" (click)="rejectState.set(null)">
         <div class="history-modal" (click)="$event.stopPropagation()">
-          <div class="section-title"><div><h3>Reject waiting approval?</h3><p>{{rej.report.bill_no}} · {{rej.report.patient_name}}</p></div><button class="icon" type="button" (click)="rejectState.set(null)">✕</button></div>
-          <div class="notice warning">This sends the waiting-approval result items back to Pending Results so they can be corrected and submitted again.</div>
+          <div class="section-title"><div><h3>Send tests back?</h3><p>{{rej.report.bill_no}} · {{rej.report.patient_name}}</p></div><button class="icon" type="button" (click)="rejectState.set(null)">✕</button></div>
+          <div class="notice warning">Only the ticked tests go back, and their typed results are cleared. The other tests keep their results and stay in Waiting Approval.</div>
+          <div class="send-back-list">
+            <label class="all"><input type="checkbox" [checked]="rej.picked.size === sendBackItems(rej.report).length" (change)="toggleSendBackAll()"><b>All tests</b><small>{{rej.picked.size}} of {{sendBackItems(rej.report).length}} ticked</small></label>
+            <label *ngFor="let item of sendBackItems(rej.report)"><input type="checkbox" [checked]="rej.picked.has(+item.id)" (change)="toggleSendBack(+item.id)"><b>{{item.test_name}}</b><small>{{sendBackValue(item)}} {{item.unit}}</small></label>
+          </div>
           <div class="reject-options">
             <label><input type="radio" value="ENTRY" [formControl]="fieldControl(rej,'mode')"><span>Back to result entry</span></label>
             <label><input type="radio" value="RECOLLECTION" [formControl]="fieldControl(rej,'mode')"><span>Request recollection</span></label>
           </div>
-          <label class="reason-field">Reject reason *<textarea [formControl]="fieldControl(rej,'reason')" placeholder="Enter reject reason" data-report-autofocus="reject"></textarea></label>
+          <label class="reason-field">Reason *<textarea [formControl]="fieldControl(rej,'reason')" placeholder="Shown to the person who types it again" data-report-autofocus="reject"></textarea></label>
           <div class="notice danger" *ngIf="rej.error">{{rej.error}}</div>
-          <div class="button-row"><button class="btn ghost" type="button" (click)="rejectState.set(null)">Cancel</button><button class="btn danger-soft" type="button" (click)="confirmRejectReport()" [disabled]="busy()">Reject</button></div>
+          <div class="button-row"><button class="btn ghost" type="button" (click)="rejectState.set(null)">Cancel</button><button class="btn danger-soft" type="button" (click)="confirmRejectReport()" [disabled]="busy() || !rej.picked.size">Send back {{rej.picked.size || ''}}</button></div>
         </div>
       </div>
 
@@ -2034,19 +2038,38 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     }, 'Unable to open report rejection.');
     if (report) this.openRejectModal(report);
   }
-  openRejectModal(report: ReportVm) { this.rejectState.set({report, mode:'ENTRY', reason:'', error:''}); this.focusReportModalTextarea('reject'); }
+  openRejectModal(report: ReportVm) { this.rejectState.set({report, mode:'ENTRY', reason:'', error:'', picked:new Set()}); this.focusReportModalTextarea('reject'); }
+  sendBackItems(report: ReportVm): any[] {
+    return (report.items || []).filter((x: any) => x.test_id && ['ENTERED','TYPED','WAITING_APPROVAL'].includes(String(x.result_status || '').toUpperCase())
+      && [x.result_value, x.outsource_result_value, x.internal_check_value].some(v => String(v ?? '').trim()));
+  }
+  sendBackValue(item: any): string {
+    const text = String(item.result_value || item.outsource_result_value || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+    return text.length > 60 ? text.slice(0, 60) + '…' : text;
+  }
+  toggleSendBack(id: number) {
+    const state = this.rejectState(); if (!state) return;
+    const picked = new Set(state.picked); if (!picked.delete(id)) picked.add(id);
+    state.picked = picked;
+  }
+  toggleSendBackAll() {
+    const state = this.rejectState(); if (!state) return;
+    const ids = this.sendBackItems(state.report).map((x: any) => +x.id);
+    state.picked = state.picked.size === ids.length ? new Set() : new Set(ids);
+  }
   async confirmRejectReport() {
     const state = this.rejectState(); if (!state) return;
     const reason = String(state.reason || '').trim();
-    if (!reason) { this.rejectState.set({...state, error:'Reject reason is required.'}); return; }
+    if (!state.picked.size) { this.rejectState.set({...state, error:'Tick at least one test to send back.'}); return; }
+    if (!reason) { this.rejectState.set({...state, error:'Give a reason. The person fixing it sees it.'}); return; }
     const api:any = window.limsApi as any;
     if (!api.rejectReport) { this.rejectState.set({...state, error:'Reject report action is not available in this build.'}); return; }
-    const result = await this.runAction(async()=>api.rejectReport(+state.report.id, {mode: state.mode, reason}), 'Unable to reject report.');
+    const result = await this.runAction(async()=>api.rejectReport(+state.report.id, {mode: state.mode, reason, report_item_ids: [...state.picked]}), 'Unable to reject report.');
     if (!result) { this.rejectState.set({...state, error:'Unable to reject report. Please refresh and try again.'}); return; }
     this.rejectState.set(null); this.selectedReport.set(null); this.workspaceMode.set('ENTRY'); this.recheckEntryMode=false;
     await this.loadReports(); this.changed.emit();
     this.reportStatus = state.mode === 'RECHECK' ? 'RECHECK' : 'DRAFT';
-    this.showSuccess(state.mode === 'RECOLLECTION' ? 'Report rejected and tests moved to Pending Collection.' : 'Report rejected and sent back to result entry.');
+    this.showSuccess(state.mode === 'RECOLLECTION' ? 'Ticked tests moved to Pending Collection.' : 'Ticked tests sent back to result entry.');
   }
 
   selectedEntryItems(report: ReportVm): any[] { return this.reportableItems(report).filter((x:any)=>x.selected_for_entry === true); }

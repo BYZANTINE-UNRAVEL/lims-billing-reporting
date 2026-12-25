@@ -28,7 +28,14 @@ app.whenReady().then(() => {
   const lines = id => sql.prepare('SELECT * FROM bill_items WHERE bill_id=? ORDER BY id').all(id);
   const paid = id => lines(id).map(x => x.commission_amount);
   const pay = id => sql.prepare('UPDATE bills SET paid=total,due=0 WHERE id=?').run(id);
-  const profile = (consultant, from, value, close) => db.saveConsultantCommissionConfig({ consultant_id: consultant, close_profile_id: close, effective_from: from, new_profiles: [{ profile_name: 'P' + value, is_default: true, technique: 'PERCENT_NET', commission_value: value, effective_from: from }] })
+  // Every test uses the doctor's newest profile; a test with no profile earns nothing.
+  const profile = (consultant, from, value, close) => {
+    const id = addProfile(consultant, from, value, close);
+    sql.prepare('DELETE FROM consultant_commission_rules WHERE consultant_id=?').run(consultant);
+    for (const item of [900001, 900002]) sql.prepare("INSERT INTO consultant_commission_rules(consultant_id,item_type,item_id,action,commission_profile_id) VALUES(?,'TEST',?,'USE_PROFILE',?)").run(consultant, item, id);
+    return id;
+  };
+  const addProfile = (consultant, from, value, close) => db.saveConsultantCommissionConfig({ consultant_id: consultant, close_profile_id: close, effective_from: from, new_profiles: [{ profile_name: 'P' + value, is_default: true, technique: 'PERCENT_NET', commission_value: value, effective_from: from }] })
     .commission_profiles.find(p => p.profile_name === 'P' + value).id;
   const row = id => sql.prepare('SELECT effective_from f,effective_to t,is_default d FROM consultant_commission_profiles WHERE id=?').get(id);
   const open = (consultant, extra) => db.listCommissionStatementBills({ consultant_id: consultant, from: '2026-05-01', to: '2026-05-31', status: 'ALL', ...extra });

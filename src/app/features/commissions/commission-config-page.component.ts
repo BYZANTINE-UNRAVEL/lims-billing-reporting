@@ -47,7 +47,7 @@ type LocalProfile = {
         <div class="note err" *ngIf="repairError()">{{repairError()}}</div>
         <div class="entry-card" *ngIf="repairs().length">
           <div class="form-section-title">Old fallback profiles to repair</div>
-          <p class="muted-hint">An earlier version switched these profiles off when a new fallback replaced them, so bills from their dates can earn ₹0. Repairing makes each one apply again to its own dates only. Commission amounts do not change until you open a statement. A backup is made first.</p>
+          <p class="muted-hint">An earlier version switched these profiles off when a new one replaced them, so older bills of assigned tests can earn ₹0. Repairing makes each one apply again to its own dates only. Commission amounts do not change until you open a statement. A backup is made first.</p>
           <div class="table-scroll">
             <table class="masters-table">
               <thead><tr><th style="width:44px"></th><th>Consultant</th><th>Old profile</th><th>Applies from</th><th style="width:210px">To (now → repaired)</th><th>Replaced by</th><th class="num" title="Paid bills from these dates that have no commission yet">Bills waiting</th></tr></thead>
@@ -101,8 +101,8 @@ type LocalProfile = {
                   <td class="num">{{profileCount(c)}}</td>
                   <td class="num">{{ruleCount(c)}}</td>
                   <td>
-                    <span class="status-badge" [class.inactive]="!profileCount(c)">
-                      <i></i>{{profileCount(c) ? 'Configured' : 'Not set'}}
+                    <span class="status-badge" [class.inactive]="!profileCount(c) || !ruleCount(c)">
+                      <i></i>{{!profileCount(c) ? 'Not set' : ruleCount(c) ? 'Configured' : 'No tests assigned: earns ₹0'}}
                     </span>
                   </td>
                   <td class="row-actions">
@@ -207,10 +207,6 @@ type LocalProfile = {
                     <textarea rows="3" [(ngModel)]="profileDraft.formula" placeholder="Example: NET_AMOUNT * 15 / 100"></textarea>
                   </label>
                 </div>
-                <label class="check-line">
-                  <input type="checkbox" [(ngModel)]="profileDraft.is_fallback">
-                  <span>Also use as fallback for items with no assignment</span>
-                </label>
                 <div class="form-actions">
                   <button class="action-btn primary" type="button" (click)="addLocalProfile()">Add to draft</button>
                 </div>
@@ -218,17 +214,12 @@ type LocalProfile = {
 
               <div class="table-card" *ngIf="localProfiles.length">
                 <table class="masters-table">
-                  <thead><tr><th>Name</th><th>Calculation</th><th>Rate</th><th>Fallback</th><th></th></tr></thead>
+                  <thead><tr><th>Name</th><th>Calculation</th><th>Rate</th><th></th></tr></thead>
                   <tbody>
                     <tr *ngFor="let p of localProfiles">
                       <td><strong class="entity-name">{{p.profile_name}}</strong></td>
                       <td>{{techniqueLabel(p.technique)}}</td>
                       <td>{{rateText(p)}}</td>
-                      <td>
-                        <button class="action-btn ghost" type="button" (click)="setFallback(p)" [disabled]="!!p.is_default">
-                          {{p.is_default ? 'Fallback' : 'Make fallback'}}
-                        </button>
-                      </td>
                       <td class="row-actions">
                         <button class="icon-action delete" type="button" title="Remove from draft" (click)="removeLocalProfile(p)">×</button>
                       </td>
@@ -246,7 +237,7 @@ type LocalProfile = {
               <div class="form-section-title">Assign items to a profile</div>
               <p class="muted-hint">
                 1) Choose a profile. 2) Select tests/profiles. 3) Click Assign.
-                Nothing is selected by default. Unassigned items earn ₹0 (unless a fallback profile is set).
+                Nothing is selected by default. Tests with no profile earn ₹0.
               </p>
 
               <div class="entry-grid assign-grid" style="margin-bottom:12px">
@@ -293,6 +284,7 @@ type LocalProfile = {
                 </label>
                 <div class="form-actions inline">
                   <button class="action-btn ghost" type="button" (click)="selectAllFiltered()">Select visible</button>
+                  <button class="action-btn ghost" type="button" [disabled]="!assignProfileRef || !unassignedKeys.length" (click)="assignAllUnassigned()" title="Gives the chosen profile to every listed test that has none">Assign all unassigned ({{unassignedKeys.length}})</button>
                   <button class="action-btn ghost" type="button" (click)="clearSelection()">Clear</button>
                 </div>
               </div>
@@ -330,8 +322,8 @@ type LocalProfile = {
           <!-- 3. Selling rates -->
           <div class="config-step-panel" *ngIf="configStep === 2">
             <div class="entry-card nested">
-              <div class="form-section-title">Custom selling rate &amp; CPT</div>
-              <p class="muted-hint">Optional. When this doctor is <b>Ref By</b>, billing uses this selling rate. Blank = master price. Saved with the final Save.</p>
+              <div class="form-section-title">Rate, commission &amp; CPT for single tests</div>
+              <p class="muted-hint">Optional. When this referrer is <b>Ref By</b>, billing uses this selling rate. Blank = master price. A commission entered here is used instead of the profile: % is of the line after its own discount, ₹ is for each quantity. Saved with the final Save.</p>
               <div class="exc-toolbar">
                 <label class="master-field grow"><span>Search</span>
                   <input [(ngModel)]="rateSearch" (ngModelChange)="refreshRateRows()" placeholder="Code or name">
@@ -352,6 +344,8 @@ type LocalProfile = {
                     (ngModelChange)="x._selling_rate=$event; x._rateDirty=true; ratesDirty=true"
                     [ngModelOptions]="{standalone: true}"
                     placeholder="Selling ₹">
+                  <input class="inline-rate" type="number" min="0" step="0.01" [ngModel]="x._comm_value" (ngModelChange)="x._comm_value=$event; x._rateDirty=true; ratesDirty=true" [ngModelOptions]="{standalone: true}" placeholder="Commission" aria-label="Commission">
+                  <select class="comm-type" [ngModel]="x._comm_type" (ngModelChange)="x._comm_type=$event; x._rateDirty=true; ratesDirty=true" [ngModelOptions]="{standalone: true}" aria-label="Commission type"><option value="PERCENT">%</option><option value="AMOUNT">₹</option></select>
                   <input class="inline-cpt" type="text"
                     [ngModel]="x._cpt"
                     (ngModelChange)="x._cpt=$event; x._rateDirty=true; ratesDirty=true"
@@ -373,18 +367,16 @@ type LocalProfile = {
               <div class="summary-grid">
                 <div class="summary-card"><b>{{localProfiles.length}}</b><span>Profiles</span></div>
                 <div class="summary-card"><b>{{localRules.length}}</b><span>Item assignments</span></div>
-                <div class="summary-card"><b>{{fallbackProfile()?.profile_name || 'None'}}</b><span>Fallback profile</span></div>
                 <div class="summary-card"><b>{{ratesDirty ? 'Pending' : 'Unchanged'}}</b><span>Selling rates</span></div>
               </div>
               <div class="table-card" *ngIf="localProfiles.length" style="margin-top:12px">
                 <table class="masters-table">
-                  <thead><tr><th>Profile</th><th>Calculation</th><th>Rate</th><th>Fallback</th></tr></thead>
+                  <thead><tr><th>Profile</th><th>Calculation</th><th>Rate</th></tr></thead>
                   <tbody>
                     <tr *ngFor="let p of localProfiles">
                       <td><strong class="entity-name">{{p.profile_name}}</strong></td>
                       <td>{{techniqueLabel(p.technique)}}</td>
                       <td>{{rateText(p)}}</td>
-                      <td>{{p.is_default ? 'Yes' : '—'}}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -536,6 +528,7 @@ type LocalProfile = {
     :host-context(body.dark-theme) .catalog-line{background:#101827;color:#f8fafc;border-color:rgba(148,163,184,.35)}
     :host-context(body.dark-theme) .catalog-line.off{background:#0b1220;color:#94a3b8;border-color:rgba(148,163,184,.22)}
     :host-context(body.dark-theme) .catalog-line.rate-line span,:host-context(body.dark-theme) .catalog-line .inline-rate,:host-context(body.dark-theme) .catalog-line .inline-cpt{color:#f8fafc;background:#0b1220}
+    .rate-line .comm-type{flex:0 0 64px;width:64px;height:34px;padding:0 4px 0 10px;font-size:14px;border-radius:8px;border:1px solid var(--border);background:var(--input);color:var(--text)}
     .item-line,.rate-line{
       display:flex;align-items:center;gap:10px;width:100%;text-align:left;
       border:1px solid #cbd5e1;border-radius:12px;background:#fff;color:#0f172a;
@@ -652,6 +645,8 @@ export class CommissionConfigPageComponent implements OnInit {
   profiles: any[] = [];
   catalogItems: any[] = [];
   visibleItems: any[] = [];
+  /** Listed tests that no profile or commission group covers. */
+  unassignedKeys: string[] = [];
   rateRows: any[] = [];
   rateSearch = '';
   rateTypeFilter: 'ALL' | 'TEST' | 'PROFILE' = 'ALL';
@@ -669,6 +664,7 @@ export class CommissionConfigPageComponent implements OnInit {
   profileDraft: any = this.emptyProfileDraft();
 
   itemRatesMap = new Map<string, { selling_rate: number | null; cpt: string }>();
+  itemCommissionMap = new Map<string, { type: string; value: number }>();
   groupItemKeys = new Set<string>();
   /** Profile ids present when the draft was opened. Missing ones are deleted on save. */
   private loadedProfileIds: number[] = [];
@@ -732,8 +728,7 @@ export class CommissionConfigPageComponent implements OnInit {
       technique: 'PERCENT_NET' as Technique,
       rate: 55,
       formula: 'NET_AMOUNT * 20 / 100',
-      effective_from: this.today(),
-      is_fallback: false
+      effective_from: this.today()
     };
   }
 
@@ -797,6 +792,7 @@ export class CommissionConfigPageComponent implements OnInit {
     this.rememberConsultant(full);
     this.hydrateDraft(full);
     this.captureBaseline();
+    this.rateRows = [];
     await this.loadItemRatesAndGroups(+full.id);
     this.clearSelection();
     this.assignProfileRef = '';
@@ -844,7 +840,9 @@ export class CommissionConfigPageComponent implements OnInit {
       }));
     this.loadedProfileIds = this.localProfiles.map(p => Number(p.id)).filter(id => id > 0);
 
-    this.localRules = (c.commission_rules || []).map((r: any) => {
+    this.itemCommissionMap = new Map((c.commission_rules || []).filter((r: any) => r.custom_value !== null && r.custom_value !== undefined)
+      .map((r: any) => [`${String(r.item_type).toUpperCase()}:${+r.item_id}`, { type: r.custom_type === 'AMOUNT' ? 'AMOUNT' : 'PERCENT', value: +r.custom_value }]));
+    this.localRules = (c.commission_rules || []).filter((r: any) => r.action !== 'CUSTOM').map((r: any) => {
       const p = this.localProfiles.find(x => String(x.id) === String(r.commission_profile_id));
       return {
         item_type: String(r.item_type || '').toUpperCase(),
@@ -945,7 +943,6 @@ export class CommissionConfigPageComponent implements OnInit {
     const profiles = this.localProfiles.length;
     const assigned = this.localRules.length;
     const selected = this.selectedCount();
-    const fallback = this.fallbackProfile()?.profile_name;
 
     if (this.configStep === 0) {
       if (this.showProfileForm) {
@@ -967,9 +964,7 @@ export class CommissionConfigPageComponent implements OnInit {
       }
       return {
         title: `${profiles} profile${profiles === 1 ? '' : 's'} in draft`,
-        detail: fallback
-          ? `Fallback for unassigned items: “${fallback}”. Next: assign specific items in step 2.`
-          : 'No fallback set — unassigned items earn ₹0. Next: assign items in step 2, or mark a fallback.',
+        detail: 'Next: assign tests in step 2. Tests with no profile earn ₹0.',
         tone: this.draftDirty() ? 'busy' : 'idle'
       };
     }
@@ -1013,7 +1008,7 @@ export class CommissionConfigPageComponent implements OnInit {
         title: assigned ? `${assigned} item${assigned === 1 ? '' : 's'} assigned in draft` : 'Assign items to a profile',
         detail: assigned
           ? 'Select more items or continue. Changes stay in draft until you Save.'
-          : 'Pick a profile first, then select items. Unassigned items earn ₹0 unless a fallback profile is set.',
+          : 'Pick a profile first, then select items. Tests with no profile earn ₹0.',
         tone: assigned ? 'idle' : 'warn'
       };
     }
@@ -1154,9 +1149,12 @@ export class CommissionConfigPageComponent implements OnInit {
       if (!q) return true;
       return `${x.name} ${x.code || ''}`.toLowerCase().includes(q);
     });
+    const taken = new Set([...this.localRules.map(r => `${r.item_type}:${r.item_id}`), ...this.groupItemKeys]);
+    this.unassignedKeys = this.visibleItems.map(x => this.keyOf(x)).filter(key => !taken.has(key));
   }
 
   refreshRateRows() {
+    this.mergeRateEditsIntoMap(); // keeps what was typed when the search changes
     const q = this.rateSearch.trim().toLowerCase();
     this.rateRows = this.catalogItems.filter((x: any) => {
       if (this.rateTypeFilter !== 'ALL' && x.item_type !== this.rateTypeFilter) return false;
@@ -1169,6 +1167,8 @@ export class CommissionConfigPageComponent implements OnInit {
         ...x,
         _selling_rate: saved?.selling_rate ?? '',
         _cpt: saved?.cpt || '',
+        _comm_value: this.itemCommissionMap.get(key)?.value ?? '',
+        _comm_type: this.itemCommissionMap.get(key)?.type || 'PERCENT',
         _rateDirty: false
       };
     });
@@ -1215,10 +1215,6 @@ export class CommissionConfigPageComponent implements OnInit {
       this.message.set('A profile with this name already exists in the draft.');
       return;
     }
-    const makeFallback = !!this.profileDraft.is_fallback;
-    if (makeFallback) {
-      this.localProfiles = this.localProfiles.map(p => ({ ...p, is_default: false }));
-    }
     this.localProfiles = [
       ...this.localProfiles,
       {
@@ -1229,7 +1225,7 @@ export class CommissionConfigPageComponent implements OnInit {
         formula_expression: this.profileDraft.technique === 'CUSTOM_FORMULA' ? String(this.profileDraft.formula || '').trim() : '',
         effective_from: String(this.profileDraft.effective_from).slice(0, 10),
         effective_to: null,
-        is_default: makeFallback,
+        is_default: false,
         active: true,
         _isNew: true
       }
@@ -1239,14 +1235,6 @@ export class CommissionConfigPageComponent implements OnInit {
     this.showProfileForm = false;
     this.profileDraft = this.emptyProfileDraft();
     this.markDraftDirty();
-  }
-
-  setFallback(p: LocalProfile) {
-    this.localProfiles = this.localProfiles.map(x => ({
-      ...x,
-      is_default: x.temp_id === p.temp_id
-    }));
-    this.message.set(`“${p.profile_name}” set as fallback for unassigned items.`);
   }
 
   removeLocalProfile(p: LocalProfile) {
@@ -1265,10 +1253,6 @@ export class CommissionConfigPageComponent implements OnInit {
         : `Removed “${p.profile_name}” from the draft. Save to keep this.`,
       'ok'
     );
-  }
-
-  fallbackProfile() {
-    return this.localProfiles.find(p => p.is_default) || null;
   }
 
   keyOf(x: any) { return `${x.item_type}:${x.item_id}`; }
@@ -1329,6 +1313,10 @@ export class CommissionConfigPageComponent implements OnInit {
     return p?.profile_name || r._profile_name || 'Assigned';
   }
 
+  assignAllUnassigned() {
+    this.setSelection(new Set(this.unassignedKeys));
+    this.assignSelectedToProfile();
+  }
   assignSelectedToProfile() {
     if (!this.assignProfileRef || !this.selectedCount()) return;
     const keys = [...this.selectedKeys()].filter(key => {
@@ -1417,6 +1405,10 @@ export class CommissionConfigPageComponent implements OnInit {
 
   mergeRateEditsIntoMap() {
     for (const row of this.rateRows) {
+      if (!row._rateDirty) continue;
+      const commission = String(row._comm_value ?? '').trim(), itemKey = `${row.item_type}:${row.item_id}`;
+      if (commission === '') this.itemCommissionMap.delete(itemKey);
+      else this.itemCommissionMap.set(itemKey, { type: row._comm_type, value: Number(commission) });
       const key = `${row.item_type}:${row.item_id}`;
       const rateStr = row._selling_rate === '' || row._selling_rate === null || row._selling_rate === undefined
         ? ''
@@ -1437,7 +1429,7 @@ export class CommissionConfigPageComponent implements OnInit {
     if (!c) return;
     const keptIds = new Set(this.localProfiles.map(p => Number(p.id)).filter(id => id > 0));
     const removeProfileIds = this.loadedProfileIds.filter(id => !keptIds.has(id));
-    if (!this.localProfiles.length && !removeProfileIds.length) {
+    if (!this.localProfiles.length && !removeProfileIds.length && !this.ratesDirty) {
       this.message.set('Add at least one named profile before saving.');
       this.configStep = 0;
       return;
@@ -1446,17 +1438,7 @@ export class CommissionConfigPageComponent implements OnInit {
     this.savingAll.set(true);
     this.message.set('');
     try {
-      const existingDefault = (c.commission_profiles || []).find((p: any) =>
-        p.is_default && p.active !== false && p.active !== 0 && this.inPeriod(p, this.today())
-      );
-      const fallback = this.fallbackProfile();
       const newProfiles = this.localProfiles.filter(p => p._isNew || !p.id);
-      // If fallback changed identity vs existing default, close old default period
-      const close_profile_id =
-        fallback && existingDefault && +existingDefault.id !== +(fallback.id || 0)
-          ? +existingDefault.id
-          : (fallback && !fallback.id && existingDefault ? +existingDefault.id : 0);
-
       const payloadProfiles = newProfiles.map(p => ({
         temp_id: p.temp_id,
         profile_name: p.profile_name,
@@ -1469,28 +1451,9 @@ export class CommissionConfigPageComponent implements OnInit {
         active: true
       }));
 
-      // Also re-assert fallback flag on an existing profile by creating a new version if needed
-      if (fallback && fallback.id && !fallback._isNew) {
-        const needsDefaultFlip = !existingDefault || +existingDefault.id !== +fallback.id || !existingDefault.is_default;
-        if (needsDefaultFlip && !payloadProfiles.some(p => p.temp_id === fallback.temp_id)) {
-          payloadProfiles.push({
-            temp_id: 'tmp_fallback_' + Date.now(),
-            profile_name: fallback.profile_name,
-            is_default: true,
-            technique: fallback.technique,
-            commission_value: +fallback.commission_value || 0,
-            formula_expression: fallback.formula_expression || '',
-            effective_from: this.today(),
-            effective_to: null,
-            active: true
-          });
-        }
-      }
-
       await window.limsApi.saveConsultantCommissionConfig?.({
         consultant_id: c.id,
-        close_profile_id: close_profile_id || undefined,
-        effective_from: fallback?.effective_from || this.today(),
+        effective_from: this.today(),
         new_profiles: payloadProfiles,
         remove_profile_ids: removeProfileIds,
         commission_rules: this.localRules.map(r => ({
@@ -1506,7 +1469,11 @@ export class CommissionConfigPageComponent implements OnInit {
         const [item_type, item_id] = key.split(':');
         return { item_type, item_id: +item_id, selling_rate: v.selling_rate, cpt: v.cpt };
       });
-      await window.limsApi.saveConsultantItemRates?.({ consultant_id: c.id, rates });
+      await window.limsApi.saveConsultantItemRates?.({
+        consultant_id: c.id, rates,
+        commissions: [...this.itemCommissionMap.entries()].map(([key, v]) => ({ item_type: key.split(':')[0], item_id: +key.split(':')[1], ...v }))
+      });
+      this.rateRows = [];
 
       this.message.set('Commission configuration saved.');
       this.messageTone.set('ok');

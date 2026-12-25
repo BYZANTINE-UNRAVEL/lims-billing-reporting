@@ -10,6 +10,8 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
       const billId = Number(this.db.prepare('INSERT INTO bills(bill_no,patient_id,consultant_id,bill_date,subtotal,discount,discount_type,discount_value,total,paid,due,payment_mode,round_mode,round_off,cash_received,cash_return,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         .run(billNo, patientId, payload.consultant_id || null, chosenDate || this.nowIst(), data.subtotal, data.finalDiscount, data.discountType, data.discountValue, data.total, 0, data.total, data.paymentMode, data.roundMode, data.roundOff, 0, 0, data.notes).lastInsertRowid);
       this.replaceBillItems(billId, data.preparedItems);
+      this.db.prepare('UPDATE bills SET doctor_id=?,commission_owner_id=? WHERE id=?')
+        .run(+payload.doctor_id || null, this.commissionOwnerFor(payload.consultant_id, payload.doctor_id), billId);
       const patientRow = this.db.prepare('SELECT * FROM patients WHERE id=?').get(+patientId) as any;
       this.setBillPatientSnapshot(billId, this.buildPatientSnapshot(payload.patient || patientRow));
       // Quick Reporting must stay isolated from the normal lab workflow.
@@ -45,7 +47,7 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
     this.ensureBillingSchema();
     const billId = Number(payload.id || 0);
     if (!billId) throw new Error('Bill id is required for update.');
-    const existing = this.db.prepare('SELECT bill_no,bill_date,status,consultant_id,patient_id,notes,payment_mode FROM bills WHERE id=?').get(billId) as any;
+    const existing = this.db.prepare('SELECT bill_no,bill_date,status,consultant_id,doctor_id,commission_owner_id,patient_id,notes,payment_mode FROM bills WHERE id=?').get(billId) as any;
     if (!existing) throw new Error('Bill not found.');
     const data = this.prepareBillPayload({ ...payload, paid: 0, cash_received: 0 });
     const itemsChanging = this.billItemsChanged(billId, data.preparedItems);
@@ -58,7 +60,19 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
       nextDiscountValue: data.discountValue,
     });
     const newBillDate = this.editedBillDate(payload.bill_date, existing);
+    // Who earns is fixed when the referrer is chosen, so changing a hospital's setting later leaves old bills alone.
+    const sameReferrer = (+payload.consultant_id || 0) === (+existing.consultant_id || 0);
+    const doctorId = payload.doctor_id === undefined && sameReferrer ? existing.doctor_id : +payload.doctor_id || null;
+    const wasOwner = Number(existing.commission_owner_id ?? existing.consultant_id ?? 0);
+    const owner = sameReferrer && (+doctorId || 0) === (+existing.doctor_id || 0) ? existing.commission_owner_id : this.commissionOwnerFor(payload.consultant_id, doctorId);
+    const ownerChanged = Number(owner ?? payload.consultant_id ?? 0) !== wasOwner;
+    if (ownerChanged && this.db.prepare("SELECT 1 FROM bill_items WHERE bill_id=? AND UPPER(COALESCE(commission_status,''))='PAID'").get(billId)) {
+      throw new Error('Commission on this bill is already paid. Void that settlement before changing the referrer.');
+    }
     const tx = this.db.transaction(() => {
+      // Approved or held commission belonged to the earlier referrer; it is worked out again for the new one.
+      if (ownerChanged) this.db.prepare("UPDATE bill_items SET commission_status='GENERATED',commission_amount=0,commission_approved_at=NULL,commission_hold_reason=NULL WHERE bill_id=? AND UPPER(COALESCE(commission_status,'')) IN ('APPROVED','HELD')").run(billId);
+      this.db.prepare('UPDATE bills SET doctor_id=?,commission_owner_id=? WHERE id=?').run(doctorId, owner, billId);
       const patientId = this.savePatient(payload.patient);
       this.replaceBillItems(billId, data.preparedItems);
       this.db.prepare('UPDATE bills SET patient_id=?,consultant_id=?,subtotal=?,discount=?,discount_type=?,discount_value=?,total=?,payment_mode=?,round_mode=?,round_off=?,cash_received=?,cash_return=?,notes=? WHERE id=?')
@@ -216,6 +230,7 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
     const nextConsultant = payload.consultant_id || null;
     const prevConsultant = existing?.consultant_id || null;
     if (String(nextConsultant || '') !== String(prevConsultant || '')) return true;
+    if (payload.doctor_id !== undefined && (+payload.doctor_id || 0) !== (+existing?.doctor_id || 0)) return true;
     const snap = (() => {
       try {
         const raw = (this.db.prepare('SELECT patient_snapshot_json FROM bills WHERE id=?').get(billId) as any)?.patient_snapshot_json;
@@ -893,7 +908,7 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
   }
 
   getBill(id:number) {
-    const bill=this.db.prepare('SELECT b.*,p.*,b.id id,b.patient_snapshot_json patient_snapshot_json,p.id patient_id,p.created_at patient_registered_at,c.name consultant_name FROM bills b JOIN patients p ON p.id=b.patient_id LEFT JOIN consultants c ON c.id=b.consultant_id WHERE b.id=?').get(id) as any;
+    const bill=this.db.prepare('SELECT b.*,p.*,b.id id,b.patient_snapshot_json patient_snapshot_json,p.id patient_id,p.created_at patient_registered_at,c.name consultant_name,c.kind referrer_kind,d.name doctor_name FROM bills b JOIN patients p ON p.id=b.patient_id LEFT JOIN consultants c ON c.id=b.consultant_id LEFT JOIN consultants d ON d.id=b.doctor_id WHERE b.id=?').get(id) as any;
     if(!bill) return null;
     const display = this.applyPatientSnapshotToRow(bill);
     const items = this.db.prepare('SELECT * FROM bill_items WHERE bill_id=? ORDER BY priority,name').all(id) as any[];
@@ -1452,6 +1467,7 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
       const unpaid = this.db.prepare(`UPDATE bill_items SET commission_status='CANCELLED'
         WHERE bill_id=? AND COALESCE(commission_amount,0)>0
           AND UPPER(COALESCE(commission_status,'GENERATED')) IN ('GENERATED','APPROVED','HELD')`).run(billId);
+      this.takeBackPaidCommission(bill, reason);
       const paidLines = this.db.prepare(`UPDATE bill_items SET commission_status='REVERSAL_PENDING'
         WHERE bill_id=? AND COALESCE(commission_amount,0)>0
           AND UPPER(COALESCE(commission_status,''))='PAID'`).run(billId);

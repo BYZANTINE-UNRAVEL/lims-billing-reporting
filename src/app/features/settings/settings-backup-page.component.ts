@@ -113,16 +113,16 @@ import { UiDialogService } from '../../shared/ui-dialog.service';
         <div class="config-block">
           <div class="config-head"><b>Billing Registration Defaults</b><span class="muted">Used in Billing registration Step 1</span></div>
           <div class="form-grid">
-            <select [(ngModel)]="settingsForm['billing.defaultRegistrationType']">
-              <option value="">No default registration type</option>
+            <select [ngModel]="settingsForm['billing.defaultRegistrationType']" (ngModelChange)="setDefaultReferenceType($event)" aria-label="Default reference type">
+              <option value="">No default reference type</option>
               <option *ngFor="let t of registrationTypes()" [value]="t">{{t}}</option>
             </select>
-            <select [(ngModel)]="settingsForm['billing.defaultReferenceId']" [disabled]="defaultRegistrationIsWalkIn()">
+            <select [(ngModel)]="settingsForm['billing.defaultReferenceId']" [disabled]="!defaultReferenceKind()" aria-label="Default reference">
               <option value="">No default reference</option>
-              <option *ngFor="let c of consultants()" [value]="c.id">{{referenceLabel(c)}}</option>
+              <option *ngFor="let c of defaultReferenceOptions()" [value]="'' + c.id">{{referenceLabel(c)}}</option>
             </select>
           </div>
-          <p class="settings-subtitle" *ngIf="defaultRegistrationIsWalkIn()">Walk-in uses Self automatically, so reference is ignored.</p>
+          <p class="settings-subtitle" *ngIf="defaultRegistrationIsWalkIn()">Walk-in needs no reference. The printed report shows Self.</p>
         </div>
         <div class="config-block">
           <div class="config-head"><b>Required Patient Fields</b><span class="muted">Controls Billing patient registration validation</span></div>
@@ -731,12 +731,17 @@ export class SettingsBackupPageComponent implements OnInit {
     this.dataDir.set(await api.getDataDir());
     this.reportsDir.set(await api.getReportsDir());
     this.consultants.set(await this.loadActiveConsultants(api));
+    this.fixDefaultReferenceType();
     await this.refreshUnusedPatients();
   }
   private async loadActiveConsultants(api: any) {
     if (api.searchConsultants) {
-      const result = await api.searchConsultants({ status: 'ACTIVE', page: 1, pageSize: 100 });
-      return Array.isArray(result?.rows) ? result.rows : [];
+      const rows: any[] = [];
+      for (let page = 1; ; page++) {
+        const result = await api.searchConsultants({ status: 'ACTIVE', page, pageSize: 100 });
+        rows.push(...(result?.rows || []));
+        if (!result?.rows?.length || rows.length >= +result.total) return rows;
+      }
     }
     return (await api.listConsultants()).filter((c: any) => +c.active !== 0);
   }
@@ -834,7 +839,17 @@ export class SettingsBackupPageComponent implements OnInit {
   requiredItems(key: string) { return String(this.settingsForm[key] || '').split(',').map(x => x.trim()).filter(Boolean); }
   isRequired(key: string, field: string) { return this.requiredItems(key).includes(field); }
   toggleRequired(key: string, field: string, event: Event) { const checked = (event.target as HTMLInputElement).checked; const items = this.requiredItems(key).filter(x => x !== field); if (checked) items.push(field); this.settingsForm[key] = items.join(','); }
-  registrationTypes() { return this.listItems('billing.registrationTypes').length ? this.listItems('billing.registrationTypes') : ['Walk-in', 'Referral']; }
+  registrationTypes() { return ['Walk-in', 'Doctor', 'Institution', 'Laboratory']; }
+  defaultReferenceKind() { return ({ Doctor: 'CONSULTANT', Institution: 'INSTITUTION', Laboratory: 'LABORATORY' } as Record<string, string>)[this.settingsForm['billing.defaultRegistrationType']] || ''; }
+  defaultReferenceOptions() { const kind = this.defaultReferenceKind(); return kind ? this.consultants().filter((c: any) => (c.kind || 'CONSULTANT') === kind) : []; }
+  setDefaultReferenceType(type: string) { this.settingsForm['billing.defaultRegistrationType'] = type; this.settingsForm['billing.defaultReferenceId'] = ''; }
+  /** A default saved before there were separate types follows the type of the saved referrer. */
+  private fixDefaultReferenceType() {
+    const saved = String(this.settingsForm['billing.defaultRegistrationType'] || '').trim();
+    if (!saved || this.registrationTypes().includes(saved)) return;
+    const kind = this.consultants().find((c: any) => +c.id === +this.settingsForm['billing.defaultReferenceId'])?.kind;
+    this.settingsForm['billing.defaultRegistrationType'] = kind === 'INSTITUTION' ? 'Institution' : kind === 'LABORATORY' ? 'Laboratory' : 'Doctor';
+  }
   defaultRegistrationIsWalkIn() { return String(this.settingsForm['billing.defaultRegistrationType'] || '').trim().toLowerCase() === 'walk-in'; }
   referenceLabel(c:any) { return [c?.name || '', c?.clinic || ''].filter(Boolean).join(' - '); }
   async chooseReportExportFolder(){ const chosen = await window.limsApi.chooseDirectory?.('Choose report PDF export folder'); if (chosen?.path) this.settingsForm['report.export.path'] = chosen.path; }

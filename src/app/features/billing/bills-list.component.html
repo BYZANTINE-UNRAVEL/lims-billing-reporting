@@ -35,6 +35,7 @@
   </header>
   <mat-menu #exportMenu="matMenu" xPosition="before">
     <button mat-menu-item type="button" (click)="exportList('pdf')">Print list / PDF</button>
+    <button mat-menu-item type="button" (click)="exportList('consolidated')" data-testid="bills-consolidated">Consolidated statement (day and referrer)</button>
     <button mat-menu-item type="button" (click)="exportList('excel')">Excel</button>
     <button mat-menu-item type="button" (click)="exportList('csv')">CSV</button>
   </mat-menu>

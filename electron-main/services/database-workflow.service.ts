@@ -1923,13 +1923,18 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
     const reason = String(payload.reason || '').trim();
     if (!reason) throw new Error('Reject reason is required.');
     if (!['ENTRY','RECHECK','RECOLLECTION'].includes(mode)) throw new Error('Invalid report reject action.');
+    // Only the ticked tests go back; without a list, every waiting test does.
+    const picked = Array.isArray(payload.report_item_ids) ? [...new Set((payload.report_item_ids as any[]).map(Number))] : null;
+    if (picked && (!picked.length || picked.some(x => !Number.isInteger(x) || x <= 0))) throw new Error('Tick at least one test to send back.');
+    const only = picked ? ` AND id IN (${picked.join(',')})` : '';
+    this.ensureColumn('report_items', 'sent_back_reason', "TEXT NOT NULL DEFAULT ''");
     const now = this.nowIst();
     const tx = this.db.transaction(() => {
       if (mode === 'ENTRY') {
         const rejectedItems = this.db.prepare(`SELECT id,test_name,result_value,outsource_result_value,internal_check_value,final_result_source,vendor_result_method,vendor_report_file,vendor_report_status
           FROM report_items
           WHERE report_id=? AND test_id IS NOT NULL
-            AND COALESCE(result_status,'PENDING') IN ('ENTERED','TYPED','WAITING_APPROVAL')
+            AND COALESCE(result_status,'PENDING') IN ('ENTERED','TYPED','WAITING_APPROVAL')${only}
             AND (TRIM(COALESCE(result_value,''))<>'' OR TRIM(COALESCE(outsource_result_value,''))<>'' OR TRIM(COALESCE(internal_check_value,''))<>'')`).all(id) as any[];
         const changed = this.db.prepare(`UPDATE report_items SET
             result_value='',
@@ -1941,6 +1946,7 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
             vendor_report_status='PENDING',
             vendor_report_file='',
             result_status='PENDING',
+            sent_back_reason=?,
             recheck_mode='NONE',
             recheck_status='NONE',
             recheck_requested_at=NULL,
@@ -1951,16 +1957,16 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
             formula_status='',
             sample_remarks=TRIM(COALESCE(sample_remarks,'') || CASE WHEN COALESCE(sample_remarks,'')<>'' THEN ' | ' ELSE '' END || ?)
           WHERE report_id=? AND test_id IS NOT NULL
-            AND COALESCE(result_status,'PENDING') IN ('ENTERED','TYPED','WAITING_APPROVAL')
-            AND (TRIM(COALESCE(result_value,''))<>'' OR TRIM(COALESCE(outsource_result_value,''))<>'' OR TRIM(COALESCE(internal_check_value,''))<>'')`).run('Report rejected to result entry: ' + reason, id);
+            AND COALESCE(result_status,'PENDING') IN ('ENTERED','TYPED','WAITING_APPROVAL')${only}
+            AND (TRIM(COALESCE(result_value,''))<>'' OR TRIM(COALESCE(outsource_result_value,''))<>'' OR TRIM(COALESCE(internal_check_value,''))<>'')`).run(reason, 'Report rejected to result entry: ' + reason, id);
         if (!changed.changes) throw new Error('No waiting-approval result items found to reject. Refresh Reporting and try again.');
         this.audit('report.reject.entry.previous_values', JSON.stringify({ reportId:id, reason, items: rejectedItems.slice(0, 100) }));
         this.db.prepare(`UPDATE reports SET status='DRAFT', remarks=TRIM(COALESCE(remarks,'') || CASE WHEN COALESCE(remarks,'')<>'' THEN ' | ' ELSE '' END || ?), updated_at=? WHERE id=?`).run('Report rejected to result entry: ' + reason, now, id);
       } else if (mode === 'RECHECK') {
         throw new Error('Use Recheck Selected from the report entry screen. Report-level recheck is disabled to avoid moving the full report by accident.');
       } else {
-        const itemRows = this.db.prepare(`SELECT id,specimen_id FROM report_items WHERE report_id=? AND test_id IS NOT NULL AND COALESCE(result_status,'PENDING') IN ('ENTERED','TYPED','WAITING_APPROVAL') AND TRIM(COALESCE(result_value,''))<>''`).all(id) as any[];
-        const changed = this.db.prepare(`UPDATE report_items SET result_value='', result_status='PENDING', collection_status='PENDING', specimen_id=NULL, specimen_type_id=NULL, specimen_name=NULL, sample_type=NULL, collection_mode=NULL, internal_check_required=0, internal_check_status='NOT_REQUIRED', outsource_result_value=NULL, internal_check_value=NULL, internal_check_remarks=NULL, final_result_source='MANUAL', sample_priority='ROUTINE', recheck_mode='NONE', recheck_status='NONE', sample_remarks=TRIM(COALESCE(sample_remarks,'') || CASE WHEN COALESCE(sample_remarks,'')<>'' THEN ' | ' ELSE '' END || ?) WHERE report_id=? AND test_id IS NOT NULL AND COALESCE(result_status,'PENDING') IN ('ENTERED','TYPED','WAITING_APPROVAL') AND TRIM(COALESCE(result_value,''))<>''`).run('Report rejected for recollection: ' + reason, id);
+        const itemRows = this.db.prepare(`SELECT id,specimen_id FROM report_items WHERE report_id=? AND test_id IS NOT NULL AND COALESCE(result_status,'PENDING') IN ('ENTERED','TYPED','WAITING_APPROVAL')${only} AND TRIM(COALESCE(result_value,''))<>''`).all(id) as any[];
+        const changed = this.db.prepare(`UPDATE report_items SET result_value='', sent_back_reason=?, result_status='PENDING', collection_status='PENDING', specimen_id=NULL, specimen_type_id=NULL, specimen_name=NULL, sample_type=NULL, collection_mode=NULL, internal_check_required=0, internal_check_status='NOT_REQUIRED', outsource_result_value=NULL, internal_check_value=NULL, internal_check_remarks=NULL, final_result_source='MANUAL', sample_priority='ROUTINE', recheck_mode='NONE', recheck_status='NONE', sample_remarks=TRIM(COALESCE(sample_remarks,'') || CASE WHEN COALESCE(sample_remarks,'')<>'' THEN ' | ' ELSE '' END || ?) WHERE report_id=? AND test_id IS NOT NULL AND COALESCE(result_status,'PENDING') IN ('ENTERED','TYPED','WAITING_APPROVAL')${only} AND TRIM(COALESCE(result_value,''))<>''`).run(reason, 'Report rejected for recollection: ' + reason, id);
         if (!changed.changes) throw new Error('No waiting-approval result items found to recollect. Refresh Reporting and try again.');
         const specimenIds = Array.from(new Set(itemRows.map((x:any)=>String(x.specimen_id||'')).filter(Boolean)));
         if (specimenIds.length) {
@@ -1969,7 +1975,7 @@ export abstract class DatabaseWorkflowService extends DatabaseRecheckService {  
         }
         this.db.prepare(`UPDATE reports SET status='DRAFT', remarks=TRIM(COALESCE(remarks,'') || CASE WHEN COALESCE(remarks,'')<>'' THEN ' | ' ELSE '' END || ?), updated_at=? WHERE id=?`).run('Report rejected for recollection: ' + reason, now, id);
       }
-      this.audit('report.reject.' + mode.toLowerCase(), `${id}:${mode}:${reason}`);
+      this.audit('report.reject.' + mode.toLowerCase(), `${id}:${mode}:${reason}${picked ? ` (${picked.length} test(s))` : ''}`);
       return id;
     });
     tx();

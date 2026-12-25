@@ -24,20 +24,24 @@
       <span class="bf-label">Referred by</span>
       <div class="bf-pills" role="radiogroup" aria-label="Referred by">
         <button type="button" class="bf-pill" *ngFor="let t of registrationTypeOptions" role="radio" [attr.aria-checked]="bill.referrer_type === t" [class.on]="bill.referrer_type === t" [disabled]="!patientEditable()" (click)="setReferrerType(t)">{{ t }}</button>
-        <button type="button" class="bf-pill add" title="Add a referral type" aria-label="Add a referral type" [disabled]="!patientEditable()" (click)="openCustomOption('registrationType')">+</button>
       </div>
       <div class="bf-refbox" *ngIf="requiresReference()" [class.need]="!bill.consultant_id">
         <input type="text" [ngModel]="consultantQuery" (ngModelChange)="onReferrerTyped($event)" [matAutocomplete]="refAuto" [disabled]="!patientEditable()"
-          (focus)="openRegistrationReferenceSearch()" (keydown.enter)="onReferrerEnter($event)" placeholder="Doctor or referrer name, phone or clinic" aria-label="Referrer" data-testid="bill-referrer">
+          (focus)="openRegistrationReferenceSearch()" (keydown.enter)="onReferrerEnter($event)" [placeholder]="'Search ' + referenceLabel().toLowerCase() + ' by name, code or phone'" [attr.aria-label]="referenceLabel()" data-testid="bill-referrer">
         <mat-autocomplete #refAuto="matAutocomplete" class="registration-reference-panel" [autoActiveFirstOption]="true" [displayWith]="displayConsultantOption">
           <mat-option *ngFor="let c of consultantAutocompleteOptions()" [value]="c" (onSelectionChange)="onConsultantAutocompleteSelection($event, c)">
             <div class="reference-option-content"><b [innerHTML]="highlightReferenceMatch(c.name)"></b>
-              <span class="reference-meta-line"><span [innerHTML]="highlightReferenceMatch(c.clinic || 'Consultant')"></span><span *ngIf="c.phone"> - <span [innerHTML]="highlightReferenceMatch(c.phone)"></span></span></span></div>
+              <span class="reference-meta-line"><span [innerHTML]="highlightReferenceMatch(referrerNote(c))"></span><span *ngIf="c.phone"> - <span [innerHTML]="highlightReferenceMatch(c.phone)"></span></span></span></div>
           </mat-option>
-          <mat-option *ngIf="shouldShowConsultantEmpty()" disabled>No referrer found. Use + to add.</mat-option>
+          <mat-option *ngIf="shouldShowConsultantEmpty()" disabled>No {{ referenceLabel().toLowerCase() }} found.</mat-option>
+          <mat-option *ngIf="showAddReferrerOption()" [value]="consultantQuery" (onSelectionChange)="onAddReferrerOption($event)" data-testid="bill-ref-add-option"><b>+ {{ addReferrerLabel() }}</b></mat-option>
         </mat-autocomplete>
-        <button type="button" class="bf-ghost sq" title="Add a referrer" aria-label="Add a referrer" [disabled]="!patientEditable()" (click)="openConsultantModal()"><app-icon name="plus"></app-icon></button>
+        <button type="button" class="bf-ghost" *ngIf="bill.consultant_id" appNeed="consultants:edit" [title]="'Edit this ' + referenceLabel().toLowerCase()" [disabled]="!patientEditable()" (click)="editSelectedReferrer()" data-testid="bill-ref-edit">Edit</button>
+        <button type="button" class="bf-ghost sq" appNeed="consultants:create" [title]="'Add ' + referenceLabel().toLowerCase()" [attr.aria-label]="'Add ' + referenceLabel().toLowerCase()" [disabled]="!patientEditable()" (click)="openConsultantModal()" data-testid="bill-ref-add"><app-icon name="plus"></app-icon></button>
       </div>
+      <select class="bf-doctor" *ngIf="hospitalDoctors.length || bill.doctor_id" [ngModel]="bill.doctor_id" (ngModelChange)="bill.doctor_id = $event" [disabled]="!patientEditable()" aria-label="Doctor of this institution" data-testid="bill-doctor">
+        <option [ngValue]="null">Doctor (optional)</option><option *ngFor="let d of hospitalDoctors" [ngValue]="d.id">{{ d.name }}</option>
+      </select>
     </div>
 
     <div class="bf-find">
@@ -305,15 +309,31 @@
 </div>
 
 <div class="pro-modal-backdrop" *ngIf="consultantModal.open" (click)="closeConsultantModal()">
-  <section class="pro-modal-card" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
-    <div class="modal-icon">+</div>
-    <div class="modal-content"><h3>Add a referrer</h3><p>Saved and selected for this bill.</p>
+  <section class="pro-modal-card" role="dialog" aria-modal="true" (click)="$event.stopPropagation()" data-testid="bill-referrer-modal">
+    <div class="modal-icon">{{ consultantModal.id ? '✎' : '+' }}</div>
+    <div class="modal-content"><h3>{{ consultantModal.id ? 'Edit' : 'Add' }} {{ kindLabel(consultantModal.kind).toLowerCase() }}</h3><p>{{ consultantModal.id ? 'The change shows on every bill of this referrer.' : 'Saved and selected for this bill.' }}</p>
       <div class="bf-form">
         <label>Name *<input [(ngModel)]="consultantModal.name" (keydown.enter)="saveQuickConsultant()" autofocus></label>
-        <label>Phone<input [(ngModel)]="consultantModal.phone" (keydown.enter)="saveQuickConsultant()"></label>
-        <label>Clinic / hospital<input [(ngModel)]="consultantModal.clinic" (keydown.enter)="saveQuickConsultant()"></label>
+        <label>Mobile<input [(ngModel)]="consultantModal.phone" (keydown.enter)="saveQuickConsultant()"></label>
+        <label *ngIf="consultantModal.kind !== 'CONSULTANT'">Landline<input [(ngModel)]="consultantModal.landline" (keydown.enter)="saveQuickConsultant()"></label>
+        <div class="bf-withadd" *ngIf="consultantModal.kind === 'CONSULTANT'"><label>Institution<select [(ngModel)]="consultantModal.hospital_id" data-testid="referrer-institution"><option [ngValue]="0">None</option><option *ngFor="let h of institutions" [ngValue]="h.id">{{ h.name }}</option></select></label>
+          <button type="button" class="bf-ghost sq" appNeed="consultants:create" title="Add institution" aria-label="Add institution" (click)="institutionModal = { open: true, name: '', phone: '', landline: '' }">+</button></div>
+        <label *ngIf="consultantModal.kind === 'CONSULTANT' && !consultantModal.hospital_id">Clinic<input [(ngModel)]="consultantModal.clinic" (keydown.enter)="saveQuickConsultant()"></label>
       </div></div>
-    <div class="modal-actions"><button class="btn secondary" type="button" (click)="closeConsultantModal()">Cancel</button><button class="btn primary" type="button" (click)="saveQuickConsultant()">Save referrer</button></div>
+    <div class="modal-actions"><button class="btn secondary" type="button" (click)="closeConsultantModal()">Cancel</button><button class="btn primary" type="button" [disabled]="savingReferrer" (click)="saveQuickConsultant()" data-testid="referrer-save">{{ consultantModal.id ? 'Update' : 'Save' }}</button></div>
+  </section>
+</div>
+
+<div class="pro-modal-backdrop" *ngIf="institutionModal.open" (click)="institutionModal.open = false">
+  <section class="pro-modal-card" role="dialog" aria-modal="true" (click)="$event.stopPropagation()" data-testid="bill-institution-modal">
+    <div class="modal-icon">+</div>
+    <div class="modal-content"><h3>Add institution</h3><p>Saved and selected for this doctor.</p>
+      <div class="bf-form">
+        <label>Name *<input [(ngModel)]="institutionModal.name" (keydown.enter)="saveQuickInstitution()" autofocus></label>
+        <label>Mobile<input [(ngModel)]="institutionModal.phone" (keydown.enter)="saveQuickInstitution()"></label>
+        <label>Landline<input [(ngModel)]="institutionModal.landline" (keydown.enter)="saveQuickInstitution()"></label>
+      </div></div>
+    <div class="modal-actions"><button class="btn secondary" type="button" (click)="institutionModal.open = false">Cancel</button><button class="btn primary" type="button" [disabled]="savingReferrer" (click)="saveQuickInstitution()" data-testid="institution-save">Save</button></div>
   </section>
 </div>
 

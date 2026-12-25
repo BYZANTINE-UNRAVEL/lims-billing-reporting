@@ -126,7 +126,7 @@ const CHANNELS: Record<string, Need | ((args: any[]) => Need)> = {
   'commissions:groups:list': ['commissions:view', 'consultants:view'], 'commissions:formula:validate': ['commissions:view'], 'commissions:consultant-groups:list': ['commissions:view', 'consultants:view'],
   'commissions:statement:reset': ['commissions:edit'], 'commissions:overrides:apply': ['commissions:edit'], 'commissions:groups:save': ['commissions:edit'],
   'commissions:groups:delete': ['commissions:edit'], 'commissions:consultant-groups:save': ['commissions:edit'],
-  'commissions:statement:settle': ['commissions:settle'], 'commissions:status': ['commissions:settle'], 'commissions:settle': ['commissions:settle'],
+  'commissions:statement:settle': ['commissions:settle'], 'commissions:status': ['commissions:settle'], 'commissions:settle': ['commissions:settle'], 'commissions:settlement:void': ['commissions:settle'],
 
   'operations:vendors:list': 'ANY', 'operations:outsource-vendors:list': 'ANY', 'operations:outsource-rates:list': 'ANY', 'operations:outsource-cases:list': ['collection:view'],
 

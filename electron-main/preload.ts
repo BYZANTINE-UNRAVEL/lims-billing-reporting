@@ -87,6 +87,7 @@ contextBridge.exposeInMainWorld('limsApi', {
   updateCommissionStatus: (payload: any) => ipcRenderer.invoke('commissions:status', payload),
   settleCommissions: (payload: any) => ipcRenderer.invoke('commissions:settle', payload),
   listCommissionSettlements: (filters?: any) => ipcRenderer.invoke('commissions:settlements', filters || {}),
+  voidCommissionSettlement: (id: number, payload: any) => ipcRenderer.invoke('commissions:settlement:void', id, payload || {}),
   getCommissionSettlement: (id: number) => ipcRenderer.invoke('commissions:settlement:get', id),
   commissionStatementExcel: (payload?: any) => ipcRenderer.invoke('commissions:statement:excel', payload || {}),
   commissionStatementPdf: (payload?: any) => ipcRenderer.invoke('commissions:statement:pdf', payload || {}),

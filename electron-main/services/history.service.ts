@@ -263,7 +263,7 @@ export class HistoryService {
         break;
       case 'consultant':
         marked('Commission profiles', 'SELECT * FROM consultant_commission_profiles WHERE consultant_id=? ORDER BY id');
-        marked('Commission rules', 'SELECT item_type,item_id,action,commission_profile_id FROM consultant_commission_rules WHERE consultant_id=? ORDER BY item_type,item_id');
+        marked('Commission rules', 'SELECT item_type,item_id,action,commission_profile_id,custom_type,custom_value FROM consultant_commission_rules WHERE consultant_id=? ORDER BY item_type,item_id');
         marked('Commission item values', 'SELECT item_type,item_id,commission_type,commission_value FROM consultant_commissions WHERE consultant_id=? ORDER BY item_type,item_id');
         marked('Item rates', 'SELECT item_type,item_id,selling_rate,cpt FROM consultant_item_rates WHERE consultant_id=? ORDER BY item_type,item_id');
         list('Commission groups', `SELECT g.name FROM consultant_commission_group_assignments a JOIN commission_groups g ON g.id=a.group_id

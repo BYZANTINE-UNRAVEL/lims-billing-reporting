@@ -266,6 +266,11 @@ type Step = 1 | 2 | 3;
         <label class="field"><span>Payment mode</span>
           <select [(ngModel)]="settlement.payment_mode"><option>Cash</option><option>UPI</option><option>Bank</option><option>Cheque</option></select>
         </label>
+        <label class="field"><span>TDS %</span><input type="number" min="0" max="100" step="0.01" [(ngModel)]="settlement.tds_percent" data-testid="settle-tds"></label>
+        <p class="modal-hint">
+          <ng-container *ngIf="payout().takeBack">Taken back for cancelled bills: <b>{{money(payout().takeBack)}}</b> · </ng-container>
+          <ng-container *ngIf="payout().tds">TDS: <b>{{money(payout().tds)}}</b> · </ng-container>Net to pay: <b>{{money(payout().net)}}</b>
+        </p>
         <label class="field"><span>Reference</span><input [(ngModel)]="settlement.reference_no" placeholder="Optional"></label>
         <label class="field"><span>Notes</span><input [(ngModel)]="settlement.notes" placeholder="Optional"></label>
         <label class="check-line"><input type="checkbox" [(ngModel)]="persistOverrides"><span>Also update bill records with overrides</span></label>
@@ -392,6 +397,8 @@ export class CommissionStatementPageComponent implements OnInit, OnDestroy {
   overrides = signal<Map<number, number>>(new Map());
   exportModal = signal(false);
   settleModal = signal(false);
+  /** Commission already paid on cancelled bills, still to come off this referrer's payments. */
+  toTakeBack = signal(0);
   existingModal = signal(false);
   existingInfo = signal<any>(null);
   viewingExisting = signal(false);
@@ -400,7 +407,7 @@ export class CommissionStatementPageComponent implements OnInit, OnDestroy {
   persistOverrides = false;
   exportPreset: 'summary' | 'detailed' | 'custom' = 'summary';
   exportFields = new Set<string>(['bill_no','bill_date','patient_name','bill_total','bill_discount','commission_total','commission_status','method_summary']);
-  settlement: any = { payment_mode: 'Cash', reference_no: '', notes: '' };
+  settlement: any = { payment_mode: 'Cash', reference_no: '', notes: '', tds_percent: 0 };
   filters: any = { consultant_id: 0, from: '', to: '', status: 'ALL', payment_status: 'PAID', bill_status: 'ACTIVE', search: '' };
 
   allExportFields = [
@@ -598,6 +605,7 @@ export class CommissionStatementPageComponent implements OnInit, OnDestroy {
       items: (b.items || []).map((it: any) => ({ ...it, engine_commission: +Number(it.commission_amount || 0).toFixed(2) }))
     }));
     this.bills.set(bills);
+    this.toTakeBack.set(+data?.period?.to_take_back || 0);
     this.totals.set(data?.totals || {});
     this.billListTotal = Math.max(0, +(data as any)?.total || +(data?.totals as any)?.billCount || bills.length);
     if (!opts.keepSelection) {
@@ -749,6 +757,13 @@ export class CommissionStatementPageComponent implements OnInit, OnDestroy {
     }
   }
 
+  /** The same steps the payment uses: take back first, then TDS on what is left. */
+  payout() {
+    const gross = this.selectedPayable(), takeBack = Math.min(gross, this.toTakeBack());
+    const left = gross - takeBack, tds = +(left * Math.min(100, Math.max(0, +this.settlement.tds_percent || 0)) / 100).toFixed(2);
+    return { takeBack, tds, net: +(left - tds).toFixed(2) };
+  }
+
   openSettle() {
     if (!this.selectedItemIds().size) return;
     this.message.set('');
@@ -767,6 +782,7 @@ export class CommissionStatementPageComponent implements OnInit, OnDestroy {
         overrides: this.overridePayload(),
         persist_overrides: this.persistOverrides,
         payment_mode: this.settlement.payment_mode,
+        tds_percent: +this.settlement.tds_percent || 0,
         reference_no: this.settlement.reference_no,
         notes: this.settlement.notes
       });

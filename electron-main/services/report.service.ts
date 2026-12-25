@@ -501,6 +501,51 @@ export class ReportService extends ReportDocumentService {  async createBillPdf(
     return file;
   }
 
+  /** One line per day and referrer. Cancelled bills are counted beside the amounts, never in them, as on the Bills page. */
+  protected consolidatedBills(rows:any[]) {
+    const groups = new Map<string, any>();
+    for (const r of rows) {
+      const day = String(r.bill_date || '').slice(0, 10), key = `${day}|${r.consultant_id}`;
+      const g = groups.get(key) || { day, referrer: r.referrer || 'Walk-in', bills: 0, total: 0, paid: 0, due: 0, cancelled: 0 };
+      if (r.cancelled) g.cancelled += 1;
+      else { g.bills += 1; g.total += r.total; g.paid += r.paid; g.due += r.due; }
+      groups.set(key, g);
+    }
+    return [...groups.values()].sort((a, b) => a.day.localeCompare(b.day) || a.referrer.localeCompare(b.referrer));
+  }
+
+  /** Consolidated statement: the bills matching the Bills page filters, added up by day and referrer. */
+  async createConsolidatedStatementPdf(filters:any={}) {
+    const data = this.db.billsRegister({ ...filters, all: true });
+    const rows = data.rows as any[];
+    if (!rows.length) throw new Error('There are no bills to export.');
+    const groups = this.consolidatedBills(rows);
+    const count = (key:string) => groups.reduce((t, g) => t + g[key], 0);
+    const org = this.org(), notes = String(filters?.filters_line || '').slice(0, 300);
+    const right = (text:any, bold = false) => ({ text: String(text), alignment: 'right', bold });
+    const doc:any = {
+      pageMargins: [28, 28, 28, 34], defaultStyle: { fontSize: 9 },
+      footer: (current:number, total:number) => ({ margin: [28, 0, 28, 12], text: `Page ${current} / ${total}`, alignment: 'right', fontSize: 8 }),
+      content: [
+        { text: org.name, bold: true, fontSize: 16, alignment: 'center' },
+        { text: org.address, alignment: 'center', fontSize: 9 },
+        { text: `CONSOLIDATED STATEMENT: ${this.fmtDateOnly(filters.from)} to ${this.fmtDateOnly(filters.to)}`, bold: true, fontSize: 11, alignment: 'center', margin: [0, 8, 0, notes ? 2 : 8] },
+        ...(notes ? [{ text: notes, alignment: 'center', fontSize: 8, margin: [0, 0, 0, 8] }] : []),
+        { layout: 'lightHorizontalLines', table: {
+          headerRows: 1, dontBreakRows: true, widths: [58, '*', 32, 66, 66, 62, 50],
+          body: [
+            [{ text: 'Date', bold: true }, { text: 'Referred by', bold: true }, ...['Bills', 'Total', 'Collected', 'Due', 'Cancelled'].map(x => right(x, true))],
+            ...groups.map(g => [this.fmtDateOnly(g.day), this.billPatientText(g.referrer), right(g.bills), right(this.money(g.total)), right(this.money(g.paid)), right(this.money(g.due)), right(g.cancelled || '')]),
+            [{ text: 'TOTAL (cancelled not counted)', bold: true, colSpan: 2 }, '', right(count('bills'), true), right(this.money(data.shownTotals.total), true), right(this.money(data.shownTotals.paid), true), right(this.money(data.shownTotals.due), true), right(count('cancelled') || '', true)]
+          ]
+        } }
+      ]
+    };
+    const file = path.join(this.db.reportsDir, `statement-consolidated-${Date.now()}.pdf`);
+    await this.writePdfFile(doc, file);
+    return file;
+  }
+
   /** The ticked bills joined into one PDF for printing. */
   async createBillsPdf(billIds:any[], includeReceipts = false) {
     const ids = [...new Set((Array.isArray(billIds) ? billIds : []).map(Number).filter(n => n > 0))];
@@ -525,6 +570,10 @@ export class ReportService extends ReportDocumentService {  async createBillPdf(
     const s = this.db.getCommissionSettlement(Number(settlementId));
     const org = this.org();
     const items = s.items || [];
+    const deductions: any[] = [];
+    if (s.adjustment_amount > 0) deductions.push(['Less: commission taken back on cancelled bills', -s.adjustment_amount]);
+    if (s.tds_amount > 0) deductions.push([`Less: TDS (${s.tds_percent}%)`, -s.tds_amount]);
+    if (deductions.length) deductions.push(['NET PAID', s.amount]);
     const meta = [
       [{ text: 'Settlement No', bold: true }, s.settlement_no || '-', { text: 'Date', bold: true }, this.fmtDate(s.settlement_date) ],
       [{ text: 'Consultant', bold: true }, s.consultant_name || '-', { text: 'Clinic', bold: true }, s.consultant_clinic || '-' ],
@@ -553,16 +602,17 @@ export class ReportService extends ReportDocumentService {  async createBillPdf(
         { text: this.money(it.amount), alignment: 'right' }
       ]),
       [
-        { text: 'TOTAL', bold: true, colSpan: 7 }, '', '', '', '', '', '',
-        { text: this.money(s.amount), bold: true, alignment: 'right' }
-      ]
+        { text: deductions.length ? 'COMMISSION' : 'TOTAL', bold: true, colSpan: 7 }, '', '', '', '', '', '',
+        { text: this.money(deductions.length ? s.gross_amount : s.amount), bold: true, alignment: 'right' }
+      ],
+      ...deductions.map(([label, value]: any) => [{ text: label, bold: label === 'NET PAID', colSpan: 7 }, '', '', '', '', '', '', { text: this.money(value), bold: label === 'NET PAID', alignment: 'right' }])
     ];
     const content: any[] = [
       { text: org.name, bold: true, fontSize: 18, alignment: 'center' },
       { text: org.address, alignment: 'center', fontSize: 9, margin: [0, 0, 0, 8] },
-      { text: 'COMMISSION SETTLEMENT VOUCHER', bold: true, alignment: 'center', fontSize: 13, margin: [0, 2, 0, 12] },
+      { text: s.status === 'VOID' ? 'COMMISSION SETTLEMENT VOUCHER (VOID)' : 'COMMISSION SETTLEMENT VOUCHER', bold: true, alignment: 'center', fontSize: 13, margin: [0, 2, 0, 12] },
       { table: { widths: [90, '*', 70, '*'], body: meta }, layout: 'noBorders', margin: [0, 0, 0, 12] },
-      { table: { headerRows: 1, widths: [22, 70, 55, '*', '*', 90, 55, 65], body }, layout: 'lightHorizontalLines' }
+      { table: { headerRows: 1, widths: [14, 58, 72, '*', '*', 84, 50, 70], body }, layout: 'lightHorizontalLines' }
     ];
     if (String(s.notes || '').trim()) {
       content.push({ text: `Notes: ${s.notes}`, fontSize: 9, margin: [0, 12, 0, 0], color: '#444' });
@@ -607,7 +657,11 @@ export class ReportService extends ReportDocumentService {  async createBillPdf(
       ['Phone', s.consultant_phone || ''],
       ['Payment Mode', s.payment_mode || 'Cash'],
       ['Reference No', s.reference_no || ''],
-      ['Total Amount', +s.amount || 0],
+      ['Status', s.status || 'PAID'],
+      ['Commission', +(s.gross_amount || s.amount) || 0],
+      ['Taken Back', +s.adjustment_amount || 0],
+      ['TDS', +s.tds_amount || 0],
+      ['Net Paid', +s.amount || 0],
       ['Item Count', (s.items || []).length],
       ['Notes', s.notes || '']
     ].forEach(([field, value]) => summary.addRow({ field, value }));
@@ -628,7 +682,7 @@ export class ReportService extends ReportDocumentService {  async createBillPdf(
       { header: 'Commission', key: 'amount', width: 12 }
     ];
     (s.items || []).forEach((it: any) => lines.addRow(it));
-    lines.addRow({ patient_name: 'TOTAL', amount: +s.amount || 0 });
+    lines.addRow({ patient_name: 'TOTAL', amount: +(s.gross_amount || s.amount) || 0 });
 
     const safeNo = String(s.settlement_no || settlementId).replace(/[^\w.-]+/g, '_');
     const file = path.join(this.db.reportsDir, `commission-settlement-${safeNo}-${Date.now()}.xlsx`);
