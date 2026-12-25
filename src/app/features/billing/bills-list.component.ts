@@ -21,8 +21,11 @@ export interface BillRow {
   cancelled: boolean; cancel_reason: string; state: 'paid' | 'part' | 'none' | 'over' | 'cancelled';
 }
 type RangeId = keyof ReturnType<typeof dateRangePresets>;
-type Filters = { referrer: string; pay: string; mode: string; status: string; test: string };
-const NO_FILTERS: Filters = { referrer: '', pay: '', mode: '', status: '', test: '' };
+type FilterKey = 'referrer' | 'pay' | 'mode' | 'status' | 'test';
+/** Several choices per filter; a bill matches when it has any of them. */
+type Filters = Record<FilterKey, string[]>;
+const NO_FILTERS: Filters = { referrer: [], pay: [], mode: [], status: [], test: [] };
+const FILTER_KEYS = Object.keys(NO_FILTERS) as FilterKey[];
 const STATE_KEY = 'bills-list';
 const MAX_TICKS = 100;
 
@@ -62,10 +65,6 @@ export class BillsListComponent implements OnInit {
     from: new FormControl(dateRangePresets().today.from, { nonNullable: true }), to: new FormControl(dateRangePresets().today.to, { nonNullable: true }),
     field: new FormControl('ALL', { nonNullable: true }), q: new FormControl('', { nonNullable: true }), size: new FormControl(25, { nonNullable: true })
   });
-  readonly filterForm = new FormGroup({
-    referrer: new FormControl('', { nonNullable: true }), pay: new FormControl('', { nonNullable: true }), mode: new FormControl('', { nonNullable: true }),
-    status: new FormControl('', { nonNullable: true }), test: new FormControl('', { nonNullable: true })
-  });
   readonly cancelForm = new FormGroup({
     reason: new FormControl('', { nonNullable: true }), refund_amount: new FormControl(0, { nonNullable: true }), refund_mode: new FormControl('', { nonNullable: true })
   });
@@ -76,7 +75,7 @@ export class BillsListComponent implements OnInit {
   pages = signal(1);
   kpis = signal<Record<string, number>>({});
   totals = signal({ total: 0, paid: 0, due: 0 });
-  options = signal<{ referrers: Array<{ id: number; name: string }>; modes: string[] }>({ referrers: [], modes: [] });
+  options = signal<{ referrers: Array<{ id: number; name: string }>; modes: string[]; tests: string[] }>({ referrers: [], modes: [], tests: [] });
   busy = signal(false);
   error = signal('');
   /** What is being made (PDF, Excel…), shown while it runs. */
@@ -88,6 +87,27 @@ export class BillsListComponent implements OnInit {
   openId = signal(0);
   ticked = signal<Set<number>>(new Set());
   filtersOpen = signal(false);
+  /** Choices in the open filter window, used only after Apply. */
+  draft = signal<Filters>({ ...NO_FILTERS });
+  filterText = signal<Partial<Record<FilterKey, string>>>({});
+  draftCount = computed(() => FILTER_KEYS.reduce((n, k) => n + this.draft()[k].length, 0));
+  filterGroups = computed(() => {
+    const o = this.options(), draft = this.draft(), text = this.filterText();
+    const group = (key: FilterKey, label: string, values: string[], search = '') => {
+      const all = [...draft[key].filter(v => !values.includes(v)), ...values].map(value => ({ value, label: this.choiceLabel(key, value) }));
+      const q = (text[key] || '').trim().toLowerCase();
+      const items = q ? all.filter(x => x.label.toLowerCase().includes(q)) : all;
+      if (key === 'test' && q && !values.some(v => v.toLowerCase() === q) && !items.some(x => x.value === `has:${q}`)) items.unshift({ value: `has:${q}`, label: this.choiceLabel(key, `has:${q}`) });
+      return { key, label, search, items, picked: draft[key].length };
+    };
+    return [
+      group('pay', 'Payment', this.payStates.map(p => p.value)),
+      group('mode', 'Paid by', o.modes),
+      group('status', 'Bill status', ['ACTIVE', 'CANCELLED']),
+      group('referrer', 'Referred by', ['NONE', ...o.referrers.map(r => String(r.id))], 'Find a referrer'),
+      group('test', 'Has a test or profile', o.tests || [], 'Find a test, or type part of a name')
+    ];
+  });
   printRow = signal<BillRow | null>(null);
   cancelRow = signal<BillRow | null>(null);
   cancelling = signal(false);
@@ -108,24 +128,23 @@ export class BillsListComponent implements OnInit {
     ];
   });
   chips = computed(() => {
-    const f = this.filters(), out: Array<{ key: string; label: string }> = [];
+    const f = this.filters(), out: Array<{ key: 'card' | FilterKey; value: string; label: string }> = [];
     const card = ({ active: 'Not cancelled', paid: 'Fully paid', due: 'With due', discount: 'With discount', cancelled: 'Cancelled', refunded: 'Refunded' } as Record<string, string>)[this.card()];
-    if (card) out.push({ key: 'card', label: card });
-    if (f.referrer) out.push({ key: 'referrer', label: f.referrer === 'NONE' ? 'Walk-in' : `By: ${this.options().referrers.find(c => String(c.id) === f.referrer)?.name || 'chosen consultant'}` });
-    if (f.pay) out.push({ key: 'pay', label: this.payStates.find(p => p.value === f.pay)?.label || f.pay });
-    if (f.mode) out.push({ key: 'mode', label: `Paid by ${f.mode}` });
-    if (f.status) out.push({ key: 'status', label: f.status === 'CANCELLED' ? 'Cancelled only' : 'Not cancelled' });
-    if (f.test) out.push({ key: 'test', label: `Has: ${f.test}` });
+    if (card) out.push({ key: 'card', value: '', label: card });
+    const before: Partial<Record<FilterKey, string>> = { referrer: 'By: ', mode: 'Paid by ', test: 'Has: ' };
+    for (const key of ['referrer', 'pay', 'mode', 'status', 'test'] as FilterKey[]) for (const value of f[key])
+      out.push({ key, value, label: value === 'NONE' ? 'Walk-in' : `${before[key] || ''}${this.choiceLabel(key, value)}` });
     return out;
   });
-  filterCount = computed(() => Object.values(this.filters()).filter(Boolean).length);
+  filterCount = computed(() => FILTER_KEYS.reduce((n, k) => n + this.filters()[k].length, 0));
   pageTicked = computed(() => this.rows().length > 0 && this.rows().every(r => this.ticked().has(r.id)));
 
   ngOnInit() {
     const saved = loadPageListState<any>(STATE_KEY);
     if (saved) {
       this.form.patchValue(saved['form'] || {}, { emitEvent: false });
-      this.filters.set({ ...NO_FILTERS, ...saved['filters'] });
+      const was = saved['filters'] || {};
+      this.filters.set(Object.fromEntries(FILTER_KEYS.map(k => [k, Array.isArray(was[k]) ? was[k].map(String) : []])) as Filters);
       this.card.set(saved['card'] || '');
       if (saved['sort']) this.sort.set(saved['sort']);
       this.page.set(saved.page || 0);
@@ -159,7 +178,7 @@ export class BillsListComponent implements OnInit {
       this.pages.set(res?.pages || 1);
       this.kpis.set(res?.kpis || {});
       this.totals.set(res?.shownTotals || { total: 0, paid: 0, due: 0 });
-      this.options.set(res?.options || { referrers: [], modes: [] });
+      this.options.set(res?.options || { referrers: [], modes: [], tests: [] });
       if (!this.rows().some(r => r.id === this.selectedId())) { this.selectedId.set(0); this.openId.set(0); }
       savePageListState(STATE_KEY, { form: v, filters: this.filters(), card: this.card(), sort: this.sort(), page: this.page() });
     } catch (e) {
@@ -175,9 +194,30 @@ export class BillsListComponent implements OnInit {
   rangeOn(id: RangeId) { return matchesDateRange(this.form.controls.from.value, this.form.controls.to.value, dateRangePresets()[id]); }
   rangeLabel() { const from = this.dateOf(this.form.controls.from.value), to = this.dateOf(this.form.controls.to.value); return from === to ? from : `${from} – ${to}`; }
   pickCard(id: string) { this.card.set(this.card() === id ? '' : id); this.reload(); }
-  openFilters() { this.filterForm.reset(this.filters()); this.filtersOpen.set(true); }
-  applyFilters() { this.filters.set({ ...this.filterForm.getRawValue(), test: this.filterForm.controls.test.value.trim() }); this.filtersOpen.set(false); this.reload(); }
-  dropChip(key: string) { if (key === 'card') this.card.set(''); else this.filters.update(f => ({ ...f, [key]: '' })); this.reload(); }
+  openFilters() { this.draft.set({ ...this.filters() }); this.filterText.set({}); this.filtersOpen.set(true); }
+  applyFilters() { this.filters.set({ ...this.draft() }); this.filtersOpen.set(false); this.reload(); }
+  clearDraft(key?: FilterKey) { this.draft.update(d => key ? { ...d, [key]: [] } : { ...NO_FILTERS }); }
+  findChoice(key: FilterKey, text: string) { this.filterText.update(t => ({ ...t, [key]: text })); }
+  toggleChoice(key: FilterKey, value: string) { this.draft.update(d => ({ ...d, [key]: d[key].includes(value) ? d[key].filter(v => v !== value) : [...d[key], value] })); }
+  /** Enter in a find box ticks the first match; in an empty box it applies the filters. */
+  pickFirst(event: Event, group: { key: FilterKey; items: Array<{ value: string }> }) {
+    if (!(this.filterText()[group.key] || '').trim()) return;
+    event.preventDefault();
+    const first = group.items[0];
+    if (first && !this.draft()[group.key].includes(first.value)) this.toggleChoice(group.key, first.value);
+    this.findChoice(group.key, '');
+  }
+  private choiceLabel(key: FilterKey, value: string): string {
+    if (key === 'referrer') return value === 'NONE' ? 'Walk-in (no referrer)' : this.options().referrers.find(c => String(c.id) === value)?.name || 'Chosen referrer';
+    if (key === 'pay') return this.payStates.find(p => p.value === value)?.label || value;
+    if (key === 'status') return value === 'CANCELLED' ? 'Cancelled' : 'Not cancelled';
+    return value.startsWith('has:') ? `Any with “${value.slice(4)}”` : value;
+  }
+    dropChip(chip: { key: 'card' | FilterKey; value: string }) {
+    const key = chip.key;
+    if (key === 'card') this.card.set(''); else this.filters.update(f => ({ ...f, [key]: f[key].filter(v => v !== chip.value) }));
+    this.reload();
+  }
   narrowed() { return !!this.chips().length || !!this.form.controls.q.value.trim(); }
   clearAll() { this.filters.set({ ...NO_FILTERS }); this.card.set(''); this.form.controls.q.setValue('', { emitEvent: false }); this.reload(); }
   sortBy(key: string) {
@@ -190,6 +230,8 @@ export class BillsListComponent implements OnInit {
 
   // Rows
   byId = (_: number, r: BillRow) => r.id;
+  byKey = (_: number, g: { key: string }) => g.key;
+  byValue = (_: number, o: { value: string }) => o.value;
   money(v: number) { return (Number(v) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   dateOf(v: string) { return DateTimeSettingsService.date(v); }
   timeOf(v: string) { return DateTimeSettingsService.time(v); }

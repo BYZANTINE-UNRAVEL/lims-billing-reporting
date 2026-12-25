@@ -1027,7 +1027,10 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
     const everything = this.billRegisterRows(f);
     const q = String(f.q || '').trim().toLowerCase();
     const digits = q.replace(/\D/g, '');
-    const test = String(f.test || '').trim().toLowerCase();
+    // Each filter takes several choices: any of them matches. "has:cbc" under tests means part of the name.
+    const chosen = (v:any) => (Array.isArray(v) ? v : [v]).map(x => String(x ?? '').trim()).filter(Boolean);
+    const any = (v:any, match:(x:string) => boolean) => { const list = chosen(v); return !list.length || list.some(match); };
+    const isTest = (name:string, want:string) => want.startsWith('has:') ? name.toLowerCase().includes(want.slice(4).trim().toLowerCase()) : name === want;
     const fields:Record<string, (r:any) => boolean> = {
       NAME: r => r.patient.toLowerCase().includes(q),
       BILL_NO: r => String(r.bill_no).toLowerCase().includes(q),
@@ -1036,11 +1039,11 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
     };
     const found = fields[String(f.field || '').toUpperCase()] || ((r:any) => [r.bill_no, r.patient, r.patient_no, r.mobile, r.referrer, ...r.tests].join(' ').toLowerCase().includes(q));
     const matching = everything.filter(r => (!q || found(r))
-      && (!f.referrer || (f.referrer === 'NONE' ? !r.consultant_id : r.consultant_id === Number(f.referrer)))
-      && (!f.pay || r.state === f.pay)
-      && (!f.mode || r.modes.includes(f.mode))
-      && (!f.status || (f.status === 'CANCELLED') === r.cancelled)
-      && (!test || r.tests.some((t:string) => t.toLowerCase().includes(test))));
+      && any(f.referrer, x => x === 'NONE' ? !r.consultant_id : r.consultant_id === Number(x))
+      && any(f.pay, x => r.state === x)
+      && any(f.mode, x => r.modes.includes(x))
+      && any(f.status, x => (x === 'CANCELLED') === r.cancelled)
+      && any(f.test, x => r.tests.some((t:string) => isTest(t, x))));
     const cards:Record<string, (r:any) => boolean> = {
       active: r => !r.cancelled, paid: r => r.state === 'paid', due: r => r.due > 0, cancelled: r => r.cancelled,
       refunded: r => r.refund > 0, discount: r => !r.cancelled && r.discount > 0
@@ -1071,7 +1074,8 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
       shownTotals: { total: sum(shown, 'total'), paid: sum(shown, 'paid'), due: sum(shown, 'due') },
       options: {
         referrers: [...new Map(everything.filter(r => r.consultant_id).map(r => [r.consultant_id, { id: r.consultant_id, name: r.referrer }])).values()].sort((a, b) => a.name.localeCompare(b.name)),
-        modes: [...new Set(everything.flatMap(r => r.modes))].sort()
+        modes: [...new Set(everything.flatMap(r => r.modes))].sort(),
+        tests: [...new Set(everything.flatMap(r => r.tests as string[]))].sort((a, b) => a.localeCompare(b))
       }
     };
   }

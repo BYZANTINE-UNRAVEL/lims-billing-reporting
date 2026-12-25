@@ -55,7 +55,7 @@
   </div>
 
   <div class="bl-chips" *ngIf="chips().length">
-    <button type="button" class="bl-fchip" *ngFor="let c of chips()" (click)="dropChip(c.key)" [attr.aria-label]="'Remove ' + c.label">{{ c.label }} <span aria-hidden="true">✕</span></button>
+    <button type="button" class="bl-fchip" *ngFor="let c of chips()" (click)="dropChip(c)" [attr.aria-label]="'Remove ' + c.label">{{ c.label }} <span aria-hidden="true">✕</span></button>
     <button type="button" class="bl-link" (click)="clearAll()">Clear all</button>
   </div>
   <p class="bl-error" *ngIf="error()" role="alert">{{ error() }}</p>
@@ -171,23 +171,22 @@
 </section>
 
 <div class="modal-backdrop" *ngIf="filtersOpen()" (click)="filtersOpen.set(false)">
-  <form class="bl-dlg wide-dlg" role="dialog" aria-label="Filter bills" [formGroup]="filterForm" (ngSubmit)="applyFilters()" (click)="$event.stopPropagation()" data-testid="bills-filters">
+  <form class="bl-dlg wide-dlg" role="dialog" aria-label="Filter bills" (submit)="$event.preventDefault(); applyFilters()" (click)="$event.stopPropagation()" data-testid="bills-filters">
     <header class="bl-dlg-bar">
       <div><b>Filter bills</b><small>{{ rangeLabel() }}</small></div>
-      <button class="bl-act" type="button" (click)="filterForm.reset()">Clear</button>
+      <button class="bl-act" type="button" (click)="clearDraft()" [disabled]="!draftCount()">Clear all</button>
       <button class="bl-act" type="button" (click)="filtersOpen.set(false)">Close</button>
-      <button class="bl-act primary" type="submit">Apply</button>
+      <button class="bl-act primary" type="submit">Apply{{ draftCount() ? ' (' + draftCount() + ')' : '' }}</button>
     </header>
-    <div class="bl-dlg-body bl-fgrid">
-      <label><span>Referred by</span><select formControlName="referrer">
-        <option value="">Anyone</option><option value="NONE">Walk-in (no consultant)</option><option *ngFor="let c of options().referrers" [value]="c.id">{{ c.name }}</option></select></label>
-      <label><span>Payment</span><select formControlName="pay">
-        <option value="">Any</option><option *ngFor="let p of payStates" [value]="p.value">{{ p.label }}</option></select></label>
-      <label><span>Paid by</span><select formControlName="mode">
-        <option value="">Any mode</option><option *ngFor="let m of options().modes" [value]="m">{{ m }}</option></select></label>
-      <label><span>Bill status</span><select formControlName="status">
-        <option value="">All bills</option><option value="ACTIVE">Not cancelled</option><option value="CANCELLED">Cancelled only</option></select></label>
-      <label class="wide"><span>Has a test or profile</span><input formControlName="test" placeholder="e.g. CBC, lipid" autocomplete="off"></label>
+    <div class="bl-dlg-body bl-fgroups">
+      <section class="bl-fgroup" *ngFor="let g of filterGroups(); trackBy: byKey" [class.long]="g.search" [attr.data-filter]="g.key" role="group" [attr.aria-label]="g.label">
+        <header><b>{{ g.label }}</b><small>{{ g.picked ? g.picked + ' picked' : 'Any' }}</small><button type="button" class="bl-link" *ngIf="g.picked" (click)="clearDraft(g.key)">Clear</button></header>
+        <input *ngIf="g.search" type="search" [value]="filterText()[g.key] || ''" (input)="findChoice(g.key, $any($event.target).value)" (keydown.enter)="pickFirst($event, g)" [placeholder]="g.search" [attr.aria-label]="g.search" autocomplete="off">
+        <div class="bl-fopts">
+          <label *ngFor="let o of g.items; trackBy: byValue" [class.on]="draft()[g.key].includes(o.value)"><input type="checkbox" [checked]="draft()[g.key].includes(o.value)" (change)="toggleChoice(g.key, o.value)"><span>{{ o.label }}</span></label>
+          <span class="bl-muted" *ngIf="!g.items.length">{{ g.search ? 'Nothing matches' : 'None on these dates' }}</span>
+        </div>
+      </section>
     </div>
   </form>
 </div>
