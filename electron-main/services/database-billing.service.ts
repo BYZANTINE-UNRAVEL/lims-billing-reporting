@@ -1062,6 +1062,12 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
     const size = [25, 50, 100].includes(Number(f.size)) ? Number(f.size) : 25;
     const pages = Math.max(1, Math.ceil(rows.length / size));
     const page = Math.min(Math.max(0, Math.floor(Number(f.page) || 0)), pages - 1);
+    // Filter choices: everything in use now, plus older names found on the bills of these dates.
+    const listed = f.all ? { referrers: [], tests: [] } : {
+      referrers: (this.db.prepare('SELECT id,name FROM consultants WHERE active=1').all() as any[]).map(c => ({ id: +c.id, name: String(c.name || '') })),
+      tests: (this.db.prepare(`SELECT COALESCE(NULLIF(TRIM(display_name),''),name) name FROM tests WHERE active=1 AND billable=1
+        UNION SELECT COALESCE(NULLIF(TRIM(display_name),''),name) FROM profiles WHERE active=1 AND billable=1`).all() as any[]).map(t => String(t.name || '').trim()).filter(Boolean)
+    };
     return {
       rows: f.all ? rows : rows.slice(page * size, page * size + size), count: rows.length, page, pages,
       kpis: {
@@ -1073,9 +1079,9 @@ export abstract class DatabaseBillingService extends DatabaseCoreService {  crea
       },
       shownTotals: { total: sum(shown, 'total'), paid: sum(shown, 'paid'), due: sum(shown, 'due') },
       options: {
-        referrers: [...new Map(everything.filter(r => r.consultant_id).map(r => [r.consultant_id, { id: r.consultant_id, name: r.referrer }])).values()].sort((a, b) => a.name.localeCompare(b.name)),
-        modes: [...new Set(everything.flatMap(r => r.modes))].sort(),
-        tests: [...new Set(everything.flatMap(r => r.tests as string[]))].sort((a, b) => a.localeCompare(b))
+        referrers: [...new Map([...listed.referrers, ...everything.filter(r => r.consultant_id).map(r => ({ id: r.consultant_id as number, name: r.referrer as string }))].map(r => [r.id, r])).values()].sort((a, b) => a.name.localeCompare(b.name)),
+        modes: [...new Set(['Cash', 'UPI', 'Card', 'Bank', ...everything.flatMap(r => r.modes as string[])])],
+        tests: [...new Set([...listed.tests, ...everything.flatMap(r => r.tests as string[])])].sort((a, b) => a.localeCompare(b))
       }
     };
   }

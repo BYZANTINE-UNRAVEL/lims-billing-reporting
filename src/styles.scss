@@ -2825,16 +2825,17 @@ body:not(.light) .pro-shell .topbar-live-clock {
   box-shadow: 18px 0 42px rgba(0,0,0,.28);
   z-index: 40;
 }
+/* Starts where the menu ends: keep the same as the .pro-shell .side widths. */
 .lims-shell.app:not(.side-collapsed) .modal-backdrop,
 .lims-shell.app:not(.side-collapsed) .pdf-backdrop,
 .lims-shell.app:not(.side-collapsed) .confirm-backdrop {
-  left: 280px;
+  left: 218px;
   width: auto;
 }
 .lims-shell.app.side-collapsed .modal-backdrop,
 .lims-shell.app.side-collapsed .pdf-backdrop,
 .lims-shell.app.side-collapsed .confirm-backdrop {
-  left: 84px;
+  left: 58px;
   width: auto;
 }
 @media (max-width: 900px) {

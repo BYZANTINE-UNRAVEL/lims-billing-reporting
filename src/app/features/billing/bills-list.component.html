@@ -184,7 +184,7 @@
         <input *ngIf="g.search" type="search" [value]="filterText()[g.key] || ''" (input)="findChoice(g.key, $any($event.target).value)" (keydown.enter)="pickFirst($event, g)" [placeholder]="g.search" [attr.aria-label]="g.search" autocomplete="off">
         <div class="bl-fopts">
           <label *ngFor="let o of g.items; trackBy: byValue" [class.on]="draft()[g.key].includes(o.value)"><input type="checkbox" [checked]="draft()[g.key].includes(o.value)" (change)="toggleChoice(g.key, o.value)"><span>{{ o.label }}</span></label>
-          <span class="bl-muted" *ngIf="!g.items.length">{{ g.search ? 'Nothing matches' : 'None on these dates' }}</span>
+          <span class="bl-muted" *ngIf="!g.items.length">{{ filterText()[g.key] ? 'Nothing matches' : 'Nothing to choose yet' }}</span>
         </div>
       </section>
     </div>
