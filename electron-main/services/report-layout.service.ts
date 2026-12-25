@@ -438,22 +438,41 @@ export abstract class ReportLayoutService extends ReportCoreService {
     const rightAlignRaw = String(this.reportSetting('report.simple.patientRightColumnAlignment', 'right') || 'right').toLowerCase();
     const rightColumnAlignment = rightAlignRaw === 'left' || rightAlignRaw === 'center' || rightAlignRaw === 'right' ? rightAlignRaw : 'right';
 
-    const buildSidePair = (row: any | undefined, gapMm: number) => {
-      const gapPt = Math.max(1, this.mmToPt(Math.max(0, gapMm), 1));
+    // Room for one side in points, from the design's page size, margins, padding and column percentages.
+    const mm = (key: string, max = 50, fallback = 0) => this.mmToPt(this.reportNumber(`report.simple.${key}`, fallback, 0, max), 0);
+    const pageMargins = this.reportPageMargins();
+    const blockWidth = this.reportPageSizePt().width - pageMargins[0] - pageMargins[2]
+      - mm('patientDetailsMarginLeftMm', 100) - mm('patientDetailsMarginRightMm', 100)
+      - mm('patientTableInnerPaddingLeftMm') - mm('patientTableInnerPaddingRightMm');
+    const sidePadding = this.mmToPt(this.reportNumber('report.simple.patientTablePaddingLeftMm', this.reportNumber('report.simple.patientDetailsPaddingLeftMm', 0, 0, 50), 0, 50), 0)
+      + this.mmToPt(this.reportNumber('report.simple.patientTablePaddingRightMm', this.reportNumber('report.simple.patientDetailsPaddingRightMm', 0, 0, 50), 0, 50), 0);
+    const sideWidth = (pct: number) => Math.max(20, blockWidth * pct / 100 - sidePadding - 2);
+    const labelWidth = (gapMm: number, room: number) => Math.min(Math.max(1, this.mmToPt(Math.max(0, gapMm), 1)), room * 0.7);
+    // The PDF library never makes a flexible column narrower than its longest word, so a word that may not fit
+    // gets a fixed width, which does break it. The estimate is on the wide side.
+    const longestWord = (row: any) => Math.max(0, ...String(row?.rawValue || '').split(/\s+/).map(word => Array.from(word)
+      .reduce((sum, ch) => sum + (/[a-z.,:;'()\/-]/.test(ch) ? 0.6 : /[A-Z0-9]/.test(ch) ? 0.75 : 1.2), 0))) * Number(row?.valueStyle?.fontSize || valueStyle.fontSize || 10);
+    const valueWidth = (row: any, gapMm: number, room: number, natural: string): any => {
+      const space = room - labelWidth(gapMm, room);
+      return longestWord(row) + Number(row?.valueStyle?.fontSize || 10) > space ? space : natural;
+    };
+
+    const buildSidePair = (row: any | undefined, gapMm: number, room: number) => {
+      const width = valueWidth(row, gapMm, room, '*');
+      const space = width === '*' ? ' ' : '\u00a0'; // keeps the colon beside a word that is broken
       const valueText = !row
         ? ''
-        : (showLabels ? `${colon}${colon ? ' ' : ''}${row.rawValue}`.trim() : row.rawValue);
+        : (showLabels ? `${colon}${colon ? space : ''}${row.rawValue}`.trim() : row.rawValue);
       return {
         columns: [
           {
-            width: gapPt,
+            width: labelWidth(gapMm, room),
             text: row?.label || '',
             ...(row?.labelStyle || labelStyle),
-            noWrap: true,
             fillColor: bg
           },
           {
-            width: '*',
+            width,
             text: valueText,
             ...(row?.valueStyle || valueStyle),
             fillColor: bg
@@ -464,15 +483,22 @@ export abstract class ReportLayoutService extends ReportCoreService {
       };
     };
 
-    const alignInColumn = (node: any, align: 'left' | 'center' | 'right') => {
-      if (align === 'center') {
-        return { columns: [{ text: '' }, node, { text: '' }], widths: ['*', 'auto', '*'], columnGap: 0 };
-      }
-      if (align === 'right') {
-        return { columns: [{ text: '' }, node], widths: ['*', 'auto'], columnGap: 0 };
-      }
-      return node;
+    // Right or centred: spacer, label and value are columns of the table itself, so the values of all rows line up
+    // and long ones wrap inside the page.
+    const splitRight = columns >= 2 && rightColumnAlignment !== 'left';
+    const leftRoom = sideWidth(leftColumnPct), rightRoom = sideWidth(rightColumnPct);
+    const longestRight = rows.filter((_, i) => i % 2 === 1).sort((a, b) => longestWord(b) - longestWord(a))[0];
+    const rightWidths = !splitRight ? [`${rightColumnPct.toFixed(3)}%`]
+      : ['*', labelWidth(rightLabelValueGapMm, rightRoom), valueWidth(longestRight, rightLabelValueGapMm, rightRoom, 'auto'), ...(rightColumnAlignment === 'center' ? ['*'] : [])];
+    const rightCells = (row: any | undefined) => {
+      const pair = buildSidePair(row, rightLabelValueGapMm, rightRoom);
+      if (!splitRight) return [{ stack: [pair], fillColor: bg }];
+      const cells: any[] = pair.columns.map(({ width, ...cell }: any) => ({ ...cell, margin: pair.margin }));
+      const spacer = { text: '', fillColor: bg };
+      return [spacer, ...cells, ...(rightColumnAlignment === 'center' ? [{ ...spacer }] : [])];
     };
+    const firstSide = 2, lastSide = firstSide + rightWidths.length - 1;
+    const insideRight = (line: number) => splitRight && line > firstSide && line <= lastSide;
 
     const tableRows: any[] = [];
     let widths: any[] = [];
@@ -482,16 +508,16 @@ export abstract class ReportLayoutService extends ReportCoreService {
       widths = [
         `${leftColumnPct.toFixed(3)}%`,
         `${columnGapPct.toFixed(3)}%`,
-        `${rightColumnPct.toFixed(3)}%`
+        ...rightWidths
       ];
       if (leftoverPct > 0.001) widths.push(`${leftoverPct.toFixed(3)}%`);
       for (let i = 0; i < rows.length; i += 2) {
         const left = rows[i];
         const right = rows[i + 1];
         const rowCells: any[] = [
-          { stack: [buildSidePair(left, leftLabelValueGapMm)], fillColor: bg },
+          { stack: [buildSidePair(left, leftLabelValueGapMm, leftRoom)], fillColor: bg },
           { text: '', fillColor: bg },
-          { stack: [alignInColumn(buildSidePair(right, rightLabelValueGapMm), rightColumnAlignment as 'left' | 'center' | 'right')], fillColor: bg }
+          ...rightCells(right)
         ];
         if (leftoverPct > 0.001) rowCells.push({ text: '', fillColor: bg });
         tableRows.push(rowCells);
@@ -499,7 +525,7 @@ export abstract class ReportLayoutService extends ReportCoreService {
     } else {
       widths = ['*'];
       for (const row of rows) {
-        tableRows.push([{ stack: [buildSidePair(row, leftLabelValueGapMm)], fillColor: bg }]);
+        tableRows.push([{ stack: [buildSidePair(row, leftLabelValueGapMm, sideWidth(100))], fillColor: bg }]);
       }
     }
     const outside = this.reportBool('report.simple.patientDetailsOutsideBorder', this.reportBool('report.simple.patientDetailsBorderEnabled', false));
@@ -532,10 +558,10 @@ export abstract class ReportLayoutService extends ReportCoreService {
       table: { widths, body: tableRows },
       layout: {
         hLineWidth: (i:number, node:any) => (innerH && i > 0 && i < node.table.body.length) ? lineWidth : 0,
-        vLineWidth: (i:number, node:any) => (innerV && i > 0 && i < node.table.widths.length) ? lineWidth : 0,
+        vLineWidth: (i:number, node:any) => (innerV && !insideRight(i) && i > 0 && i < node.table.widths.length) ? lineWidth : 0,
         hLineColor: () => lineColor, vLineColor: () => lineColor,
-        paddingLeft: () => this.mmToPt(tablePadLeft, 0),
-        paddingRight: () => this.mmToPt(tablePadRight, 0),
+        paddingLeft: (i:number) => insideRight(i) ? 0 : this.mmToPt(tablePadLeft, 0),
+        paddingRight: (i:number) => insideRight(i + 1) ? 0 : this.mmToPt(tablePadRight, 0),
         paddingTop: () => this.mmToPt(tablePadTop, 0),
         paddingBottom: () => this.mmToPt(tablePadBottom, 0)
       }

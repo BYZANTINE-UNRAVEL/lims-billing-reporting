@@ -129,6 +129,40 @@ export class ReportCoreService {
   }
 
   /**
+   * The header prints inside the space reserved at the top of each page, and pdfmake silently drops whatever does
+   * not fit. Lays the header out alone on a very tall page to get its real height, and returns the top margin the
+   * pages need: the design's own value when the header fits, more only when it does not.
+   */
+  protected reportTopMarginFor(doc: any, header: any): number {
+    const reserved = Number(doc.pageMargins[1]) || 0;
+    try {
+      if (!this.pdfPrinter) this.registerBundledReportFonts();
+      const page = this.reportPageSizePt();
+      const nodes: any[] = Array.isArray(header?.stack) ? header.stack : [];
+      let bottom = 0;
+      this.pdfPrinter.createPdfKitDocument({
+        pageSize: { width: page.width, height: 5000 },
+        pageMargins: [0, 0, 0, 0],
+        defaultStyle: { ...doc.defaultStyle, font: this.reportFont(doc.defaultStyle?.font || this.defaultReportFont || 'Roboto') },
+        styles: doc.styles,
+        content: [header, { id: 'lims-header-end', text: ' ', fontSize: 1 }],
+        pageBreakBefore: (node: any) => {
+          if (node?.id === 'lims-header-end') bottom = Number(node.startPosition?.top) || 0;
+          return false;
+        }
+      });
+      const lastMargin = nodes[nodes.length - 1]?.margin;
+      const spaceAfter = Array.isArray(lastMargin) ? Number(lastMargin[lastMargin.length === 2 ? 1 : 3]) || 0 : 0;
+      if (bottom - Math.max(0, spaceAfter) <= reserved) return reserved;
+      // The few extra points matter: a closing line that ends exactly at the limit is dropped too.
+      return Math.max(reserved, Math.min(bottom + 4, page.height * 0.6));
+    } catch (error) {
+      console.error('[report] could not measure the header; using the design height', error);
+      return reserved;
+    }
+  }
+
+  /**
    * pdfmake rewrites image nodes to $$pdfmake$$N during layout. If those ids leak into
    * a second createPdfKitDocument pass, Node tries to open them as files under cwd
    * (Program Files when installed) → ENOENT Invalid image.

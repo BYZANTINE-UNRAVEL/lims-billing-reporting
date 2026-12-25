@@ -89,7 +89,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
       patientName: this.formatPatientNameForReport(r),
       patientNo: this.safeText(r.patient_no, '-'),
       ageGender: [this.formatAgeForDisplay(r), this.safeText(r.gender, '')].filter(Boolean).join(' / ') || '-',
-      consultant: this.safeText(r.consultant_name || r.ref_by || r.referred_by, '-'),
+      consultant: this.safeText(r.consultant_name || r.ref_by || r.referred_by, 'Self'),
       specimenSummary,
       collectedOn: this.fmtPatientBlockDate(r.collected_at || r.collection_date || r.sample_collected_at || r.bill_date, 'collected'),
       reportedOn: this.fmtPatientBlockDate(this.reportReportedStamp(r), 'reported')
@@ -490,6 +490,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
       );
     }
 
+    const pageHeader = () => ({ margin:[this.reportPageMargins()[0], this.mmToPt(this.reportNumber('report.simple.marginTopMm', 15, 0, 100) + this.reportNumber('report.simple.headerMarginTopMm', 0, 0, 60),43), this.reportPageMargins()[2], 0], stack:this.buildReportHeaderBlock(r, computed) });
     const doc:any = {
       pageSize: this.reportPageSize(),
       pageOrientation: String(this.reportSetting('report.simple.orientation', 'portrait')) === 'landscape' ? 'landscape' : 'portrait',
@@ -501,7 +502,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
         return typeof paint === 'function' ? paint(currentPage, pageSize) : paint;
       },
       defaultStyle:{ font: this.reportDefaultFont(), fontSize:this.reportNumber('report.simple.defaultFontSize', 10, 5, 32), color:this.reportColor('report.simple.defaultColor', '#0f172a') },
-      header:(currentPage:number, pageCount:number)=> (coverImage && currentPage === 1) || options?.show_header === false ? {text:''} : ({ margin:[this.reportPageMargins()[0], this.mmToPt(this.reportNumber('report.simple.marginTopMm', 15, 0, 100) + this.reportNumber('report.simple.headerMarginTopMm', 0, 0, 60),43), this.reportPageMargins()[2], 0], stack:this.buildReportHeaderBlock(r, computed) }),
+      header:(currentPage:number, pageCount:number)=> (coverImage && currentPage === 1) || options?.show_header === false ? {text:''} : pageHeader(),
       footer:this.buildReportFooterBlock(!!coverImage, options),
       content,
       styles:{
@@ -535,6 +536,8 @@ export class ReportDocumentService extends ReportContentService {  async createR
         resultNormal:{...this.reportStyle('tableDataStyle',{fontSize:12,color:'#111111'}), fontSize:this.reportNumber('report.simple.resultFontSize',12,6,30)}
       }
     };
+
+    if (options?.show_header !== false) doc.pageMargins[1] = this.reportTopMarginFor(doc, pageHeader());
 
     let file: string;
     if (shouldExportPdf) {
