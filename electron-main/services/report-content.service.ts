@@ -649,6 +649,8 @@ export abstract class ReportContentService extends ReportLayoutService {  protec
       byDept.get(dept)!.push(item);
     }
     for (const rows of byDept.values()) {
+      // Tests that shared a Masters number and were moved in typing are set apart by 0.001; that order is already exact.
+      if (rows.some((x:any) => !Number.isInteger(+(x.report_order_override ?? x.priority ?? 0)))) continue;
       const dense = rows.filter(isDense);
       if (!dense.length) continue;
       dense.sort((a:any, b:any) =>

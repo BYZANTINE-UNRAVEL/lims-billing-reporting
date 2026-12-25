@@ -19,6 +19,7 @@ import { QuickBarcodeModalComponent } from './quick-barcode-modal.component';
 import { ReportTypingQueueComponent } from './report-typing-queue.component';
 import { ReportTypingEntryComponent } from './report-typing-entry.component';
 import { ReportFindTestComponent } from './report-find-test.component';
+import { distinctRanks, wholeRanks } from './row-drag';
 import { ReportTypingApproveComponent } from './report-typing-approve.component';
 import {
   normalizeHistoryChartLinksJson as normalizeHistoryChartLinksJsonUtil,
@@ -4161,21 +4162,19 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     const i = blocks.findIndex((b) => b.key === block.key);
     const j = i + delta;
     if (i < 0 || j < 0 || j >= blocks.length) return;
-    const a = blocks[i];
-    const b = blocks[j];
-    const orderA = +(a.order ?? 0);
-    const orderB = +(b.order ?? 0);
+    // Every department gets its own number, so departments that shared one can be moved too.
+    const ranks = wholeRanks(blocks.map((b) => +(b.order ?? 0)));
+    [blocks[i], blocks[j]] = [blocks[j], blocks[i]];
     const applyDeptOrder = (deptKey: string, order: number) => {
       for (const x of report.safeItems || []) {
-        if (String(x.department_name || '').trim().toLowerCase() !== deptKey) continue;
+        if ((String(x.department_name || '').trim() || 'General').toLowerCase() !== deptKey) continue;
         x.department_priority = order;
         x.department_order_override = order;
         x._departmentOrderOverridden = true;
         x.department_order_overridden = 1;
       }
     };
-    applyDeptOrder(a.key, orderB);
-    applyDeptOrder(b.key, orderA);
+    blocks.forEach((b, n) => applyDeptOrder(b.key, ranks[n]));
     this.syncSafeItemsOrder(report);
     this.refreshSelectedState(report);
   }
@@ -4200,7 +4199,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
   applySectionOrder(report: ReportVm, sections: ReportSection[]) {
     // Exchange card orders among the given sections only (same department in Quick Reporting).
     // Keeps singles card position customization within the department.
-    const rankValues = sections
+    const rankValues = wholeRanks(sections
       .map((section: ReportSection) => {
         const fromSection = +(section.order ?? Number.NaN);
         if (Number.isFinite(fromSection)) return this.cardWithinOrder(fromSection);
@@ -4208,8 +4207,7 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
           .map((x:any) => this.cardWithinOrder(x.group_order_override))
           .filter((n:number) => Number.isFinite(n));
         return vals.length ? Math.min(...vals) : 0;
-      })
-      .sort((a:number, b:number) => a - b);
+      }));
     sections.forEach((section, index)=>{
       const order = rankValues[index] ?? ((index + 1) * 10);
       section.order = order;
@@ -4259,69 +4257,10 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     report.safeItems = items;
   }
   moveItem(report: ReportVm, item:any, delta:number) {
-    if (this.quickReporting) {
-      const section = (report.safeSections || []).find((s: ReportSection) => (s.items || []).includes(item));
-      if (!section || !item?.test_id) return;
-      const arr = section.items;
-      // Only move among real tests — never swap with / rewrite INNER side-headers.
-      const testIndexes = arr
-        .map((x:any, idx:number) => (x?.test_id && !this.isInnerHeading(x) ? idx : -1))
-        .filter((idx:number) => idx >= 0);
-      const ti = testIndexes.findIndex((idx:number) => arr[idx] === item);
-      const tj = ti + delta;
-      if (ti < 0 || tj < 0 || tj >= testIndexes.length) return;
-      const i = testIndexes[ti];
-      const j = testIndexes[tj];
-      [arr[i], arr[j]] = [arr[j], arr[i]];
-      const sharedGroup = section.order != null && section.order !== ''
-        ? this.cardWithinOrder(section.order)
-        : this.cardWithinOrder(arr[0]?.group_order_override ?? 0);
-      const isProfileSection = section.kind === 'PROFILE';
-      const tests = testIndexes.map((idx:number) => arr[idx]);
-      // Singles: exchange Masters report_order. Profile tests: exchange layout priorities.
-      const rankValues = tests
-        .map((x:any) => {
-          if (isProfileSection || (+(x.source_profile_id || 0) || String(x.source_profile_name || '').trim())) {
-            const layout = +(x.master_profile_order ?? 0) || 0;
-            const cur = +(x.report_order_override ?? x.priority ?? 0) || 0;
-            return layout > 0 ? layout : cur;
-          }
-          const master = +(x.master_report_order ?? 0) || 0;
-          const cur = +(x.report_order_override ?? x.priority ?? 0) || 0;
-          return master > 0 ? master : cur;
-        })
-        .sort((a:number, b:number) => a - b);
-      tests.forEach((x:any, idx:number) => {
-        const next = rankValues[idx] ?? ((idx + 1) * 10);
-        x.report_order_override = next;
-        x.priority = next;
-        x._reportOrderOverridden = true;
-        x.report_order_overridden = 1;
-        x.group_order_override = sharedGroup;
-      });
-      // Keep INNER headers seated just before the next test (do not mark them overridden).
-      for (let k = 0; k < arr.length; k++) {
-        const row = arr[k];
-        if (!this.isInnerHeading(row)) continue;
-        row.group_order_override = sharedGroup;
-        let followOrder: number | null = null;
-        for (let n = k + 1; n < arr.length; n++) {
-          if (arr[n]?.test_id) {
-            followOrder = +(arr[n].report_order_override ?? arr[n].priority ?? 0);
-            break;
-          }
-        }
-        if (followOrder != null && Number.isFinite(followOrder)) {
-          row.report_order_override = followOrder - 0.0001;
-          row.priority = row.report_order_override;
-        }
-      }
-      this.syncSafeItemsOrder(report);
-      this.refreshSelectedState(report);
-      return;
-    }
-    if (!item?.test_id) return;
-    const arr = report.safeItems;
+    const section = (report.safeSections || []).find((s: ReportSection) => (s.items || []).includes(item));
+    if (!section || !item?.test_id) return;
+    const arr = section.items;
+    // Only move among real tests — never swap with / rewrite INNER side-headers.
     const testIndexes = arr
       .map((x:any, idx:number) => (x?.test_id && !this.isInnerHeading(x) ? idx : -1))
       .filter((idx:number) => idx >= 0);
@@ -4331,11 +4270,15 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
     const i = testIndexes[ti];
     const j = testIndexes[tj];
     [arr[i], arr[j]] = [arr[j], arr[i]];
+    const sharedGroup = section.order != null && section.order !== ''
+      ? this.cardWithinOrder(section.order)
+      : this.cardWithinOrder(arr[0]?.group_order_override ?? 0);
+    const isProfileSection = section.kind === 'PROFILE';
     const tests = testIndexes.map((idx:number) => arr[idx]);
-    const rankValues = tests
+    // Singles: exchange Masters report_order. Profile tests: exchange layout priorities.
+    const rankValues = distinctRanks(tests
       .map((x:any) => {
-        const inProfile = !!(+(x.source_profile_id || 0) || String(x.source_profile_name || '').trim());
-        if (inProfile) {
+        if (isProfileSection || (+(x.source_profile_id || 0) || String(x.source_profile_name || '').trim())) {
           const layout = +(x.master_profile_order ?? 0) || 0;
           const cur = +(x.report_order_override ?? x.priority ?? 0) || 0;
           return layout > 0 ? layout : cur;
@@ -4343,15 +4286,33 @@ export class ReportTypingPageComponent implements OnInit, OnDestroy {
         const master = +(x.master_report_order ?? 0) || 0;
         const cur = +(x.report_order_override ?? x.priority ?? 0) || 0;
         return master > 0 ? master : cur;
-      })
-      .sort((a:number, b:number) => a - b);
+      }));
     tests.forEach((x:any, idx:number) => {
       const next = rankValues[idx] ?? ((idx + 1) * 10);
       x.report_order_override = next;
       x.priority = next;
       x._reportOrderOverridden = true;
       x.report_order_overridden = 1;
+      if (this.quickReporting) x.group_order_override = sharedGroup;
     });
+    // Keep INNER headers seated just before the next test (do not mark them overridden).
+    for (let k = 0; k < arr.length; k++) {
+      const row = arr[k];
+      if (!this.isInnerHeading(row)) continue;
+      if (this.quickReporting) row.group_order_override = sharedGroup;
+      let followOrder: number | null = null;
+      for (let n = k + 1; n < arr.length; n++) {
+        if (arr[n]?.test_id) {
+          followOrder = +(arr[n].report_order_override ?? arr[n].priority ?? 0);
+          break;
+        }
+      }
+      if (followOrder != null && Number.isFinite(followOrder)) {
+        row.report_order_override = followOrder - 0.0001;
+        row.priority = row.report_order_override;
+      }
+    }
+    this.syncSafeItemsOrder(report);
     this.refreshSelectedState(report);
   }
   private setReportingModalOpen(open: boolean) {

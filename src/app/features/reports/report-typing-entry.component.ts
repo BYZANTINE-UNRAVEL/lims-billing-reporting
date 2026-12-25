@@ -4,6 +4,7 @@ import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { MatMenuModule } from '@angular/material/menu';
 import { OverlayModule } from '@angular/cdk/overlay';
 import { IconComponent } from '../../shared/icon.component';
+import { RowDrag, RowDragHooks, glow, slideLines } from './row-drag';
 import { NarrativeReportEditorComponent } from '../../shared/narrative-report-editor.component';
 
 @Component({
@@ -11,6 +12,7 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
   standalone: true,
   imports: [CommonModule, IconComponent, FormsModule, ReactiveFormsModule, MatMenuModule, OverlayModule, NarrativeReportEditorComponent],
   template: `
+                <div class="entry-shell">
                 <div class="tool-row">
                   <label class="plain-check"><input type="checkbox" [checked]="page.allEntrySelected(report)" (change)="page.toggleEntrySelection(report, $any($event.target).checked)"><span>Select all tests for result entry</span></label>
                   <span>{{report.selectedCount}} selected · {{page.isQuickFinishedEdit(report) ? 'deselect to hide from finished PDF (values kept)' : 'deselect tests that will be typed later'}}</span>
@@ -116,9 +118,10 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                 </div>
 
                 <ng-container *ngFor="let block of (page.quickReporting ? report.safeDepartmentBlocks : [{ key: '_all', name: '', order: 0, sections: report.safeSections }]); trackBy: page.trackDepartmentBlock">
-                <div class="department-block" [class.flat-block]="!page.quickReporting">
+                <div class="department-block" [class.flat-block]="!page.quickReporting" [attr.data-dept-key]="block.key">
                   <div class="department-block-head" *ngIf="page.quickReporting">
-                    <div class="department-block-title">
+                    <div class="department-block-title" [class.can-drag]="canMoveDepartments()" [attr.title]="canMoveDepartments() ? 'Drag to move this department' : null" (pointerdown)="pressDepartment($event, block)" (mousedown)="holdCursor($event, canMoveDepartments())">
+                      <span class="row-grip" *ngIf="canMoveDepartments()" aria-hidden="true">⋮⋮</span>
                       <h3>{{block.name}}</h3>
                       <p>{{block.sections.length}} card{{block.sections.length === 1 ? '' : 's'}} · dept order {{block.order}}</p>
                     </div>
@@ -127,9 +130,9 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                       <button type="button" class="icon-mini" title="Move department down" (click)="page.moveDepartment(report, block, 1)" [disabled]="page.busy()">↓</button>
                     </div>
                   </div>
-                <div class="department-card profile-card" *ngFor="let section of block.sections; trackBy: page.trackSection" draggable="true" (dragstart)="page.startSectionDrag($event,section)" (dragover)="page.allowSectionDrop($event)" (drop)="page.dropSection(report, section)">
+                <div class="department-card profile-card" *ngFor="let section of block.sections; trackBy: page.trackSection" [attr.data-group-key]="section.key" [attr.draggable]="page.entryGridActive() ? null : 'true'" (dragstart)="page.startSectionDrag($event,section)" (dragover)="page.allowSectionDrop($event)" (drop)="page.dropSection(report, section)">
                   <div class="department-head profile-head compact-report-head">
-                    <div class="profile-title"><span class="drag profile-drag" [title]="page.quickReporting ? 'Drag card to reorder within this department (profiles and singles)' : 'Drag profile/test card to change report order'">⋮⋮</span><label class="compact-group-check"><input type="checkbox" [checked]="page.sectionAllSelected(section)" [indeterminate]="page.sectionPartiallySelected(section)" (change)="page.toggleSectionSelection(report, section, $any($event.target).checked)"><span></span></label><div><h4>{{section.name}}</h4><p>{{page.sectionKindLabel(section)}} · {{page.sectionSelectedCount(section)}}/{{section.itemCount}} selected · {{section.entered}}/{{section.itemCount}} entered</p></div></div>
+                    <div class="profile-title" [class.can-drag]="canMoveGroups(block)" (pointerdown)="pressGroup($event, block, section)" (mousedown)="holdCursor($event, canMoveGroups(block))"><span class="drag profile-drag" [class.row-grip]="canMoveGroups(block)" [title]="page.quickReporting ? 'Drag card to reorder within this department (profiles and singles)' : 'Drag profile/test card to change report order'">⋮⋮</span><label class="compact-group-check"><input type="checkbox" [checked]="page.sectionAllSelected(section)" [indeterminate]="page.sectionPartiallySelected(section)" (change)="page.toggleSectionSelection(report, section, $any($event.target).checked)"><span></span></label><div><h4>{{section.name}}</h4><p>{{page.sectionKindLabel(section)}} · {{page.sectionSelectedCount(section)}}/{{section.itemCount}} selected · {{section.entered}}/{{section.itemCount}} entered</p></div></div>
                     <div class="profile-actions">
                       <label class="dept-order-field" *ngIf="page.quickReporting" title="Card print order within this department (lower prints first). Singles and profiles in the same department can be repositioned.">
                         <span>Order</span>
@@ -148,11 +151,11 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                   <div class="result-row compact-result-row" *ngIf="!page.isInnerHeading(x)" [attr.data-entry-key]="page.trackItem(0,x)" [class.off]="x.selected_for_entry===false" [class.highlight]="page.truthy(x.highlight_parameter)" [class.result-picker-open]="page.isOptionPanelOpen(report,x) || page.isSearchPanelOpen(report,x)">
                     <label class="compact-test-check" [title]="x.selected_for_entry===false ? (page.isQuickFinishedEdit(report) ? 'Excluded from finished PDF (values kept unless Return to Pending is on)' : 'Type later') : (page.isQuickFinishedEdit(report) ? 'Included in finished PDF' : 'Selected for entry')"><input type="checkbox" [formControl]="page.itemFieldControl(report,x,'selected_for_entry','selection')"><span></span></label>
                     <div class="order-actions" title="Test position override inside this card">
-                      <span class="drag">⋮⋮</span>
+                      <span class="drag" [class.row-grip]="canMoveTests(section)" (pointerdown)="pressTest($event, section, x)" (mousedown)="holdCursor($event, canMoveTests(section))" [attr.title]="canMoveTests(section) ? 'Drag to move this test' : null">⋮⋮</span>
                       <button type="button" class="icon-mini" title="Move test up" (click)="page.moveItem(report,x,-1)" [disabled]="page.busy()">↑</button>
                       <button type="button" class="icon-mini" title="Move test down" (click)="page.moveItem(report,x,1)" [disabled]="page.busy()">↓</button>
                     </div>
-                    <div class="result-name"><b>{{x.test_name}}</b><small *ngIf="!page.quickReporting">{{x.department_name || section.name}}</small><small *ngIf="page.quickReporting && section.kind === 'SINGLE'">{{section.department || x.department_name}}</small><small *ngIf="page.quickReporting && section.kind === 'PROFILE'">{{section.department || x.department_name}}</small><small class="sample-id-line" *ngIf="page.sampleIdLabel(x)">Sample: {{page.sampleIdLabel(x)}}</small><div class="badges"><span *ngIf="page.truthy(x.highlight_parameter)">Highlight</span><span *ngIf="x.has_formula || x.formula_expression">Calculated</span><span *ngIf="page.isOutsourceItem(x)">Outsource</span><span *ngIf="x.internal_check_required">Internal check</span><span *ngIf="x.recheck_mode && x.recheck_mode !== 'NONE'">Recheck {{x.recheck_mode}}</span></div></div>
+                    <div class="result-name" [class.can-drag]="canMoveTests(section)" (pointerdown)="pressTest($event, section, x)" (mousedown)="holdCursor($event, canMoveTests(section))"><b [attr.title]="canMoveTests(section) ? 'Drag to move this test' : null">{{x.test_name}}</b><small *ngIf="!page.quickReporting">{{x.department_name || section.name}}</small><small *ngIf="page.quickReporting && section.kind === 'SINGLE'">{{section.department || x.department_name}}</small><small *ngIf="page.quickReporting && section.kind === 'PROFILE'">{{section.department || x.department_name}}</small><small class="sample-id-line" *ngIf="page.sampleIdLabel(x)">Sample: {{page.sampleIdLabel(x)}}</small><div class="badges"><span *ngIf="page.truthy(x.highlight_parameter)">Highlight</span><span *ngIf="x.has_formula || x.formula_expression">Calculated</span><span *ngIf="page.isOutsourceItem(x)">Outsource</span><span *ngIf="x.internal_check_required">Internal check</span><span *ngIf="x.recheck_mode && x.recheck_mode !== 'NONE'">Recheck {{x.recheck_mode}}</span></div></div>
                     <div class="result-editor">
                       <span class="calc-slot">
                         <button class="icon-mini calc left-calc" *ngIf="x.has_formula || x.formula_expression" type="button" title="Calculate result" (click)="page.calculateItem(report,x)" [disabled]="page.busy()">∑</button>
@@ -322,6 +325,7 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
                   <button class="btn primary" *ngIf="!page.quickReporting" type="button" data-shortcut="finish" (click)="page.submitForApproval()" [disabled]="page.busy() || !report.selectedCount"><app-icon name="check"></app-icon>Submit for Approval<kbd>Ctrl Enter</kbd></button>
                   <button class="btn primary" *ngIf="page.quickReporting" type="button" data-shortcut="finish" (click)="page.quickFinishSelected()" [disabled]="page.busy() || !report.selectedCount"><app-icon name="check"></app-icon>{{page.quickFinishButtonLabel(report)}}<kbd>Ctrl Enter</kbd></button>
                 </div>
+                </div>
   `,
   styleUrls: ['./report-typing-page.component.scss'],
   styles: [`
@@ -383,6 +387,18 @@ import { NarrativeReportEditorComponent } from '../../shared/narrative-report-ed
     :host-context(.entry-grid) .rt-chips-wrap:not(.chips-closed):focus-within .rt-chips { display: flex; }
     :host-context(.entry-grid) .rt-control.has-chips .rt-flag-mark, :host-context(.entry-grid) .rt-control.has-chips .rt-history-btn { top: 50%; bottom: auto; transform: translateY(-50%); }
     :host-context(.entry-grid) .button-row { position: sticky; bottom: 0; z-index: 20; align-items: center; margin: 8px -16px 0; padding: 8px 16px; background: var(--panel); border-top: 1px solid var(--border); }
+    /* Dragging (Grid): by the name or heading with the mouse, by the dots also with a finger. */
+    .can-drag, .row-grip { cursor: grab; user-select: none; }
+    .row-grip { touch-action: none; }
+    .department-block-title.can-drag { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; align-items: center; }
+    .department-block-title .row-grip { grid-row: 1 / 3; color: var(--muted); }
+    .row-grip:hover { color: var(--accent); }
+    .entry-shell.dragging, .entry-shell.dragging * { cursor: grabbing !important; }
+    .entry-shell.dragging .order-actions { visibility: hidden !important; }
+    .entry-shell.dragging .row-dragging.row-dragging.row-dragging { position: relative; z-index: 12; box-shadow: 0 0 0 1px var(--accent), 0 6px 16px rgba(0, 0, 0, .22) !important; background: linear-gradient(var(--accent-soft), var(--accent-soft)), linear-gradient(var(--panel), var(--panel)), var(--bg) !important; }
+    /* While a card or department is dragged, the list folds to headings. Hidden by position, not display, so the cursor stays in its box. */
+    .folded-cards > .department-card, .folded-departments > .department-block { position: relative; overflow: hidden; }
+    .folded-cards > .department-card > :not(.department-head), .folded-departments > .department-block > :not(.department-block-head) { position: absolute !important; opacity: 0 !important; pointer-events: none !important; }
     .entry-left { margin-right: auto; color: var(--muted); font-size: 12px; font-weight: 800; }
   `]
 })
@@ -434,6 +450,8 @@ export class ReportTypingEntryComponent implements AfterViewInit, DoCheck, OnDes
   }
 
   ngOnDestroy() {
+    this.destroyed = true;
+    this.drag?.cancel();
     this.scroller?.removeEventListener('scroll', this.onScroll);
     this.scroller?.removeEventListener('focusin', this.onFocusIn);
     this.scroller?.removeEventListener('keydown', this.onKey, true);
@@ -530,6 +548,99 @@ export class ReportTypingEntryComponent implements AfterViewInit, DoCheck, OnDes
     this.glide = requestAnimationFrame(step);
   }
 
+  // ---------------------------------------------------------------- Dragging (Grid layout; Detailed keeps its arrows)
+  private drag: RowDrag | null = null;
+  private destroyed = false;
+
+  canMoveTests(section: any): boolean { return this.page.entryGridActive() && section.itemCount > 1; }
+  canMoveGroups(block: any): boolean { return this.page.entryGridActive() && (block.sections || []).length > 1; }
+  canMoveDepartments(): boolean { return this.page.entryGridActive() && this.page.quickReporting && (this.report?.safeDepartmentBlocks || []).length > 1; }
+
+  /** Pressing a name to drag it leaves the cursor in the box being typed. */
+  holdCursor(event: MouseEvent, movable: boolean) { if (movable && !this.isControl(event.target)) event.preventDefault(); }
+  private isControl(target: EventTarget | null): boolean { return !!(target as HTMLElement | null)?.closest?.('button, a, input, select, textarea, label'); }
+
+  pressTest(event: PointerEvent, section: any, item: any) {
+    if (this.canMoveTests(section)) this.press(event, '[data-entry-key]', (steps) => this.moveTest(item, steps));
+  }
+
+  pressGroup(event: PointerEvent, block: any, section: any) {
+    if (!this.canMoveGroups(block)) return;
+    this.press(event, '[data-group-key]', (steps, el) => this.dropped(el, steps, (step) => {
+      const now = (this.report.safeSections || []).find((s: any) => s.key === section.key);
+      if (now) this.page.moveSection(this.report, now, step);
+    }), 'folded-cards');
+  }
+
+  pressDepartment(event: PointerEvent, block: any) {
+    if (!this.canMoveDepartments()) return;
+    this.press(event, '[data-dept-key]', (steps, el) => this.dropped(el, steps, (step) => {
+      const now = (this.report.safeDepartmentBlocks || []).find((b: any) => b.key === block.key);
+      if (now) this.page.moveDepartment(this.report, now, step);
+    }), 'folded-departments');
+  }
+
+  /** Follow a press on a name or its dots; it becomes a drag once the pointer moves. */
+  private press(event: PointerEvent, line: string, ended: (steps: number, el: HTMLElement) => void, fold?: string) {
+    const target = event.target as HTMLElement;
+    // A finger on a name scrolls the list; it drags by the dots.
+    if (event.button !== 0 || !event.isPrimary || (event.pointerType !== 'mouse' && !target.closest('.row-grip')) || this.isControl(target)) return;
+    const el = target.closest<HTMLElement>(line), shell = el?.closest<HTMLElement>('.entry-shell'), scroller = this.scroller;
+    if (this.page.busy() || !el || !shell || !scroller) return;
+    this.drag?.cancel();
+    this.zone.runOutsideAngular(() => {
+      const hooks: RowDragHooks = {
+        scroller,
+        fold,
+        view: () => ({
+          top: scroller.querySelector('.entry-stick')?.getBoundingClientRect().bottom ?? 0,
+          bottom: scroller.querySelector('.button-row')?.getBoundingClientRect().top ?? window.innerHeight,
+        }),
+        started: () => {
+          cancelAnimationFrame(this.glide);
+          shell.classList.add('dragging');
+          this.zone.run(() => { this.page.resultOptionPanelKey = ''; this.cdr.detectChanges(); });
+        },
+        ended: (steps) => {
+          shell.classList.remove('dragging');
+          if (!this.destroyed) this.zone.run(() => ended(this.page.busy() ? 0 : steps, el));
+        },
+      };
+      this.drag = new RowDrag(event, el, hooks);
+    });
+  }
+
+  private dropped(el: HTMLElement, steps: number, one: (step: number) => void) {
+    for (let i = 0; i < Math.abs(steps); i++) one(Math.sign(steps));
+    this.cdr.detectChanges();
+    if (steps) glow(el);
+    this.queueUpdate();
+  }
+
+  /** Move a test by this many places in its card (0 slides it back), then put the cursor in its box with the options closed. */
+  private moveTest(item: any, steps: number) {
+    const key = this.page.trackItem(0, item);
+    const find = () => this.rows().find(row => row.dataset['entryKey'] === String(key));
+    const held = find();
+    if (!held) return;
+    slideLines(held, () => {
+      for (let i = 0; i < Math.abs(steps); i++) this.page.moveItem(this.report, item, Math.sign(steps));
+      this.cdr.detectChanges();
+    }, !!steps, () => this.queueUpdate());
+    if (!steps) return;
+    setTimeout(() => {
+      const row = find();
+      if (!row) return;
+      const field = row.querySelector<HTMLInputElement>('.rt-field:not([disabled])');
+      field?.focus({ preventScroll: true });
+      this.chipsClosedFor = key;
+      this.page.closeOptionPanel(this.report, item);
+      this.page.closeSearchPanel(this.report, item);
+      this.keepVisible(field || row);
+      this.cdr.markForCheck();
+    });
+  }
+
   /** Range and remarks stay on one line of text, as they do in the detailed layout. */
   pasteOneLine(event: ClipboardEvent) {
     const text = event.clipboardData?.getData('text/plain') || '';
@@ -553,7 +664,8 @@ export class ReportTypingEntryComponent implements AfterViewInit, DoCheck, OnDes
 
   private updateAbove() {
     const stick = this.scroller?.querySelector<HTMLElement>('.entry-stick');
-    if (!stick) return;
+    // While something is dragged the rows are out of their places; this runs again when it is dropped.
+    if (!stick || this.drag?.active) return;
     const edge = stick.getBoundingClientRect().bottom;
     const next = new Set<string>();
     for (const row of this.rows()) {
@@ -592,7 +704,7 @@ export class ReportTypingEntryComponent implements AfterViewInit, DoCheck, OnDes
   private showRow(row: HTMLElement) {
     const stick = this.scroller?.querySelector<HTMLElement>('.entry-stick');
     const foot = this.scroller?.querySelector<HTMLElement>('.button-row');
-    if (!this.scroller || !stick || !foot) return;
+    if (!this.scroller || !stick || !foot || this.drag?.active) return;
     const box = row.getBoundingClientRect();
     const top = stick.getBoundingClientRect().bottom + 4;
     // Leave room under the row for its option buttons.
