@@ -2909,19 +2909,50 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
     return this.listTests();
   }
 
+  /** Changes only the price or the Active switch from the Masters list; ranges, options, specimens and formula stay as they are. */
+  setMasterField(kind: 'test' | 'profile', x: any) {
+    if (kind === 'profile') this.ensureProfileBuilderSchema();
+    const table = kind === 'profile' ? 'profiles' : 'tests', id = +x?.id || 0;
+    if (!this.db.prepare(`SELECT id FROM ${table} WHERE id=?`).get(id)) throw new Error('This item is no longer in the list. Please refresh.');
+    if (x.price !== undefined) {
+      const price = Math.round(Number(x.price) * 100) / 100;
+      if (x.price === null || x.price === '' || !Number.isFinite(price) || price < 0) throw new Error('Enter a price of 0 or more.');
+      this.db.prepare(`UPDATE ${table} SET price=? WHERE id=?`).run(price, id);
+      this.audit(`${kind}.price`, JSON.stringify({ id, price }));
+      return { ok: true, id, price };
+    }
+    const on = x.active ? 1 : 0;
+    this.db.prepare(`UPDATE ${table} SET active=?, billable=?, active_for_reporting=? WHERE id=?`).run(on, on, on, id);
+    this.audit(`${kind}.${on ? 'activate' : 'deactivate'}`, JSON.stringify({ id }));
+    return { ok: true, id, active: !!on };
+  }
+
+  /**
+   * Rows of a Masters list in their new order. The list can be one page or a search result, so the moved rows share out the
+   * places they already held in the whole group (a department's tests, or all profiles), which is then numbered 1000, 2000, 3000...
+   * Billing order is not touched.
+   */
+  private reorderMasterRows(table: 'tests' | 'profiles', items: any[], where = '', args: any[] = []) {
+    const order = table === 'tests' ? 'COALESCE(NULLIF(report_order,0), priority * 1000, 1000)' : 'COALESCE(NULLIF(report_order,0), NULLIF(billing_order,0), priority)';
+    const group = (this.db.prepare(`SELECT id FROM ${table} ${where} ORDER BY ${order}, name, id`).all(...args) as any[]).map(x => +x.id);
+    const known = new Set(group), moved = [...new Set((items || []).map((x:any) => +x?.id))].filter(id => known.has(id)), movedSet = new Set(moved);
+    let next = 0;
+    const write = this.db.prepare(`UPDATE ${table} SET report_order=?, priority=? WHERE id=? AND (report_order IS NOT ? OR priority IS NOT ?)`);
+    this.db.transaction(() => group.forEach((id, i) => {
+      const row = movedSet.has(id) ? moved[next++] : id;
+      write.run((i + 1) * 1000, i + 1, row, (i + 1) * 1000, i + 1);
+    }))();
+    return { ok: true, updated: moved.length };
+  }
+
   reorderTests(items: any[]) {
-    const tx = this.db.transaction(() => {
-      (items || []).forEach((x:any, i:number) => {
-        const reportOrder = +x.report_order || ((i + 1) * 1000);
-        const billingOrder = +x.billing_order || reportOrder;
-        const priority = Math.max(1, Math.round(reportOrder / 1000));
-        this.db.prepare('UPDATE tests SET report_order=?,billing_order=?,priority=? WHERE id=?').run(reportOrder, billingOrder, priority, +x.id);
-      });
-    });
-    tx();
-    this.audit('test.reorder', JSON.stringify(items || []));
-    // Never return listTests() here — full graphs hang Masters on large DBs.
-    return { ok: true, updated: (items || []).length };
+    const ids = (items || []).map((x:any) => +x?.id).filter((id:number) => id > 0);
+    if (!ids.length) return { ok: true, updated: 0 };
+    const departments = this.db.prepare(`SELECT DISTINCT COALESCE(department_id,0) id FROM tests WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids) as any[];
+    if (departments.length > 1) throw new Error('Tests can only be moved within their own department. To change the department, edit the test.');
+    const result = this.reorderMasterRows('tests', items, 'WHERE COALESCE(department_id,0)=?', [+departments[0]?.id || 0]);
+    this.audit('test.reorder', JSON.stringify(ids));
+    return result;
   }
 
   reorderDepartments(items: any[]) {
@@ -2941,21 +2972,9 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
 
   reorderProfiles(items: any[]) {
     this.ensureProfileBuilderSchema();
-    const tx = this.db.transaction(() => {
-      const stmt = this.db.prepare('UPDATE profiles SET report_order=?,billing_order=?,priority=? WHERE id=?');
-      (items || []).forEach((x:any, i:number) => {
-        const id = +x.id;
-        if (!Number.isFinite(id) || id <= 0) return;
-        const reportOrder = +x.report_order || ((i + 1) * 1000);
-        const billingOrder = +x.billing_order || reportOrder;
-        const priority = Math.max(1, Math.round(reportOrder / 1000));
-        stmt.run(reportOrder, billingOrder, priority, id);
-      });
-    });
-    tx();
-    this.audit('profile.reorder', JSON.stringify(items || []));
-    // Never return listProfiles() here — full graphs hang Masters on large DBs.
-    return { ok: true, updated: (items || []).length };
+    const result = this.reorderMasterRows('profiles', items);
+    this.audit('profile.reorder', JSON.stringify((items || []).map((x:any) => +x?.id)));
+    return result;
   }
 
   listProfiles(activeOnly = false) {
@@ -3041,6 +3060,9 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
 
     const where: string[] = [];
     const args: any[] = [];
+    const state = String(filters?.state || '').toUpperCase();
+    if (state === 'ACTIVE') where.push('COALESCE(p.active,1)=1');
+    else if (state === 'DEACTIVATED') where.push('COALESCE(p.active,1)=0');
     if (status === 'ACTIVE') where.push('COALESCE(p.active,1)=1');
     else if (status === 'INACTIVE') where.push('COALESCE(p.active,1)=0');
     else if (status === 'BILLABLE') where.push('COALESCE(p.billable,1)=1');
@@ -3058,7 +3080,10 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       args.push(like, like, like, like, like, like);
     }
     const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
-    const orderSql = `ORDER BY COALESCE(NULLIF(p.billing_order,0), NULLIF(p.report_order,0), p.priority), p.name, p.id`;
+    // The order the list is moved in (reorderProfiles), which is also the order on reports.
+    const orderSql = `ORDER BY COALESCE(NULLIF(p.report_order,0), NULLIF(p.billing_order,0), p.priority), p.name, p.id`;
+    const off = +((this.db.prepare('SELECT COUNT(*) c FROM profiles WHERE COALESCE(active,1)=0').get() as any)?.c || 0);
+    const stateCounts = { ACTIVE: +((this.db.prepare('SELECT COUNT(*) c FROM profiles').get() as any)?.c || 0) - off, DEACTIVATED: off };
 
     const total = +((this.db.prepare(`SELECT COUNT(*) c
       FROM profiles p LEFT JOIN departments d ON d.id=p.department_id${whereSql}`).get(...args) as any)?.c || 0);
@@ -3072,7 +3097,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       LIMIT ? OFFSET ?`).all(...args, pageSize, offset) as any[];
     const ids = idRows.map((r: any) => Number(r.id)).filter((id: number) => Number.isFinite(id) && id > 0);
     if (!ids.length) {
-      return { rows: [], total, page, pageSize, counts: { filtered: total } };
+      return { rows: [], total, page, pageSize, counts: { ...stateCounts, filtered: total } };
     }
 
     const placeholders = ids.map(() => '?').join(',');
@@ -3132,7 +3157,7 @@ ALTER TABLE equipment_test_mappings_allow_duplicates RENAME TO equipment_test_ma
       total,
       page,
       pageSize,
-      counts: { filtered: total }
+      counts: { ...stateCounts, filtered: total }
     };
   }
 

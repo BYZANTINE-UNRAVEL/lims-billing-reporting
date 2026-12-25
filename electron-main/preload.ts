@@ -48,6 +48,8 @@ contextBridge.exposeInMainWorld('limsApi', {
   getBillingCatalogItem: (type: string, id: number) => ipcRenderer.invoke('masters:billing-catalog:get', type, id),
   saveTest: (x: any) => ipcRenderer.invoke('masters:test:save', x),
   deleteTest: (id: number) => ipcRenderer.invoke('masters:test:delete', id),
+  setTestField: (x: any) => ipcRenderer.invoke('masters:test:set', x),
+  setProfileField: (x: any) => ipcRenderer.invoke('masters:profile:set', x),
   reorderTests: (items: any[]) => ipcRenderer.invoke('masters:tests:reorder', items),
   listSpecimens: () => ipcRenderer.invoke('masters:specimens'),
   saveSpecimen: (x: any) => ipcRenderer.invoke('masters:specimen:save', x),

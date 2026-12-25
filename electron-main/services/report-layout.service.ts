@@ -1104,6 +1104,23 @@ export abstract class ReportLayoutService extends ReportCoreService {
     return trimmed ? configured : item[1];
   }
 
+  /** The heading row. A column can share the heading of the column before it: one heading cell over both. */
+  protected reportTableHeadingRow(columns:string[]): any[] {
+    const shared = new Set(this.reportSetting('report.simple.tableHeadingJoin', '').split(',').map((x:string) => x.trim().toLowerCase()).filter(Boolean));
+    const owner = new Map<string, string>();
+    let current = '';
+    for (const key of this.reportTableColumnKeys()) { if (!current || !shared.has(key)) current = key; owner.set(key, current); }
+    const row:any[] = [];
+    let first = -1;
+    columns.forEach((key, index) => {
+      const own = owner.get(key) || key;
+      if (first >= 0 && owner.get(columns[first]) === own) { row[first].colSpan = index - first + 1; row.push({ text: '' }); return; }
+      first = index;
+      row.push({ text: this.reportTableColumnLabel(own), style: 'columnHeader', alignment: this.reportTableColumnHeaderAlign(own) });
+    });
+    return row;
+  }
+
   protected reportTableColumnWidthPct(key:string): number {
     const map:any = {
       test_specimen: ['report.simple.tableTestSpecimenPct', this.reportNumber('report.simple.tableParamPct', 34, 1, 90)], test: ['report.simple.tableTestPct', 28], specimen: ['report.simple.tableSpecimenPct', 10],
@@ -1353,11 +1370,10 @@ export abstract class ReportLayoutService extends ReportCoreService {
   }
 
   /** Center drawn Flag SVG in-cell (pdfmake ignores alignment on svg in tables). */
-  protected applyDrawnFlagGraphicsAlignment(cell:any, key:string, rowMaxLines = 1, cellLines = 1): any {
+  protected applyDrawnFlagGraphicsAlignment(cell:any, key:string, rowMaxLines = 1, cellLines = 1, keys = this.reportTableColumnKeys()): any {
     const align = this.reportTableColumnBodyAlign(key);
     const w = Math.max(1, Number(cell.width) || 10);
     const h = Math.max(1, Number(cell.height) || w);
-    const keys = this.reportTableColumnKeys();
     const widths = this.reportResultTableWidths(keys);
     const idx = keys.indexOf(key);
     const cellW = idx >= 0 ? Math.max(w, Number(widths[idx]) || w) : w;
@@ -1383,12 +1399,12 @@ export abstract class ReportLayoutService extends ReportCoreService {
     return { ...cell, alignment: align, margin: [left, top, 0, 0] };
   }
 
-  protected applyReportTableBodyAlignment(cell:any, key:string, rowMaxLines = 1, cellLines = 1): any {
+  protected applyReportTableBodyAlignment(cell:any, key:string, rowMaxLines = 1, cellLines = 1, columns?: string[]): any {
     if (cell && typeof cell.svg === 'string' && cell.svg) {
-      return this.applyDrawnFlagGraphicsAlignment(cell, key, rowMaxLines, cellLines);
+      return this.applyDrawnFlagGraphicsAlignment(cell, key, rowMaxLines, cellLines, columns);
     }
     if (cell && Array.isArray(cell.canvas) && cell.canvas.length) {
-      return this.applyDrawnFlagGraphicsAlignment(cell, key, rowMaxLines, cellLines);
+      return this.applyDrawnFlagGraphicsAlignment(cell, key, rowMaxLines, cellLines, columns);
     }
     if (cell && cell.table && Array.isArray(cell.table.body)) {
       const first = cell.table.body?.[0]?.[0];

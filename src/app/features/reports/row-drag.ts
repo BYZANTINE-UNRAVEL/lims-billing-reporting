@@ -41,13 +41,14 @@ const EASE = 'cubic-bezier(.2,.7,.3,1)';
 const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** A test's row with whatever is shown under it (its interpretation line), a side header, a card or a department. */
-interface Line { row: HTMLElement; parts: HTMLElement[]; test: boolean; }
+export interface Line { row: HTMLElement; parts: HTMLElement[]; test: boolean; }
 
 function linesOf(card: HTMLElement): Line[] {
   const lines: Line[] = [];
   let open = false;
   for (const el of Array.from(card.children) as HTMLElement[]) {
-    if (el.classList.contains('result-row')) { lines.push({ row: el, parts: [el], test: !!el.dataset['entryKey'] }); open = true; }
+    if (el.classList.contains('move-line')) lines.push({ row: el, parts: [el], test: true }); // Masters lists
+    else if (el.classList.contains('result-row')) { lines.push({ row: el, parts: [el], test: !!el.dataset['entryKey'] }); open = true; }
     else if (el.matches('.department-card, .department-block')) { lines.push({ row: el, parts: [el], test: true }); open = false; }
     else if (el.classList.contains('profile-remarks-row')) open = false;
     else if (open) lines[lines.length - 1].parts.push(el);
@@ -58,7 +59,7 @@ function linesOf(card: HTMLElement): Line[] {
 const topOf = (el: Element) => el.getBoundingClientRect().top;
 
 export function glow(el: HTMLElement) {
-  const ring = el.matches('.result-row') ? 0 : 2;
+  const ring = el.matches('.result-row, .move-line') ? 0 : 2;
   el.animate([
     { boxShadow: `inset 0 0 0 999px color-mix(in srgb, var(--accent) 24%, transparent), 0 0 0 ${ring}px var(--accent)` },
     { boxShadow: `inset 0 0 0 999px transparent, 0 0 0 ${ring}px transparent` },
@@ -86,6 +87,37 @@ export function slideLines(row: HTMLElement, change: () => void, moved: boolean,
   }
   if (moved) glow(row);
   Promise.allSettled(running).then(done);
+}
+
+/** Change the order of cards or departments. The moved one stays where it is on screen (so its buttons stay under the mouse) and the others slide softly past it. */
+export function slideGroups(group: HTMLElement, scroller: HTMLElement, change: () => void, done: () => void) {
+  const list = group.parentElement;
+  if (!list) { change(); return; }
+  const y = topOf(group);
+  const stay = () => { scroller.scrollTop += topOf(group) - y; };
+  const parts = linesOf(list).flatMap((line) => line.parts);
+  parts.forEach((el) => el.getAnimations().forEach((a) => a.id === 'slide' && a.cancel()));
+  const before = new Map(parts.map((el) => [el, topOf(el)]));
+  change();
+  stay();
+  // The "Typed above" card may change height with the new order, so the place is put right once more, unless the user scrolls.
+  let taken = false;
+  const take = () => { taken = true; };
+  const inputs = ['wheel', 'touchmove', 'pointerdown', 'keydown'];
+  inputs.forEach((name) => scroller.addEventListener(name, take, { passive: true }));
+  const running: Promise<unknown>[] = [];
+  if (!calm()) {
+    before.forEach((top, el) => {
+      const by = Math.max(-60, Math.min(60, top - topOf(el)));
+      if (Math.abs(by) >= 1 && el.isConnected) running.push(el.animate([{ transform: `translateY(${by}px)`, opacity: .6 }, { transform: 'none', opacity: 1 }], { id: 'slide', duration: SLIDE_MS, easing: EASE }).finished);
+    });
+  }
+  glow(group);
+  Promise.allSettled(running).then(() => {
+    inputs.forEach((name) => scroller.removeEventListener(name, take));
+    if (!taken) stay();
+    done();
+  });
 }
 
 export interface RowDragHooks {

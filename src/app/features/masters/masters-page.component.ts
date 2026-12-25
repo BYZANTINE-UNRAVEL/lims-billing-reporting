@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, HostListener, OnDestroy, OnInit, Output, inject, signal } from '@angular/core';
+import { Component, EventEmitter, HostListener, OnDestroy, OnInit, Output, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { DateTimeSettingsService } from '../../shared/date-time-settings.service';
 import { loadPageListState, savePageListState } from '../../shared/page-list-memory';
@@ -13,13 +13,18 @@ import { RecordStampComponent } from '../../shared/record-stamp.component';
 import { LoginService, NeedDirective, plainError } from '../../shared/login.service';
 import { COMPACT_TABS_STYLES } from '../../shared/compact-tabs';
 import { IconComponent } from '../../shared/icon.component';
+import { MASTER_LIST_STYLES } from './master-list.styles';
+import { MoveRowsDirective } from './move-rows.directive';
+import { PriceCellComponent } from './price-cell.component';
+import { RowMenuComponent } from './row-menu.component';
 
 @Component({
   selector: 'app-masters-page',
   standalone: true,
-  imports: [CommonModule, IconComponent, RecordStampComponent, NeedDirective, FormsModule, MatCardModule, MatTabsModule, EquipmentMasterComponent, HistoryChartLinksMasterComponent, NarrativeReportEditorComponent],
+  imports: [CommonModule, IconComponent, MoveRowsDirective, PriceCellComponent, RowMenuComponent, RecordStampComponent, NeedDirective, FormsModule, MatCardModule, MatTabsModule, EquipmentMasterComponent, HistoryChartLinksMasterComponent, NarrativeReportEditorComponent],
   template: `
     <section class="masters-shell">
+      <div class="lims-snackbar ml-toast" *ngIf="told() as m" [class.error]="m.bad" role="status" data-testid="masters-told"><span>{{ m.text }}</span><button type="button" *ngIf="m.undo" (click)="undoTold()">Undo</button></div>
       <nav class="masters-tabs lims-tabs" aria-label="Masters sections">
         <button type="button" [class.active]="activeTab==='departments'" (click)="setActiveTab('departments')" data-testid="masters-tab-departments"><span class="tab-ico">▦</span>Departments</button>
         <button type="button" [class.active]="activeTab==='units'" (click)="setActiveTab('units')" data-testid="masters-tab-units"><span class="tab-ico">◇</span>Units</button>
@@ -29,6 +34,13 @@ import { IconComponent } from '../../shared/icon.component';
         <button type="button" [class.active]="activeTab==='chartLinks'" (click)="setActiveTab('chartLinks')" data-testid="masters-tab-chartLinks"><span class="tab-ico">⛓</span>Chart Links</button>
         <button type="button" [class.active]="activeTab==='equipment'" (click)="setActiveTab('equipment')" data-testid="masters-tab-equipment"><span class="tab-ico">⌁</span>Equipment</button>
       </nav>
+
+      <ng-template #statePills let-rows>
+        <div class="ml-pills" role="group" aria-label="Show">
+          <button type="button" [class.on]="listState==='ACTIVE'" [attr.aria-pressed]="listState==='ACTIVE'" (click)="listState='ACTIVE'">Active<b>{{ rowsIn(rows, 'ACTIVE').length }}</b></button>
+          <button type="button" [class.on]="listState==='DEACTIVATED'" [attr.aria-pressed]="listState==='DEACTIVATED'" (click)="listState='DEACTIVATED'">Deactivated<b>{{ rowsIn(rows, 'DEACTIVATED').length }}</b></button>
+        </div>
+      </ng-template>
 
       <section class="master-panel" *ngIf="activeTab==='departments'">
         <div class="panel-heading">
@@ -91,21 +103,21 @@ import { IconComponent } from '../../shared/icon.component';
           </div>
         </div>
 
+        <div class="state-bar"><ng-container *ngTemplateOutlet="statePills; context: { $implicit: departments() }"></ng-container></div>
         <div class="table-card">
           <table class="masters-table">
             <thead>
-              <tr><th>Order</th><th>Department Name</th><th>Page Break After</th><th>Status</th><th>Actions</th></tr>
+              <tr><th>Order</th><th>Department Name</th><th>Page Break After</th><th>Actions</th></tr>
             </thead>
             <tbody>
-              <tr *ngFor="let d of departments()" draggable="true" (dragstart)="onDepartmentDragStart(d)" (dragover)="onDepartmentDragOver($event)" (drop)="onDepartmentDrop(d)">
+              <tr *ngFor="let d of rowsIn(departments())" [attr.draggable]="listState==='ACTIVE' ? 'true' : null" (dragstart)="onDepartmentDragStart(d)" (dragover)="onDepartmentDragOver($event)" (drop)="onDepartmentDrop(d)">
                 <td class="drag-cell"><span class="drag-handle" title="Drag to reorder">⋮⋮</span><span class="order-chip">{{d.priority}}</span></td>
                 <td><strong class="entity-name">{{d.name || '(unnamed)'}}</strong><app-record-stamp type="department" [recordId]="d.id" [name]="'Department · ' + d.name"></app-record-stamp></td>
                 <td><span class="status-badge" [class.inactive]="!d.page_break_after"><i></i>{{d.page_break_after?'Yes':'No'}}</span></td>
-                <td><span class="status-badge" [class.inactive]="!isDepartmentActive(d)"><i></i>{{isDepartmentActive(d)?'Active':'Inactive'}}</span></td>
                 <td class="row-actions">
                   <button class="edit-btn" type="button" (click)="editDepartment(d)"><app-icon name="edit"></app-icon>Edit</button>
                   <button class="mini-status-action" *ngIf="isDepartmentActive(d)" type="button" title="Hide from future test/profile assignment" (click)="deactivateDepartment(d)">Deactivate</button>
-                  <button class="mini-status-action activate" *ngIf="!isDepartmentActive(d)" type="button" title="Show again for future use" (click)="activateDepartment(d)">Activate</button>
+                  <button class="mini-status-action activate" *ngIf="!isDepartmentActive(d)" type="button" title="Show again for future use" (click)="activateDepartment(d)">Reactivate</button>
                   <button class="icon-action delete" type="button" appNeed="lists:delete" title="Delete only if unused" aria-label="Delete department" (click)="deleteDepartment(d)">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6l1 15h10l1-15"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
                   </button>
@@ -113,7 +125,7 @@ import { IconComponent } from '../../shared/icon.component';
               </tr>
             </tbody>
           </table>
-          <div class="table-footer"><span>Total Departments: <b>{{ departments().length }}</b></span><span>Deactivate hides from future assignment. Delete only when unused.</span></div>
+          <div class="table-footer"><span>Total Departments: <b>{{ rowsIn(departments()).length }}</b></span><span>Deactivate hides from future assignment. Delete only when unused.</span></div>
         </div>
       </section>
 
@@ -127,7 +139,8 @@ import { IconComponent } from '../../shared/icon.component';
           <label class="switch-field"><span>Active</span><span class="switch-line"><input type="checkbox" [(ngModel)]="unit.active"><span class="switch-visual"></span><b>{{ unit.active ? 'Yes' : 'No' }}</b></span></label>
           <div class="form-actions"><button class="action-btn primary" type="button" (click)="saveUnit()"><app-icon name="save"></app-icon>Save<kbd>Ctrl S</kbd></button><button class="action-btn ghost" type="button" (click)="unit={name:'',active:true}"><app-icon name="clear"></app-icon>Clear</button></div>
         </div>
-        <div class="table-card"><table class="masters-table"><thead><tr><th>Unit</th><th>Status</th><th>Actions</th></tr></thead><tbody><tr *ngFor="let u of units()"><td><strong class="entity-name">{{u.name}}</strong><app-record-stamp type="unit" [recordId]="u.id" [name]="'Unit · ' + u.name"></app-record-stamp></td><td><span class="status-badge" [class.inactive]="!u.active"><i></i>{{u.active?'Active':'Inactive'}}</span></td><td><button class="edit-btn" type="button" (click)="editUnit(u)"><app-icon name="edit"></app-icon>Edit</button></td></tr></tbody></table><div class="table-footer"><span>Total Units: <b>{{ units().length }}</b></span></div></div>
+        <div class="state-bar"><ng-container *ngTemplateOutlet="statePills; context: { $implicit: units() }"></ng-container></div>
+        <div class="table-card"><table class="masters-table"><thead><tr><th>Unit</th><th>Actions</th></tr></thead><tbody><tr *ngFor="let u of rowsIn(units())"><td><strong class="entity-name">{{u.name}}</strong><app-record-stamp type="unit" [recordId]="u.id" [name]="'Unit · ' + u.name"></app-record-stamp></td><td class="row-actions"><button class="edit-btn" type="button" (click)="editUnit(u)"><app-icon name="edit"></app-icon>Edit</button><button class="mini-status-action" *ngIf="u.active" type="button" appNeed="lists:edit" (click)="setListed('unit', u, false)">Deactivate</button><button class="mini-status-action activate" *ngIf="!u.active" type="button" appNeed="lists:edit" (click)="setListed('unit', u, true)">Reactivate</button></td></tr></tbody></table><div class="table-footer"><span>Total Units: <b>{{ rowsIn(units()).length }}</b></span></div></div>
       </section>
 
       <section class="master-panel" *ngIf="activeTab==='specimens'">
@@ -141,95 +154,66 @@ import { IconComponent } from '../../shared/icon.component';
           <label class="switch-field"><span>Active</span><span class="switch-line"><input type="checkbox" [(ngModel)]="specimen.active"><span class="switch-visual"></span><b>{{ specimen.active ? 'Yes' : 'No' }}</b></span></label>
           <div class="form-actions"><button class="action-btn primary" type="button" (click)="saveSpecimen()"><app-icon name="save"></app-icon>Save<kbd>Ctrl S</kbd></button><button class="action-btn ghost" type="button" (click)="specimen={name:'',code:'',active:true}"><app-icon name="clear"></app-icon>Clear</button></div>
         </div>
+        <div class="state-bar"><ng-container *ngTemplateOutlet="statePills; context: { $implicit: specimens() }"></ng-container></div>
         <div class="table-card">
           <table class="masters-table">
-            <thead><tr><th>Specimen</th><th>Code</th><th>Status</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Specimen</th><th>Code</th><th>Actions</th></tr></thead>
             <tbody>
-              <tr *ngFor="let s of specimens()">
+              <tr *ngFor="let s of rowsIn(specimens())">
                 <td><strong class="entity-name">{{s.name}}</strong><app-record-stamp type="specimen" [recordId]="s.id" [name]="'Specimen · ' + s.name"></app-record-stamp></td>
                 <td>{{s.code || '—'}}</td>
-                <td><span class="status-badge" [class.inactive]="!s.is_active"><i></i>{{s.is_active ? 'Active' : 'Inactive'}}</span></td>
-                <td><button class="edit-btn" type="button" (click)="editSpecimen(s)"><app-icon name="edit"></app-icon>Edit</button></td>
+                <td class="row-actions"><button class="edit-btn" type="button" (click)="editSpecimen(s)"><app-icon name="edit"></app-icon>Edit</button><button class="mini-status-action" *ngIf="s.is_active" type="button" appNeed="lists:edit" (click)="setListed('specimen', s, false)">Deactivate</button><button class="mini-status-action activate" *ngIf="!s.is_active" type="button" appNeed="lists:edit" (click)="setListed('specimen', s, true)">Reactivate</button></td>
               </tr>
             </tbody>
           </table>
-          <div class="table-footer"><span>Total Specimens: <b>{{ specimens().length }}</b></span><span>Inactive specimens are not offered for new test mappings.</span></div>
+          <div class="table-footer"><span>Total Specimens: <b>{{ rowsIn(specimens()).length }}</b></span><span>Deactivated specimens are not offered for new test mappings.</span></div>
         </div>
       </section>
 
-      <section class="master-panel" *ngIf="activeTab==='tests'">
-        <div class="panel-heading">
-          <div class="panel-heading-left"><div class="panel-icon">▵</div><div><h2>Test Master</h2><p>Billing, result-entry behavior, specimen, method, references and order.</p></div></div>
-          <span class="info-pill">Gap order: 1000, 2000, 3000</span>
-        </div>
-
+      <section class="master-panel" [class.ml-panel]="testMasterView === 'list'" *ngIf="activeTab==='tests'">
         <ng-container *ngIf="testMasterView === 'list'; else testMasterForm">
-          <div class="test-list-toolbar">
-            <div class="test-list-search">
-              <span>Search <kbd>F3</kbd></span>
-              <input data-master-search [(ngModel)]="testListSearch" (ngModelChange)="onTestListSearchChange()" placeholder="Search by code, test, report name, method, specimen">
-            </div>
-            <label class="test-list-filter">
-              <span>Status</span>
-              <select [(ngModel)]="testListStatus" (ngModelChange)="onTestListFilterChange()">
-                <option value="ALL">All</option>
-                <option value="ACTIVE">Active</option>
-                <option value="INACTIVE">Inactive</option>
-                <option value="BILLABLE">Billing active</option>
-                <option value="NON_BILLABLE">Billing inactive</option>
+          <div class="ml-stick">
+            <div class="ml-bar">
+              <h2>Tests<small data-testid="tests-total">{{ testListTotal }}</small></h2>
+              <input type="search" data-master-search [(ngModel)]="testListSearch" (ngModelChange)="onTestListSearchChange()" placeholder="Search by code, test, report name (F3)" aria-label="Search tests">
+              <select [ngModel]="testListDepartment" (ngModelChange)="setTestListDepartment($event)" aria-label="Department">
+                <option value="">All departments</option>
+                <option *ngFor="let d of activeDepartments()" [value]="d.id">{{ d.name }} ({{ testCountForDepartment(d.id) }})</option>
               </select>
-            </label>
-            <div class="test-list-actions">
-              <button class="action-btn ghost" type="button" (click)="exportTestsCsv()"><app-icon name="download"></app-icon>Export CSV</button>
-              <button class="action-btn ghost" type="button" (click)="printTestsList()"><app-icon name="print"></app-icon>PDF / Print</button>
-              <button class="action-btn primary" type="button" appNeed="tests:create" (click)="openCreateTest()"><app-icon name="plus"></app-icon>Create Test<kbd>N</kbd></button>
+              <div class="ml-pills" role="group" aria-label="Show">
+                <button type="button" [class.on]="testListState==='ACTIVE'" [attr.aria-pressed]="testListState==='ACTIVE'" (click)="setTestListState('ACTIVE')">Active<b>{{ testCounts.ACTIVE }}</b></button>
+                <button type="button" [class.on]="testListState==='DEACTIVATED'" [attr.aria-pressed]="testListState==='DEACTIVATED'" (click)="setTestListState('DEACTIVATED')">Deactivated<b>{{ testCounts.DEACTIVATED }}</b></button>
+              </div>
+              <select [(ngModel)]="testListStatus" (ngModelChange)="onTestListFilterChange()" aria-label="Billing" *ngIf="testListState==='ACTIVE'">
+                <option value="ALL">Any billing</option><option value="BILLABLE">Billed</option><option value="NON_BILLABLE">Not billed</option>
+              </select>
+              <app-row-menu class="push" label="Export or print"><button type="button" (click)="exportTestsCsv()">Export CSV</button><button type="button" (click)="printTestsList()">PDF / Print</button></app-row-menu>
+              <button class="action-btn primary" type="button" appNeed="tests:create" (click)="openCreateTest()"><app-icon name="plus"></app-icon>New test<kbd>N</kbd></button>
             </div>
+            <div class="ml-cols test-cols" aria-hidden="true"><span></span><span>Test</span><span>Specimen</span><span>Method</span><span></span><span class="num">Price</span><span></span></div>
           </div>
-
-          <div class="test-department-stepper status-stepper" aria-label="Filter tests by active or deactivated state">
-            <button type="button" [class.active]="testListState==='ACTIVE'" (click)="setTestListState('ACTIVE')">
-              <span>Active Tests</span><b>{{activeTestCount()}}</b>
-            </button>
-            <button type="button" [class.active]="testListState==='DEACTIVATED'" (click)="setTestListState('DEACTIVATED')">
-              <span>Deactivated</span><b>{{deactivatedTestCount()}}</b>
-            </button>
-          </div>
-
-          <div class="test-department-stepper" aria-label="Filter tests by department" *ngIf="testListState==='ACTIVE'">
-            <button type="button" [class.active]="!testListDepartment" (click)="setTestListDepartment('')">
-              <span>All</span><b>{{testListTotalCount()}}</b>
-            </button>
-            <button type="button" *ngFor="let d of activeDepartments()" [class.active]="isTestDepartmentSelected(d.id)" (click)="setTestListDepartment(d.id)">
-              <span>{{d.name}}</span><b>{{testCountForDepartment(d.id)}}</b>
-            </button>
-          </div>
-
-          <div class="masters-fetch-banner" *ngIf="testsLoading" aria-live="polite">
-            <span class="masters-fetch-spinner" aria-hidden="true"></span>
-            <b>Loading tests…</b>
-            <small>Fetching from database with current filters</small>
-          </div>
-          <div class="table-card test-list-card" [class.is-loading]="testsLoading" *ngIf="testListGroupMode === 'NONE'; else groupedTestList">
-            <table class="masters-table test-master-list-table">
-              <thead><tr><th class="drag-col">Order</th><th>Code</th><th>Test Name</th><th>Department</th><th>Result</th><th>Specimen</th><th>Method</th><th>Price</th><th>Actions</th></tr></thead>
-              <tbody>
-                <tr *ngFor="let t of filteredTests(); trackBy: trackByTestId" draggable="true" (dragstart)="onTestDragStart(t)" (dragover)="onTestDragOver($event)" (drop)="onTestDrop(t)">
-                  <td class="drag-cell"><span class="drag-handle" title="Drag to reorder">⋮⋮</span><span class="order-chip">{{t.report_order || t.priority}}</span></td>
-                  <td><strong>{{t.code || '-'}}</strong></td>
-                  <td><strong class="entity-name">{{t.display_name || t.name}}</strong><app-record-stamp type="test" [recordId]="t.id" [name]="'Test · ' + (t.display_name || t.name)"></app-record-stamp></td>
-                  <td>{{t.department_name || '-'}}</td>
-                  <td>{{displayResultType(t)}}</td>
-                  <td>{{t.specimen_names || '-'}}</td>
-                  <td>{{t.method || '-'}}</td>
-                  <td>₹{{t.price}}</td>
-                  <td class="row-actions"><button class="icon-action edit" type="button" title="Edit test" aria-label="Edit test" (click)="openEditTest(t)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button><button class="mini-status-action" *ngIf="testListState==='ACTIVE'" type="button" appNeed="tests:delete" title="Deactivate test" (click)="deactivateTest(t)">Deactivate</button><button class="mini-status-action activate" *ngIf="testListState==='DEACTIVATED'" type="button" title="Activate test" (click)="activateTest(t)">Activate</button><button class="icon-action delete" type="button" title="Delete test" aria-label="Delete test" (click)="deleteTest(t)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6l1 15h10l1-15"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg></button></td>
-                </tr>
-              </tbody>
-            </table>
-            <div class="table-footer">
-              <span>Showing <b>{{ tests().length }}</b> of <b>{{ testListTotal }}</b> tests</span>
-              <span>Drag rows to update report order using safe gaps.</span>
-            </div>
+          <div class="ml-list" [class.is-loading]="testsLoading" data-testid="tests-list">
+            <ng-container *ngFor="let group of testGroups(); trackBy: trackByTestId">
+              <h3 class="ml-group">{{ group.department }}<small>{{ group.tests.length }}</small></h3>
+              <div [moveRows]="canReorder(testListState)" [moveApply]="group.move">
+                <div class="ml-row test-cols move-line" *ngFor="let t of group.tests; trackBy: trackByTestId; let first = first; let last = last" [attr.data-key]="t.id" (click)="rowClick($event) && openEditTest(t)">
+                  <span class="move-grip" [class.off]="!canReorder(testListState) || group.tests.length < 2" title="Drag to move" aria-hidden="true">⠿</span>
+                  <span class="ml-name"><button type="button" class="move-name">{{ t.display_name || t.name }}</button><small>{{ t.code || 'No code' }}</small><span class="ml-tag" *ngIf="t.active && !t.billable">Not billed</span><span class="ml-tag" *ngIf="t.active && !t.active_for_reporting">Not on reports</span><button type="button" class="ml-back" *ngIf="!t.active && login.can('tests:edit')" (click)="$event.stopPropagation(); activateTest(t)">Reactivate</button><app-record-stamp type="test" [recordId]="t.id" [name]="'Test · ' + (t.display_name || t.name)"></app-record-stamp></span>
+                  <span class="cut soft wide-only" [title]="t.specimen_names || ''">{{ t.specimen_names || '–' }}</span>
+                  <span class="cut soft wide-only" [title]="t.method || ''">{{ t.method || '–' }}</span>
+                  <span class="move-btns"><ng-container *ngIf="canReorder(testListState) && group.tests.length > 1"><button type="button" data-move="-1" [disabled]="first" [attr.aria-label]="'Move ' + (t.display_name || t.name) + ' up'">↑<span>Move up</span></button><button type="button" data-move="1" [disabled]="last" [attr.aria-label]="'Move ' + (t.display_name || t.name) + ' down'">↓<span>Move down</span></button></ng-container></span>
+                  <app-price-cell [row]="t" [name]="t.display_name || t.name" [canEdit]="login.can('tests:edit')" [save]="saveTestPrice" (told)="tell($event)"></app-price-cell>
+                  <app-row-menu [label]="'More for ' + (t.display_name || t.name)">
+                    <button type="button" (click)="openEditTest(t)">Edit</button>
+                    <button type="button" *ngIf="t.active && login.can('tests:edit')" (click)="deactivateTest(t)">Deactivate</button>
+                    <button type="button" *ngIf="!t.active && login.can('tests:edit')" (click)="activateTest(t)">Reactivate</button>
+                    <button type="button" class="danger" *ngIf="login.can('tests:delete')" (click)="deleteTest(t)">Delete</button>
+                  </app-row-menu>
+                </div>
+                <div class="move-end"></div>
+              </div>
+            </ng-container>
+            <p class="ml-empty" *ngIf="!testsLoading && !tests().length">{{ testListSearch.trim() ? 'No test matches “' + testListSearch.trim() + '”.' : testListState === 'DEACTIVATED' ? 'Nothing deactivated.' : 'No tests here yet.' }}</p>
             <div class="masters-pager" *ngIf="testListTotal > 0">
               <label>Rows
                 <select [ngModel]="testPageSize" (ngModelChange)="setTestPageSize(+$event)">
@@ -245,29 +229,6 @@ import { IconComponent } from '../../shared/icon.component';
               <button type="button" title="Last page" (click)="setTestPage(testTotalPages())" [disabled]="testPage >= testTotalPages()">»</button>
             </div>
           </div>
-
-          <ng-template #groupedTestList>
-            <div class="department-test-group" *ngFor="let group of groupedTests()">
-              <div class="group-heading"><strong>{{group.department}}</strong><span>{{group.tests.length}} tests</span></div>
-              <div class="table-card test-list-card compact-group-table">
-                <table class="masters-table test-master-list-table">
-                  <thead><tr><th class="drag-col">Order</th><th>Code</th><th>Test Name</th><th>Result</th><th>Specimen</th><th>Method</th><th>Price</th><th>Actions</th></tr></thead>
-                  <tbody>
-                    <tr *ngFor="let t of group.tests; trackBy: trackByTestId" draggable="true" (dragstart)="onTestDragStart(t)" (dragover)="onTestDragOver($event)" (drop)="onTestDrop(t)">
-                      <td class="drag-cell"><span class="drag-handle" title="Drag to reorder">⋮⋮</span><span class="order-chip">{{t.report_order || t.priority}}</span></td>
-                      <td><strong>{{t.code || '-'}}</strong></td>
-                      <td><strong class="entity-name">{{t.display_name || t.name}}</strong><app-record-stamp type="test" [recordId]="t.id" [name]="'Test · ' + (t.display_name || t.name)"></app-record-stamp></td>
-                      <td>{{displayResultType(t)}}</td>
-                      <td>{{t.specimen_names || '-'}}</td>
-                      <td>{{t.method || '-'}}</td>
-                      <td>₹{{t.price}}</td>
-                      <td class="row-actions"><button class="icon-action edit" type="button" title="Edit test" aria-label="Edit test" (click)="openEditTest(t)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button><button class="mini-status-action" *ngIf="testListState==='ACTIVE'" type="button" appNeed="tests:delete" title="Deactivate test" (click)="deactivateTest(t)">Deactivate</button><button class="mini-status-action activate" *ngIf="testListState==='DEACTIVATED'" type="button" title="Activate test" (click)="activateTest(t)">Activate</button><button class="icon-action delete" type="button" title="Delete test" aria-label="Delete test" (click)="deleteTest(t)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6l1 15h10l1-15"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg></button></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </ng-template>
         </ng-container>
 
         <ng-template #testMasterForm>
@@ -297,7 +258,7 @@ import { IconComponent } from '../../shared/icon.component';
                 <label class="master-field wide"><span>Search keywords</span><input [(ngModel)]="test.search_keywords" placeholder="Auto keywords from code/name"></label>
 
                 <label class="master-field select-field"><span>Department <b class="req" *ngIf="test.active_for_reporting">*</b></span><select [(ngModel)]="test.department_id"><option [ngValue]="null">Department</option><option *ngFor="let d of departmentsForSelect(test.department_id)" [ngValue]="d.id">{{d.name}}{{isDepartmentActive(d) ? '' : ' (inactive)'}}</option></select></label>
-                <label class="master-field select-field"><span>Unit <b class="req" *ngIf="test.active_for_reporting">*</b></span><select [(ngModel)]="test.unit_id"><option [ngValue]="null">Unit</option><option [ngValue]="0">No unit</option><option *ngFor="let u of units()" [ngValue]="u.id">{{u.name}}</option></select></label>
+                <label class="master-field select-field"><span>Unit <b class="req" *ngIf="test.active_for_reporting">*</b></span><select [(ngModel)]="test.unit_id"><option [ngValue]="null">Unit</option><option [ngValue]="0">No unit</option><option *ngFor="let u of pickUnits(test.unit_id)" [ngValue]="u.id">{{u.name}}{{isDepartmentActive(u) ? '' : ' (deactivated)'}}</option></select></label>
                 <label class="master-field order-entry-field"><span>Billing order</span><input type="number" [(ngModel)]="test.billing_order" (focus)="openOrderHelper('billing')" (input)="openOrderHelper('billing')" placeholder="Auto"></label>
                 <label class="master-field order-entry-field"><span>Report order <small>Auto</small></span><input type="number" [(ngModel)]="test.report_order" (focus)="openOrderHelper('report')" (input)="openOrderHelper('report')" placeholder="Auto"></label>
 
@@ -653,59 +614,42 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
         <app-equipment-master (changed)="changed.emit()"></app-equipment-master>
       </section>
 
-      <section class="master-panel" *ngIf="activeTab==='profiles'">
-        <div class="panel-heading">
-          <div class="panel-heading-left"><div class="panel-icon">◎</div><div><h2>Profile / Group Master</h2><p>Build live-linked profiles using tests, other profiles, and manual report headers.</p></div></div>
-          <span class="info-pill">Tests update automatically inside profiles</span>
-        </div>
-
+      <section class="master-panel" [class.ml-panel]="profileMasterView === 'list'" *ngIf="activeTab==='profiles'">
         <ng-container *ngIf="profileMasterView === 'list'; else profileMasterForm">
-          <div class="test-list-toolbar profile-list-toolbar">
-            <div class="test-list-search">
-              <span>Search <kbd>F3</kbd></span>
-              <input data-master-search [(ngModel)]="profileListSearch" (ngModelChange)="onProfileListSearchChange()" placeholder="Search profile code, name, keywords, side header">
-            </div>
-            <label class="test-list-filter">
-              <span>Status</span>
-              <select [(ngModel)]="profileListStatus" (ngModelChange)="onProfileListFilterChange()">
-                <option value="ALL">All</option>
-                <option value="ACTIVE">Active</option>
-                <option value="INACTIVE">Inactive</option>
-                <option value="BILLABLE">Billing active</option>
-                <option value="NON_BILLABLE">Billing inactive</option>
-                <option value="REPORTING">Reporting active</option>
+          <div class="ml-stick">
+            <div class="ml-bar">
+              <h2>Profiles<small data-testid="profiles-total">{{ profileListTotal }}</small></h2>
+              <input type="search" data-master-search [(ngModel)]="profileListSearch" (ngModelChange)="onProfileListSearchChange()" placeholder="Search profile code, name, keywords (F3)" aria-label="Search profiles">
+              <div class="ml-pills" role="group" aria-label="Show">
+                <button type="button" [class.on]="profileListState==='ACTIVE'" [attr.aria-pressed]="profileListState==='ACTIVE'" (click)="setProfileListState('ACTIVE')">Active<b>{{ profileCounts.ACTIVE }}</b></button>
+                <button type="button" [class.on]="profileListState==='DEACTIVATED'" [attr.aria-pressed]="profileListState==='DEACTIVATED'" (click)="setProfileListState('DEACTIVATED')">Deactivated<b>{{ profileCounts.DEACTIVATED }}</b></button>
+              </div>
+              <select [(ngModel)]="profileListStatus" (ngModelChange)="onProfileListFilterChange()" aria-label="Billing" *ngIf="profileListState==='ACTIVE'">
+                <option value="ALL">Any billing</option><option value="BILLABLE">Billed</option><option value="NON_BILLABLE">Not billed</option><option value="REPORTING">On reports</option>
               </select>
-            </label>
-            <div class="test-list-actions">
-              <button class="action-btn primary" type="button" appNeed="tests:create" (click)="openCreateProfile()"><app-icon name="plus"></app-icon>Create Profile<kbd>N</kbd></button>
+              <button class="action-btn primary push" type="button" appNeed="tests:create" (click)="openCreateProfile()"><app-icon name="plus"></app-icon>New profile<kbd>N</kbd></button>
             </div>
+            <div class="ml-cols profile-cols" aria-hidden="true"><span></span><span>Profile</span><span>Department</span><span>Contains</span><span></span><span class="num">Price</span><span></span></div>
           </div>
-
-          <div class="masters-fetch-banner" *ngIf="profilesLoading" aria-live="polite">
-            <span class="masters-fetch-spinner" aria-hidden="true"></span>
-            <b>Loading profiles…</b>
-            <small>Fetching from database with current filters</small>
-          </div>
-          <div class="table-card profile-list-card" [class.is-loading]="profilesLoading">
-            <table class="masters-table">
-              <thead><tr><th>Order</th><th>Billing</th><th>Report</th><th>Profile</th><th>Items</th><th>Ordering</th><th>Status</th><th>Actions</th></tr></thead>
-              <tbody>
-                <tr *ngFor="let p of filteredProfiles(); trackBy: trackByProfileId" draggable="true" (dragstart)="onProfileDragStart(p)" (dragover)="onProfileDragOver($event)" (drop)="onProfileDrop(p)">
-                  <td class="drag-cell"><span class="drag-handle" title="Drag to reorder">⋮⋮</span></td>
-                  <td><span class="order-chip">{{p.billing_order || p.priority}}</span></td>
-                  <td><span class="order-chip">{{p.report_order || p.priority}}</span></td>
-                  <td><strong class="entity-name">{{p.display_name || p.name}}</strong><br><small>{{p.code || 'No code'}} · {{p.name || 'No profile name'}} · {{profileDepartmentName(p)}} · {{profileSummary(p)}}</small><app-record-stamp type="profile" [recordId]="p.id" [name]="'Profile · ' + (p.display_name || p.name)"></app-record-stamp></td>
-                  <td>{{profileItemCount(p)}}</td>
-                  <td>{{p.ordering_mode === 'AUTO' ? 'Auto priority' : 'Manual'}}</td>
-                  <td><span class="status-badge" [class.inactive]="!p.billable"><i></i>{{p.billable?'Billing':'No billing'}}</span><span class="status-badge" [class.inactive]="!p.active_for_reporting"><i></i>{{p.active_for_reporting?'Report':'No report'}}</span></td>
-                  <td class="row-actions"><button class="icon-action edit" type="button" title="Edit profile" aria-label="Edit profile" (click)="openEditProfile(p)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button><button class="icon-action delete" type="button" appNeed="tests:delete" title="Delete profile" aria-label="Delete profile" (click)="deleteProfile(p)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M6 6l1 15h10l1-15"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg></button></td>
-                </tr>
-              </tbody>
-            </table>
-            <div class="table-footer">
-              <span>Showing <b>{{ profiles().length }}</b> of <b>{{ profileListTotal }}</b> profiles</span>
-              <span>Drag rows to update order using safe gaps.</span>
-            </div>
+          <div class="ml-list" [class.is-loading]="profilesLoading" data-testid="profiles-list">
+              <div [moveRows]="canReorder(profileListState)" [moveApply]="moveProfile">
+                <div class="ml-row profile-cols move-line" *ngFor="let p of profiles(); trackBy: trackByProfileId; let first = first; let last = last" [attr.data-key]="p.id" (click)="rowClick($event) && openEditProfile(p)">
+                  <span class="move-grip" [class.off]="!canReorder(profileListState) || profiles().length < 2" title="Drag to move" aria-hidden="true">⠿</span>
+                  <span class="ml-name"><button type="button" class="move-name">{{ p.display_name || p.name }}</button><small>{{ p.code || 'No code' }}</small><span class="ml-tag" *ngIf="p.active && !p.billable">Not billed</span><span class="ml-tag" *ngIf="p.active && !p.active_for_reporting">Not on reports</span><button type="button" class="ml-back" *ngIf="!p.active && login.can('tests:edit')" (click)="$event.stopPropagation(); activateProfile(p)">Reactivate</button><app-record-stamp type="profile" [recordId]="p.id" [name]="'Profile · ' + (p.display_name || p.name)"></app-record-stamp></span>
+                  <span class="cut soft wide-only">{{ profileDepartmentName(p) }}</span>
+                  <span class="cut soft wide-only">{{ profileSummary(p) }}</span>
+                  <span class="move-btns"><ng-container *ngIf="canReorder(profileListState) && profiles().length > 1"><button type="button" data-move="-1" [disabled]="first" [attr.aria-label]="'Move ' + (p.display_name || p.name) + ' up'">↑<span>Move up</span></button><button type="button" data-move="1" [disabled]="last" [attr.aria-label]="'Move ' + (p.display_name || p.name) + ' down'">↓<span>Move down</span></button></ng-container></span>
+                  <app-price-cell [row]="p" [name]="p.display_name || p.name" [canEdit]="login.can('tests:edit')" [save]="saveProfilePrice" (told)="tell($event)"></app-price-cell>
+                  <app-row-menu [label]="'More for ' + (p.display_name || p.name)">
+                    <button type="button" (click)="openEditProfile(p)">Edit</button>
+                    <button type="button" *ngIf="p.active && login.can('tests:edit')" (click)="deactivateProfile(p)">Deactivate</button>
+                    <button type="button" *ngIf="!p.active && login.can('tests:edit')" (click)="activateProfile(p)">Reactivate</button>
+                    <button type="button" class="danger" *ngIf="login.can('tests:delete')" (click)="deleteProfile(p)">Delete</button>
+                  </app-row-menu>
+                </div>
+                <div class="move-end"></div>
+              </div>
+            <p class="ml-empty" *ngIf="!profilesLoading && !profiles().length">{{ profileListSearch.trim() ? 'No profile matches “' + profileListSearch.trim() + '”.' : profileListState === 'DEACTIVATED' ? 'Nothing deactivated.' : 'No profiles here yet.' }}</p>
             <div class="masters-pager" *ngIf="profileListTotal > 0">
               <label>Rows
                 <select [ngModel]="profilePageSize" (ngModelChange)="setProfilePageSize(+$event)">
@@ -884,7 +828,7 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
 
     </section>
   `,
-  styles: [COMPACT_TABS_STYLES, `
+  styles: [MASTER_LIST_STYLES, COMPACT_TABS_STYLES, `
     :host{display:block;min-width:0}
     .masters-shell{
       padding:4px 20px 18px;
@@ -1029,10 +973,6 @@ Pregnancy: 11.0 - 14.0"></textarea><button class="reference-format-btn" type="bu
     .masters-pager button{width:32px;height:32px;border:1px solid var(--border);border-radius:10px;background:var(--input);color:var(--text);font-weight:950;cursor:pointer}
     .masters-pager button:disabled{opacity:.45;cursor:not-allowed}
     .masters-pager b{min-width:64px;text-align:center;color:var(--text)}
-    .masters-fetch-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--border));border-radius:14px;background:color-mix(in srgb,var(--accent-soft) 70%,var(--panel))}
-    .masters-fetch-banner b{font-size:13px;font-weight:900;color:var(--text)}
-    .masters-fetch-banner small{color:var(--muted);font-size:11px;font-weight:750}
-    .masters-fetch-spinner{width:16px;height:16px;border-radius:50%;border:2px solid color-mix(in srgb,var(--accent) 30%,transparent);border-top-color:var(--accent);animation:mastersSpin .7s linear infinite;flex:0 0 auto}
     .table-card.is-loading{opacity:.55;pointer-events:none}
     @keyframes mastersSpin{to{transform:rotate(360deg)}}
 `]
@@ -1046,7 +986,6 @@ export class MastersPageComponent implements OnInit, OnDestroy {
   testListDepartment = '';
   testListState: 'ACTIVE' | 'DEACTIVATED' = 'ACTIVE';
   testListStatus: 'ALL' | 'ACTIVE' | 'INACTIVE' | 'BILLABLE' | 'NON_BILLABLE' = 'ALL';
-  testListGroupMode: 'DEPARTMENT' | 'NONE' = 'NONE';
   testPage = 1;
   testPageSize = 50;
   testListTotal = 0;
@@ -1072,9 +1011,9 @@ export class MastersPageComponent implements OnInit, OnDestroy {
   profileNestedSearch = '';
   profileTestPickerResults: any[] = [];
   profileNestedPickerResults: any[] = [];
-  draggedTest: any = null;
   draggedDepartment: any = null;
-  draggedProfile: any = null;
+  profileListState: 'ACTIVE' | 'DEACTIVATED' = 'ACTIVE';
+  profileCounts = { ACTIVE: 0, DEACTIVATED: 0 };
   originalTestSnapshot: any = null;
   masterDialog: any = null;
   private masterDialogResolver: ((value:any)=>void) | null = null;
@@ -1191,10 +1130,10 @@ export class MastersPageComponent implements OnInit, OnDestroy {
       testListDepartment: this.testListDepartment,
       testListState: this.testListState,
       testListStatus: this.testListStatus,
-      testListGroupMode: this.testListGroupMode,
       profilePage: this.profilePage,
       profilePageSize: this.profilePageSize,
       profileListSearch: this.profileListSearch,
+      profileListState: this.profileListState,
       profileListStatus: this.profileListStatus
     });
   }
@@ -1209,12 +1148,12 @@ export class MastersPageComponent implements OnInit, OnDestroy {
     this.testListSearch = String(saved.testListSearch || '');
     this.testListDepartment = String(saved.testListDepartment || '');
     if (['ACTIVE', 'DEACTIVATED'].includes(String(saved.testListState || ''))) this.testListState = saved.testListState as any;
-    if (['ALL', 'ACTIVE', 'INACTIVE', 'BILLABLE', 'NON_BILLABLE'].includes(String(saved.testListStatus || ''))) {
+    if (['ALL', 'BILLABLE', 'NON_BILLABLE'].includes(String(saved.testListStatus || ''))) {
       this.testListStatus = saved.testListStatus as any;
     }
-    if (saved.testListGroupMode === 'DEPARTMENT' || saved.testListGroupMode === 'NONE') this.testListGroupMode = saved.testListGroupMode;
     this.profileListSearch = String(saved.profileListSearch || '');
-    if (['ALL', 'ACTIVE', 'INACTIVE', 'BILLABLE', 'NON_BILLABLE', 'REPORTING'].includes(String(saved.profileListStatus || ''))) {
+    if (['ACTIVE', 'DEACTIVATED'].includes(String(saved.profileListState || ''))) this.profileListState = saved.profileListState as any;
+    if (['ALL', 'BILLABLE', 'NON_BILLABLE', 'REPORTING'].includes(String(saved.profileListStatus || ''))) {
       this.profileListStatus = saved.profileListStatus as any;
     }
     this.testPage = Math.max(1, Math.floor(Number(saved.testPage) || 1));
@@ -1237,6 +1176,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
 
   async loadTestsPage(){
     const api = this.mastersSearchApi();
+    await this.orderSaved();
     const seq = ++this.testListLoadSeq;
     this.testsLoading = true;
     try {
@@ -1280,6 +1220,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
 
   async loadProfilesPage(){
     const api = this.mastersSearchApi();
+    await this.orderSaved();
     const seq = ++this.profileListLoadSeq;
     this.profilesLoading = true;
     try {
@@ -1292,6 +1233,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
       }
       const result = await api.searchMastersProfiles({
         q: this.profileListSearch,
+        state: this.profileListState,
         status: this.profileListStatus,
         page: this.profilePage,
         pageSize: this.profilePageSize
@@ -1300,6 +1242,7 @@ export class MastersPageComponent implements OnInit, OnDestroy {
       const rows = Array.isArray(result?.rows) ? result.rows : [];
       this.profiles.set(rows);
       this.profileListTotal = Math.max(0, +result?.total || rows.length);
+      this.profileCounts = { ACTIVE: +result?.counts?.ACTIVE || 0, DEACTIVATED: +result?.counts?.DEACTIVATED || 0 };
       this.profilePage = Math.max(1, +result?.page || this.profilePage);
       this.profilePageSize = +result?.pageSize || this.profilePageSize;
       const maxPage = Math.max(1, Math.ceil(this.profileListTotal / Math.max(1, this.profilePageSize)));
@@ -2094,6 +2037,8 @@ export class MastersPageComponent implements OnInit, OnDestroy {
       if(!ok) return;
     }
     this.activeTab = tab;
+    this.listState = 'ACTIVE';
+    this.told.set(null);
     this.persistPageState();
     if(tab !== 'tests' && this.testMasterView === 'form') await this.backToTestList(true);
     if(tab !== 'profiles' && this.profileMasterView === 'form') await this.backToProfileList(true);
@@ -2142,30 +2087,22 @@ export class MastersPageComponent implements OnInit, OnDestroy {
   setTestListState(state:'ACTIVE' | 'DEACTIVATED'){
     this.testListState = state;
     this.testListDepartment = '';
-    this.testListGroupMode = 'NONE';
     if(state === 'ACTIVE' && this.testListStatus === 'INACTIVE') this.testListStatus = 'ALL';
     if(state === 'DEACTIVATED') this.testListStatus = 'ALL';
     this.testPage = 1;
     void this.loadTestsPage();
   }
+  setProfileListState(state:'ACTIVE' | 'DEACTIVATED'){
+    this.profileListState = state;
+    this.profileListStatus = 'ALL';
+    this.onProfileListFilterChange();
+  }
   setTestListDepartment(id:any){
     this.testListDepartment = id === '' || id === null || id === undefined ? '' : String(id);
-    this.testListGroupMode = 'NONE';
     this.testPage = 1;
     void this.loadTestsPage();
   }
-  activeTestCount(){ return this.testCounts.ACTIVE; }
-  deactivatedTestCount(){ return this.testCounts.DEACTIVATED; }
-  testListTotalCount(){ return this.testCounts.activeFiltered; }
   testCountForDepartment(id:any){ return Math.max(0, +this.testCounts.byDepartment[String(id)] || 0); }
-  isTestDepartmentSelected(id:any){ return this.testListDepartment === String(id); }
-  testMatchesStatus(t:any){
-    if(this.testListState === 'DEACTIVATED') return !t.active;
-    if(!t.active) return false;
-    if(this.testListStatus === 'BILLABLE') return !!t.billable;
-    if(this.testListStatus === 'NON_BILLABLE') return !t.billable;
-    return true;
-  }
   isDuplicateTestCode(){
     const code = String(this.test.code || '').trim().toUpperCase();
     if(!code) return false;
@@ -2253,32 +2190,69 @@ export class MastersPageComponent implements OnInit, OnDestroy {
     }
     return out;
   }
-  onTestDragStart(t:any){ this.draggedTest = t; }
-  onTestDragOver(event: DragEvent){ event.preventDefault(); }
-  async onTestDrop(target:any){
-    if(!this.draggedTest || !target || +this.draggedTest.id === +target.id) return;
-    const dept = target.department_id || this.draggedTest.department_id || null;
-    const rows = this.filteredTests().filter((t:any)=>!dept || +t.department_id === +dept);
-    const moving = this.draggedTest;
-    const without = rows.filter((t:any)=>+t.id !== +moving.id);
-    const targetIndex = without.findIndex((t:any)=>+t.id === +target.id);
-    without.splice(Math.max(0,targetIndex), 0, moving);
-    const updates = this.buildGapOrderUpdates(without, 'report_order', 'billing_order');
-    try {
-      if(window.limsApi.reorderTests) await window.limsApi.reorderTests(updates);
-      else {
-        await this.showMasterAlert('Restart required', 'Test reorder needs an app restart to load the new API.');
-        return;
-      }
-      // Refresh current page only — never reload full masters.
-      await this.loadTestsPage();
-      this.changed.emit();
-    } catch (err:any) {
-      await this.showMasterAlert('Reorder failed', String(err?.message || err || 'Could not update test order.').replace(/^Error:\s*/i, ''));
-    } finally {
-      this.draggedTest = null;
+  canReorder(state:'ACTIVE' | 'DEACTIVATED'){ return state === 'ACTIVE' && this.login.can('tests:edit'); }
+  /** A click anywhere on the row opens it, except on its price, menu and move buttons. */
+  rowClick(event: Event): boolean { return !(event.target as HTMLElement).closest('app-price-cell, app-row-menu, app-record-stamp, .move-btns, .move-grip'); }
+  /** The page's tests under their departments, in the order the database gives. */
+  readonly testGroups = computed(() => {
+    const groups: Array<{ id: number; department: string; tests: any[]; move: (key: string, steps: number) => void }> = [];
+    for(const t of this.tests()){
+      const id = +t.department_id || 0;
+      let group = groups.find((g) => g.id === id);
+      if(!group) groups.push(group = { id, department: t.department_name || 'No department', tests: [], move: (key, steps) => this.moveTest(id, key, steps) });
+      group.tests.push(t);
     }
+    return groups;
+  });
+  private movedRows(rows: any[], key: string, steps: number){
+    const next = [...rows], from = next.findIndex((x:any) => String(x.id) === key);
+    if(from >= 0) next.splice(Math.max(0, Math.min(next.length - 1, from + steps)), 0, ...next.splice(from, 1));
+    return next;
   }
+  private moveTest(departmentId: number, key: string, steps: number){
+    const mine = (t:any) => (+t.department_id || 0) === departmentId;
+    const moved = this.movedRows(this.tests().filter(mine), key, steps);
+    let i = 0;
+    this.tests.set(this.tests().map((t:any) => mine(t) ? moved[i++] : t));
+    this.saveOrder(`tests-${departmentId}`, () => window.limsApi.reorderTests!(moved.map((t:any) => ({ id: +t.id }))), () => this.loadTestsPage());
+  }
+  readonly moveProfile = (key: string, steps: number) => {
+    const moved = this.movedRows(this.profiles(), key, steps);
+    this.profiles.set(moved);
+    this.saveOrder('profiles', () => window.limsApi.reorderProfiles!(moved.map((p:any) => ({ id: +p.id }))), () => this.loadProfilesPage());
+  };
+  /** Moves are saved one after the other in the background; of several quick moves in one list only the last order is sent. */
+  private readonly orderQueue = new Map<string, { save: () => Promise<unknown>; reload: () => Promise<void> }>();
+  private orderWork: Promise<void> | null = null;
+  private saveOrder(list: string, save: () => Promise<unknown>, reload: () => Promise<void>){
+    this.orderQueue.set(list, { save, reload });
+    this.orderWork ??= this.sendOrders();
+  }
+  private async sendOrders(){
+    let failed: { message: string; reload: () => Promise<void> } | null = null;
+    for(let next = this.orderQueue.entries().next(); !next.done; next = this.orderQueue.entries().next()){
+      const [list, job] = next.value;
+      this.orderQueue.delete(list);
+      try { await job.save(); }
+      catch (err:any) { failed = { message: this.plainMessage(err, 'The new order could not be saved.'), reload: job.reload }; }
+    }
+    this.orderWork = null;
+    if(failed){ this.tell({ text: failed.message, bad: true }); await failed.reload(); }
+    else this.changed.emit();
+  }
+  private async orderSaved(){ while(this.orderWork) await this.orderWork; }
+  private plainMessage(err:any, other:string){ return String(err?.message || other).replace(/^.*Error:\s*/, ''); }
+  readonly saveTestPrice = (id: number, price: number) => window.limsApi.setTestField!({ id, price }).then((r:any) => { this.changed.emit(); return r; });
+  readonly saveProfilePrice = (id: number, price: number) => window.limsApi.setProfileField!({ id, price }).then((r:any) => { this.changed.emit(); return r; });
+  /** A short message at the bottom of the page. */
+  readonly told = signal<{ text: string; bad?: boolean; undo?: () => void } | null>(null);
+  private toldTimer: any = 0;
+  tell(message: { text: string; bad?: boolean; undo?: () => void }){
+    this.told.set(message);
+    clearTimeout(this.toldTimer);
+    this.toldTimer = setTimeout(() => this.told.set(null), message.undo ? 6000 : 4000);
+  }
+  undoTold(){ const undo = this.told()?.undo; this.told.set(null); undo?.(); }
   onDepartmentDragStart(d:any){ this.draggedDepartment = d; }
   onDepartmentDragOver(event: DragEvent){ event.preventDefault(); }
   async onDepartmentDrop(target:any){
@@ -2300,70 +2274,21 @@ export class MastersPageComponent implements OnInit, OnDestroy {
       this.draggedDepartment = null;
     }
   }
-  onProfileDragStart(p:any){ this.draggedProfile = p; }
-  onProfileDragOver(event: DragEvent){ event.preventDefault(); }
-  async onProfileDrop(target:any){
-    if(!this.draggedProfile || !target || +this.draggedProfile.id === +target.id) return;
-    const rows = this.filteredProfiles();
-    const moving = this.draggedProfile;
-    const without = rows.filter((p:any)=>+p.id !== +moving.id);
-    const targetIndex = without.findIndex((p:any)=>+p.id === +target.id);
-    without.splice(Math.max(0, targetIndex), 0, moving);
-    const updates = this.buildGapOrderUpdates(without, 'report_order', 'billing_order');
+  private async setActive(kind:'test' | 'profile', row:any, active:boolean){
+    const name = row.display_name || row.name || row.code;
+    if(!active && !(await this.showMasterConfirm(`Deactivate ${kind}?`,
+      [`Deactivate ${kind} "${name}"?`, 'It will not show in lists, billing or report typing any more, only under Deactivated.', 'Old bills and old reports stay as they are.'], 'Deactivate', true))) return;
     try {
-      if(!window.limsApi.reorderProfiles) {
-        await this.showMasterAlert('Restart required', 'Profile reorder needs an app restart to load the new API. Please restart LIMS and try again.');
-        return;
-      }
-      await window.limsApi.reorderProfiles(updates);
-      await this.loadProfilesPage();
+      await (kind === 'test' ? window.limsApi.setTestField! : window.limsApi.setProfileField!)({ id: +row.id, active });
+      this.tell({ text: active ? `${name} is active again.` : `${name} deactivated.` });
+      await (kind === 'test' ? this.loadTestsPage() : this.loadProfilesPage());
       this.changed.emit();
-    } catch (err:any) {
-      await this.showMasterAlert('Reorder failed', String(err?.message || err || 'Could not update profile order.').replace(/^Error:\s*/i, ''));
-    } finally {
-      this.draggedProfile = null;
-    }
+    } catch (err:any) { await this.showMasterAlert('Not changed', this.plainMessage(err, 'Please try again.')); }
   }
-
-  /** Keep existing order scale on the current page; avoid resetting everything to 1000,2000,... */
-  private buildGapOrderUpdates(ordered: any[], reportKey: string, billingKey: string) {
-    const orders = ordered.map((row: any) => Math.max(0, +row?.[reportKey] || +row?.priority || 0));
-    const minOrder = orders.length ? Math.min(...orders.filter((n) => n > 0).concat([1000])) : 1000;
-    const step = 1000;
-    return ordered
-      .map((row: any, i: number) => {
-        const id = +row.id;
-        if (!Number.isFinite(id) || id <= 0) return null;
-        const reportOrder = minOrder + i * step;
-        const billingOrder = Math.max(0, +row?.[billingKey] || 0) || reportOrder;
-        return { id, report_order: reportOrder, billing_order: billingOrder };
-      })
-      .filter(Boolean) as any[];
-  }
-  async deactivateTest(t:any){
-    const ok = await this.showMasterConfirm(
-      'Deactivate test?',
-      [`Deactivate test "${t.display_name || t.name}"?`, 'It will be hidden from active Test Master list, billing selection, reporting selection, and future usage lists.', 'Old bills and old reports will remain unchanged.'],
-      'Deactivate',
-      true
-    );
-    if(!ok) return;
-    await window.limsApi.saveTest({ ...t, active:false, billable:false, active_for_reporting:false });
-    await this.reload();
-    this.changed.emit();
-  }
-
-  async activateTest(t:any){
-    const ok = await this.showMasterConfirm(
-      'Activate test?',
-      [`Activate test "${t.display_name || t.name}"?`, 'It will return to the active Test Master list and can be selected again for billing and reporting.'],
-      'Activate'
-    );
-    if(!ok) return;
-    await window.limsApi.saveTest({ ...t, active:true, billable:true, active_for_reporting:true });
-    await this.reload();
-    this.changed.emit();
-  }
+  deactivateTest(t:any){ return this.setActive('test', t, false); }
+  activateTest(t:any){ return this.setActive('test', t, true); }
+  deactivateProfile(p:any){ return this.setActive('profile', p, false); }
+  activateProfile(p:any){ return this.setActive('profile', p, true); }
 
   async deleteTest(t:any){
     const ok = await this.showMasterConfirm(
@@ -2413,17 +2338,6 @@ export class MastersPageComponent implements OnInit, OnDestroy {
   }
 
   trackByProfileId(_index:number, item:any){ return item?.id; }
-  profileMatchesStatus(p:any){
-    if(this.profileListStatus === 'ACTIVE') return !!p.active;
-    if(this.profileListStatus === 'INACTIVE') return !p.active;
-    if(this.profileListStatus === 'BILLABLE') return !!p.billable;
-    if(this.profileListStatus === 'NON_BILLABLE') return !p.billable;
-    if(this.profileListStatus === 'REPORTING') return !!p.active_for_reporting;
-    return true;
-  }
-  filteredProfiles(){
-    return [...this.profiles()].sort((a:any,b:any) => (+a.billing_order || +a.priority || 0) - (+b.billing_order || +b.priority || 0) || (+a.report_order || 0) - (+b.report_order || 0) || String(a.name||'').localeCompare(String(b.name||'')));
-  }
   openCreateProfile(){
     this.profileFormMode = 'create';
     this.resetProfile();
@@ -2747,6 +2661,20 @@ export class MastersPageComponent implements OnInit, OnDestroy {
       update_billing: true,
       update_reporting: true
     };
+  }
+  /** Departments, Units and Specimens: which rows are shown. */
+  listState:'ACTIVE' | 'DEACTIVATED' = 'ACTIVE';
+  rowsIn(rows:any[], state = this.listState){ return (rows || []).filter((x:any) => this.isDepartmentActive({ active: x.active ?? x.is_active }) === (state === 'ACTIVE')); }
+  /** Units in use, and the one the test already has. */
+  pickUnits(currentId:any){ return this.units().filter((u:any) => this.isDepartmentActive(u) || +u.id === +currentId); }
+  async setListed(kind:'unit' | 'specimen', row:any, active:boolean, undo = true){
+    try {
+      if(kind === 'unit') await window.limsApi.saveUnit({ ...row, active });
+      else await window.limsApi.saveSpecimen({ id: row.id, name: row.name, code: row.code || '', is_active: active });
+      await this.reload();
+      this.changed.emit();
+      this.tell({ text: `${row.name} ${active ? 'is active again' : 'deactivated'}.`, undo: undo ? () => void this.setListed(kind, row, !active, false) : undefined });
+    } catch (err:any) { await this.showMasterAlert('Not changed', this.plainMessage(err, 'Please try again.')); }
   }
   editUnit(u:any){ this.unit={...u}; }
   editTest(t:any){

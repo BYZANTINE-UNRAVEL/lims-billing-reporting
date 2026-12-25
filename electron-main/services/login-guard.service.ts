@@ -53,6 +53,7 @@ const PLANS: Record<string, PlanFn> = {
 
   'masters:department:save': master('department'), 'masters:department:delete': removed('department'),
   'masters:unit:save': master('unit'), 'masters:specimen:save': master('specimen'),
+  'masters:test:set': master('test'), 'masters:profile:set': master('profile'),
   'masters:test:save': master('test'), 'masters:test:delete': removed('test'),
   'masters:profile:save': master('profile'), 'masters:profile:delete': removed('profile'),
   'masters:equipment:save': master('equipment'), 'masters:equipment:delete': removed('equipment'),

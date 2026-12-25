@@ -107,13 +107,20 @@ export class ReportDocumentService extends ReportContentService {  async createR
     const showReportTitle = this.reportBool('report.simple.reportTitleEnabled', true);
     const reportTitleText = this.reportSetting('report.simple.reportTitleText', 'LABORATORY REPORT');
 
-    const tableColumns = this.reportTableColumnKeys();
-    const tableWidths = this.reportResultTableWidths(tableColumns);
-    const buildTableHeader = () => tableColumns.map((key:string) => ({
-      text: this.reportTableColumnLabel(key),
-      style: 'columnHeader',
-      alignment: this.reportTableColumnHeaderAlign(key)
-    }));
+    const allTableColumns = this.reportTableColumnKeys();
+    // The columns of the table being filled; a table that does not use Reference is built without it.
+    let tableColumns = allTableColumns;
+    let tableWidths = this.reportResultTableWidths(tableColumns);
+    const tableColumnSets:string[][] = [];
+    const tableUsesReference:boolean[] = [];
+    let tablesWithoutReference = new Set<number>();
+    const useColumnsOfTable = (index:number) => {
+      tableColumns = tablesWithoutReference.has(index) ? allTableColumns.filter((key:string) => key !== 'reference' && key !== 'reference_method') : allTableColumns;
+      tableWidths = this.reportResultTableWidths(tableColumns);
+      tableColumnSets[index] = tableColumns;
+    };
+    useColumnsOfTable(0);
+    const buildTableHeader = () => this.reportTableHeadingRow(tableColumns);
     // One continuous results table so pdfmake headerRows can reprint
     // Test/Specimen|Flag|Result|Unit|Reference on every page. Flag cells use SVG
     // (not canvas), so colSpan section rows in the same table are safe.
@@ -122,6 +129,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
     let tableBody:any[] = tableBodies[0];
     const beginFreshReportTable = (reason = 'continued') => {
       if (tableBody.length <= 1) return;
+      useColumnsOfTable(tableBodies.length);
       tableBody = [buildTableHeader()];
       tableBodies.push(tableBody);
       tableBreakReasons.push(reason);
@@ -237,7 +245,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
       }
     };
     const flushAllProfileInterpretations = () => { while (activeProfileInterpretations.length) flushProfileInterpretation(); };
-    for (const item of printableItems) {
+    const addItem = (item:any) => {
       const headingKind = String(item?.heading_kind || '').toUpperCase();
       const isDepartmentHeading = !item?.test_id && headingKind === 'DEPARTMENT';
       const currentDepartmentId = +(item?.department_id || 0) || 0;
@@ -296,7 +304,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
           lastRenderedDepartmentId = currentDepartmentId;
           lastRenderedDepartmentName = currentDepartmentName;
         }
-        continue;
+        return;
       }
 
       activeProfileInterpretations.forEach((x:any) => {
@@ -351,6 +359,8 @@ export class ReportDocumentService extends ReportContentService {  async createR
       if (showReference && referencePlacement === 'right-column' && referenceOnly) refStack.push(this.buildReferencePdfNode(referenceOnly, refStack.length ? [0,4,0,0] : [0,0,0,0], this.reportTableColumnBodyAlign('reference_method')));
       if (showMethod && method && methodPlacement === 'under-reference') refStack.push({ text: methodText, style:'refMethod', margin:[0,6,0,0] });
 
+      if (unitText.trim() || referenceOnly.trim() || refStack.length) tableUsesReference[tableBodies.length - 1] = true;
+
       const resultText = this.safeText(this.formatReportResultForDisplay(item, item.result_value), '-');
       const hasSeparateFlagColumn = tableColumns.includes('flag');
       
@@ -395,7 +405,7 @@ export class ReportDocumentService extends ReportContentService {  async createR
       if (joinUnit) rawRow[resultAt].text = [{ text: resultText }, { text: ` ${unitText}`, style: 'tableData' }];
       const rowLineCounts = rawRow.map((cell:any) => this.reportTableBodyCellLineCount(cell));
       const rowMaxLines = Math.max(1, ...rowLineCounts);
-      const row = rawRow.map((cell:any, index:number) => this.applyReportTableBodyAlignment(cell, tableColumns[index], rowMaxLines, rowLineCounts[index]));
+      const row = rawRow.map((cell:any, index:number) => this.applyReportTableBodyAlignment(cell, tableColumns[index], rowMaxLines, rowLineCounts[index], tableColumns));
       if (resultSpan > 1) {
         const printed = joinUnit ? `${resultText} ${unitText}` : resultText;
         row[resultAt] = this.spanResultCell(row[resultAt], printed, resultSpan, Number(tableWidths[resultAt]) || 0);
@@ -411,8 +421,23 @@ export class ReportDocumentService extends ReportContentService {  async createR
       if (this.remarksAllowed() && this.hasPrintableHtml(item.recheck_remarks)) {
         tableBody.push(spanRow({ stack:this.buildRemarksPdfNodes(item.recheck_remarks), colSpan:tableColumns.length }));
       }
+    };
+    const addAllItems = () => { for (const item of printableItems) addItem(item); flushAllProfileInterpretations(); };
+    addAllItems();
+    // A table in which no test has a reference, a method beside it or a unit is built again without the empty Reference column.
+    const hasTests = (body:any[]) => body.some((row:any[], index:number) => index > 0 && !row[0]?.headerKind);
+    tablesWithoutReference = new Set(tableBodies.map((_body:any, index:number) => index).filter((index:number) => !tableUsesReference[index] && hasTests(tableBodies[index])));
+    if (tablesWithoutReference.size) {
+      useColumnsOfTable(0);
+      tableBody = [buildTableHeader()];
+      tableBodies.splice(0, tableBodies.length, tableBody);
+      tableBreakReasons.splice(0, tableBreakReasons.length, '');
+      lastRenderedProfileId = 0;
+      lastRenderedDepartmentId = 0;
+      lastRenderedDepartmentName = '';
+      hasAnyDepartment = false;
+      addAllItems();
     }
-    flushAllProfileInterpretations();
 
     if (tableBody.length === 1) {
       tableBody.push(spanRow({ text:'No approved report items found', colSpan:tableColumns.length, alignment:'center', margin:[0,8,0,8], color:'#64748b' }));
@@ -447,11 +472,13 @@ export class ReportDocumentService extends ReportContentService {  async createR
         ? Math.min(2, this.reportNumber('report.simple.tableMarginBottomMm', 6))
         : this.reportNumber('report.simple.tableMarginBottomMm', 6);
       const topMm = this.reportNumber('report.simple.tableMarginTopMm', 2);
+      // Without any heading there is no heading row to print.
+      const headed = body[0].some((cell:any) => String(cell?.text || '').trim());
       content.push({
         pageBreak: index > 0 && ['profile', 'category', 'test'].includes(breakReason) ? 'before' : undefined,
         margin:[this.mmToPt(this.reportNumber('report.simple.tableMarginLeftMm', 0, 0, 100), 0), this.mmToPt(topMm, 0), this.mmToPt(this.reportNumber('report.simple.tableMarginRightMm', 0, 0, 100), 0), this.mmToPt(tableBottomMm, showContinued ? 6 : 18)],
-        // Clone widths per table — shared arrays can be mutated by pdfmake across page-break tables.
-        table:{ headerRows: 1, dontBreakRows:true, keepWithHeaderRows: 1, widths: Array.isArray(tableWidths) ? [...tableWidths] : tableWidths, body },
+        // Own widths per table — shared arrays can be mutated by pdfmake across page-break tables.
+        table:{ headerRows: headed ? 1 : 0, dontBreakRows:true, keepWithHeaderRows: headed ? 1 : 0, widths: this.reportResultTableWidths(tableColumnSets[index]), body: headed ? body : body.slice(1) },
         layout:this.reportTableLayout()
       });
       if (showContinued) {

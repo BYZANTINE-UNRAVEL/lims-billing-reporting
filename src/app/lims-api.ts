@@ -68,17 +68,19 @@ export interface LimsApi {
   getBillingCatalogItem?(type: string, id: number): Promise<any | null>;
   saveTest(item: any): Promise<any[]>;
   deleteTest?(id: number): Promise<any[]>;
-  reorderTests?(items: any[]): Promise<any[]>;
+  setTestField?(x: { id: number; price?: number; active?: boolean }): Promise<any>;
+  setProfileField?(x: { id: number; price?: number; active?: boolean }): Promise<any>;
+  reorderTests?(items: any[]): Promise<any>;
   listSpecimens(): Promise<any[]>;
   saveSpecimen(item: any): Promise<any[]>;
   listMethods(): Promise<any[]>;
   listProfiles(activeOnly?: boolean): Promise<any[]>;
   searchMastersProfiles?(filters?: {
-    q?: string; search?: string; status?: string; page?: number; pageSize?: number;
+    q?: string; search?: string; state?: string; status?: string; page?: number; pageSize?: number;
   }): Promise<{ rows: any[]; total: number; page: number; pageSize: number; counts?: any }>;
   getProfile?(id: number): Promise<any | null>;
   saveProfile(item: any): Promise<any[]>;
-  reorderProfiles?(items: any[]): Promise<any[]>;
+  reorderProfiles?(items: any[]): Promise<any>;
   deleteProfile?(id: number): Promise<any[]>;
   listHistoryChartGroups?(activeOnly?: boolean): Promise<any[]>;
   getHistoryChartGroup?(id: number): Promise<any | null>;

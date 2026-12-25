@@ -601,6 +601,7 @@ export class ReportCoreService {
         'report.simple.tableUnitPct': '10',
         'report.simple.tableRangePct': '43',
         'report.simple.tableColumnArrangement': 'test_specimen,result_flag,unit,reference_method',
+        'report.simple.tableHeadingJoin': '',
         'report.simple.tableFlagsEnabled': 'true',
         'report.simple.tableShowFlagColumn': 'false',
         'report.simple.resultSpan': 'both',

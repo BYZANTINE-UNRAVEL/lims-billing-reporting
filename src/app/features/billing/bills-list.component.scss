@@ -187,3 +187,7 @@ kbd { font: 800 10px/1 ui-monospace, Consolas, monospace; padding: 3px 5px; bord
 .bl-who-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 .bl-who-dot.billed { background: #3b82f6; } .bl-who-dot.pay { background: #16a34a; } .bl-who-dot.edit { background: #f59e0b; }
 .bl-stamp { margin-left: auto; }
+
+/* Stays at the right edge when the window is too narrow for the whole table. */
+.bl-table .bl-print { position: sticky; right: 0; z-index: 1; width: 52px; text-align: center; cursor: default; background: var(--panel); }
+.bl-table td.bl-print .bl-btn { margin: 0 auto; }

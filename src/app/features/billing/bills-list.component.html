@@ -26,6 +26,8 @@
       <button type="button" class="bl-btn bl-icon" (click)="load()" [disabled]="busy()" title="Refresh" aria-label="Refresh">
         <svg viewBox="0 0 24 24" aria-hidden="true" [class.spin]="busy()"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
       </button>
+      <button type="button" class="bl-btn" appNeed="statements:export" (click)="exportList('pdf')" [disabled]="!count() || !!working()" title="Print this list of bills" data-testid="bills-print-list">
+        <app-icon name="print"></app-icon>Print list</button>
       <button type="button" class="bl-btn" appNeed="statements:export" [matMenuTriggerFor]="exportMenu" [disabled]="!count() || !!working()" data-testid="bills-export-btn">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>Export</button>
       <button type="button" class="bl-new" appNeed="bills:create" (click)="newBill.emit()" data-testid="bills-new" title="New bill (N or F8)">
@@ -33,7 +35,7 @@
       </button>
     </div>
   </header>
-  <mat-menu #exportMenu="matMenu" xPosition="before">
+  <mat-menu #exportMenu="matMenu" xPosition="before" class="lims-solid-menu">
     <button mat-menu-item type="button" (click)="exportList('pdf')">Print list / PDF</button>
     <button mat-menu-item type="button" (click)="exportList('consolidated')" data-testid="bills-consolidated">Consolidated statement (day and referrer)</button>
     <button mat-menu-item type="button" (click)="exportList('excel')">Excel</button>
@@ -64,11 +66,11 @@
     <span class="bl-act-gap"></span>
     <button type="button" class="bl-act" [matMenuTriggerFor]="bulkPrintMenu" [disabled]="!!working()"><app-icon name="print"></app-icon>Print as one PDF</button>
     <button type="button" class="bl-act" appNeed="statements:export" [matMenuTriggerFor]="bulkExportMenu" [disabled]="!!working()"><app-icon name="download"></app-icon>Export</button>
-    <mat-menu #bulkPrintMenu="matMenu">
+    <mat-menu #bulkPrintMenu="matMenu" class="lims-solid-menu">
       <button mat-menu-item type="button" (click)="printTicked(true)">With receipts</button>
       <button mat-menu-item type="button" (click)="printTicked(false)">Without receipts</button>
     </mat-menu>
-    <mat-menu #bulkExportMenu="matMenu">
+    <mat-menu #bulkExportMenu="matMenu" class="lims-solid-menu">
       <button mat-menu-item type="button" (click)="exportList('excel', true)">Excel</button>
       <button mat-menu-item type="button" (click)="exportList('csv', true)">CSV</button>
     </mat-menu>
@@ -80,6 +82,7 @@
       <thead><tr>
         <th class="bl-tick"><input type="checkbox" [checked]="pageTicked()" (change)="togglePage()" aria-label="Tick this page"></th>
         <th *ngFor="let c of columns" [class.n]="c.number" (click)="sortBy(c.id)">{{ c.label }} <i>{{ sortMark(c.id) }}</i></th>
+        <th class="bl-print">Print</th>
       </tr></thead>
       <tbody>
         <ng-container *ngFor="let r of rows(); trackBy: byId">
@@ -95,15 +98,16 @@
             <td class="n">₹{{ money(r.paid) }}<small *ngIf="r.modes.length">{{ r.modes.join(', ') }}</small></td>
             <td class="n"><b [class.bl-due]="r.due > 0">₹{{ money(r.due) }}</b></td>
             <td><span class="bl-state" [ngClass]="r.state">{{ stateLabel(r) }}</span></td>
+            <td class="bl-print" (click)="$event.stopPropagation()" (dblclick)="$event.stopPropagation()"><button type="button" class="bl-btn bl-icon" (click)="askPrint(r)" [title]="'Print bill ' + r.bill_no" [attr.aria-label]="'Print bill ' + r.bill_no" data-testid="bill-print"><app-icon name="print"></app-icon></button></td>
           </tr>
           <tr class="bl-actions-row" *ngIf="openId() === r.id">
-            <td colspan="10">
+            <td colspan="11">
               <div class="bl-actions" data-testid="bills-actions">
                 <div class="bl-act-btns">
                   <button type="button" class="bl-act primary" (click)="openBill(r)"><app-icon name="edit"></app-icon>{{ r.cancelled ? 'Open' : 'Open / edit' }}<kbd>E</kbd></button>
                   <button type="button" class="bl-act" (click)="askPrint(r)"><app-icon name="print"></app-icon>Print<kbd>P</kbd></button>
                   <button type="button" class="bl-act" *ngIf="r.receipts.length" [matMenuTriggerFor]="receiptMenu"><app-icon name="receipt"></app-icon>Receipts ({{ r.receipts.length }})</button>
-                  <mat-menu #receiptMenu="matMenu">
+                  <mat-menu #receiptMenu="matMenu" class="lims-solid-menu">
                     <button mat-menu-item type="button" *ngFor="let x of r.receipts" (click)="openReceipt(r, x.id)">{{ x.receipt_no }} · ₹{{ money(x.amount) }} · {{ x.payment_mode }}</button>
                   </mat-menu>
                   <button type="button" class="bl-act" (click)="whatsapp(r)"><app-icon name="chat"></app-icon>WhatsApp<kbd>W</kbd></button>
@@ -144,7 +148,7 @@
       </tbody>
       <tfoot *ngIf="count()"><tr>
         <td colspan="6">Totals of all {{ count() }} matching bills (cancelled not counted)</td>
-        <td class="n">₹{{ money(totals().total) }}</td><td class="n">₹{{ money(totals().paid) }}</td><td class="n">₹{{ money(totals().due) }}</td><td></td>
+        <td class="n">₹{{ money(totals().total) }}</td><td class="n">₹{{ money(totals().paid) }}</td><td class="n">₹{{ money(totals().due) }}</td><td colspan="2"></td>
       </tr></tfoot>
     </table>
     <div class="bl-empty" *ngIf="!busy() && !count() && !error()" data-testid="bills-empty">

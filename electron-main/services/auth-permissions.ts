@@ -109,6 +109,7 @@ const CHANNELS: Record<string, Need | ((args: any[]) => Need)> = {
   'masters:unit:save': ([x]) => [id(x) ? 'lists:edit' : 'lists:create'],
   'masters:specimen:save': ([x]) => [id(x) ? 'lists:edit' : 'lists:create'],
   'masters:test:save': ([x]) => [id(x) ? 'tests:edit' : 'tests:create'],
+  'masters:test:set': ['tests:edit'], 'masters:profile:set': ['tests:edit'],
   'masters:test:delete': ['tests:delete'], 'masters:tests:reorder': ['tests:edit'],
   'masters:profile:save': ([x]) => [id(x) ? 'tests:edit' : 'tests:create'],
   'masters:profile:delete': ['tests:delete'], 'masters:profiles:reorder': ['tests:edit'],

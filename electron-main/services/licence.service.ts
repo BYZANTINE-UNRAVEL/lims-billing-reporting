@@ -27,7 +27,7 @@ const ALWAYS = new Set(['licence:status', 'licence:activate', 'licence:load-file
 export const WRITE_CHANNELS = new Set([
   'settings:save-all', 'settings:set-one', 'paths:set-data-dir', 'backup:restore', 'backup:import', 'debug:reset-workflow-data',
   'masters:department:save', 'masters:department:delete', 'masters:departments:reorder', 'masters:unit:save',
-  'masters:test:save', 'masters:test:delete', 'masters:tests:reorder', 'masters:specimen:save',
+  'masters:test:set', 'masters:profile:set', 'masters:test:save', 'masters:test:delete', 'masters:tests:reorder', 'masters:specimen:save',
   'masters:profile:save', 'masters:profile:delete', 'masters:profiles:reorder', 'masters:equipment:save', 'masters:equipment:delete',
   'masters:history-chart-group:save', 'masters:history-chart-group:delete', 'masters:history-chart-group:set-active',
   'consultants:save', 'consultants:delete', 'consultants:commission-config:save', 'consultants:item-rates:save',

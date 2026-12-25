@@ -571,6 +571,8 @@ function registerIpc() {
   safeIpcHandle('masters:billing-catalog:get', (_e, type, id) => db.getBillingCatalogItem(String(type || ''), Number(id)));
   safeIpcHandle('masters:test:save', (_e, x) => db.saveTest(x));
   safeIpcHandle('masters:test:delete', (_e, id) => db.deleteTest(id));
+  safeIpcHandle('masters:test:set', (_e, x) => db.setMasterField('test', x));
+  safeIpcHandle('masters:profile:set', (_e, x) => db.setMasterField('profile', x));
   safeIpcHandle('masters:tests:reorder', (_e, items) => db.reorderTests(items));
   safeIpcHandle('masters:specimens', () => db.listSpecimenTypes());
   safeIpcHandle('masters:specimen:save', (_e, x) => db.saveSpecimenType(x));

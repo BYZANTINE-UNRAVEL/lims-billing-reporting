@@ -37,7 +37,7 @@ interface SimpleReportSettings {
   orientation: 'portrait' | 'landscape';
   marginTopMm: number; marginRightMm: number; marginBottomMm: number; marginLeftMm: number;
   tableParamPct: number; tableAnalysedPct: number; tableUnitPct: number; tableRangePct: number;
-  tableColumnArrangement: string; tableFlagsEnabled: boolean; tableShowFlagColumn: boolean; resultSpan: ReportResultSpan; resultSpanJoinUnit: boolean; tableFlagMode: ReportFlagMode; tableFlagDisplayMode: ReportFlagDisplayMode; tableFlagSymbolPreset: ReportFlagSymbolPreset; highFlagText: string; lowFlagText: string; criticalHighFlagText: string; criticalLowFlagText: string; tableFlagDrawnArrowSizeMm: number; tableFlagDrawnArrowStrokeWidth: number; referenceSource: ReportReferenceSource;
+  tableColumnArrangement: string; tableHeadingJoin: string; tableFlagsEnabled: boolean; tableShowFlagColumn: boolean; resultSpan: ReportResultSpan; resultSpanJoinUnit: boolean; tableFlagMode: ReportFlagMode; tableFlagDisplayMode: ReportFlagDisplayMode; tableFlagSymbolPreset: ReportFlagSymbolPreset; highFlagText: string; lowFlagText: string; criticalHighFlagText: string; criticalLowFlagText: string; tableFlagDrawnArrowSizeMm: number; tableFlagDrawnArrowStrokeWidth: number; referenceSource: ReportReferenceSource;
   interpretationEnabled: boolean; interpretationSource: ReportInterpretationSource; interpretationPlacement: ReportInterpretationPlacement; interpretationLabel: string; interpretationShowLabel: boolean; interpretationShowBorder: boolean; interpretationBgColor: string; interpretationMarginTopMm: number; interpretationMarginBottomMm: number;
   remarksEnabled: boolean; remarksLabel: string; remarksShowLabel: boolean; remarksShowBorder: boolean; remarksBgColor: string; remarksMarginTopMm: number; remarksMarginBottomMm: number;
   profileRemarksEnabled: boolean; profileRemarksLabel: string; profileRemarksShowLabel: boolean; profileRemarksShowBorder: boolean; profileRemarksBgColor: string; profileRemarksMarginTopMm: number; profileRemarksMarginBottomMm: number;
@@ -99,7 +99,7 @@ const DEFAULT_REPORT_SETTINGS: SimpleReportSettings = {
   // Defaults intentionally mirror the uploaded Angular report-pdf.service.ts design.
   pageSize: 'A4', customWidthMm: 210, customHeightMm: 297, orientation: 'portrait', marginTopMm: 15, marginRightMm: 5.3, marginBottomMm: 2, marginLeftMm: 8.8,
   tableParamPct: 34, tableAnalysedPct: 13, tableUnitPct: 10, tableRangePct: 43,
-  tableColumnArrangement: 'test_specimen,result_flag,unit,reference_method', tableFlagsEnabled: true, tableShowFlagColumn: false, resultSpan: 'both', resultSpanJoinUnit: true, tableFlagMode: 'critical_flag_abnormal', tableFlagDisplayMode: 'text', tableFlagSymbolPreset: 'text', highFlagText: 'H', lowFlagText: 'L', criticalHighFlagText: 'CH', criticalLowFlagText: 'CL', tableFlagDrawnArrowSizeMm: 2.8, tableFlagDrawnArrowStrokeWidth: 1.1, referenceSource: 'saved',
+  tableColumnArrangement: 'test_specimen,result_flag,unit,reference_method', tableHeadingJoin: '', tableFlagsEnabled: true, tableShowFlagColumn: false, resultSpan: 'both', resultSpanJoinUnit: true, tableFlagMode: 'critical_flag_abnormal', tableFlagDisplayMode: 'text', tableFlagSymbolPreset: 'text', highFlagText: 'H', lowFlagText: 'L', criticalHighFlagText: 'CH', criticalLowFlagText: 'CL', tableFlagDrawnArrowSizeMm: 2.8, tableFlagDrawnArrowStrokeWidth: 1.1, referenceSource: 'saved',
   interpretationEnabled: false, interpretationSource: 'both', interpretationPlacement: 'after-test', interpretationLabel: 'Interpretation', interpretationShowLabel: true, interpretationShowBorder: false, interpretationBgColor: '#ffffff', interpretationMarginTopMm: 1.5, interpretationMarginBottomMm: 2,
   remarksEnabled: true, remarksLabel: 'Remarks', remarksShowLabel: true, remarksShowBorder: false, remarksBgColor: '#ffffff', remarksMarginTopMm: 1.5, remarksMarginBottomMm: 2,
   profileRemarksEnabled: true, profileRemarksLabel: 'Profile Remarks', profileRemarksShowLabel: true, profileRemarksShowBorder: false, profileRemarksBgColor: '#ffffff', profileRemarksMarginTopMm: 1.5, profileRemarksMarginBottomMm: 2,
@@ -283,15 +283,16 @@ const DEFAULT_REPORT_SETTINGS: SimpleReportSettings = {
               <div class="form-grid"><label><span>Result uses empty columns</span><select [ngModel]="settings().resultSpan" (ngModelChange)="updateField('resultSpan', $event)"><option value="both">No unit and no reference</option><option value="unit">No unit</option><option value="reference">No reference</option><option value="either">No unit or no reference</option><option value="off">Off</option></select></label><label class="check-card" *ngIf="settings().resultSpan === 'reference' || settings().resultSpan === 'either'"><input type="checkbox" [ngModel]="settings().resultSpanJoinUnit" (ngModelChange)="updateField('resultSpanJoinUnit', $event)"><span>No reference: print the unit beside the result</span></label></div>
               <div class="field-help">A long result runs into the Unit / Reference columns when the test has none (No unit / No reference in Masters, or left blank). Short results stay in line. If the method prints under or above the reference, that column is not empty and is not used.</div>
               <label><span>Column Arrangement</span><textarea rows="2" [ngModel]="settings().tableColumnArrangement" (ngModelChange)="updateField('tableColumnArrangement', $event)" placeholder="test_specimen,result_flag,unit,reference_method"></textarea></label>
-              <div class="field-help">Available keys: test_specimen, test, specimen, result_flag, result, flag, unit, reference_method, reference, method. Combined keys stay combined unless Specimen / Method / Flag is set to a separate column. Reference is always available. Hidden columns do not consume width. Label override: leave empty for default label, type __blank__ to print a blank header cell.</div>
+              <div class="field-help">Available keys: test_specimen, test, specimen, result_flag, result, flag, unit, reference_method, reference, method. Combined keys stay combined unless Specimen / Method / Flag is set to a separate column. Hidden columns do not consume width. The Reference column is left out when no test in the table has a reference or a unit. Clear a heading to print that column without one; when every heading is cleared, the heading row is not printed.</div>
               <div class="column-config-list">
-                <div class="column-config-row" *ngFor="let col of tableArrangementColumns(); trackBy: trackColumnKey">
+                <div class="column-config-row" *ngFor="let col of tableArrangementColumns(); let first = first; trackBy: trackColumnKey">
                   <div class="column-key">{{ col.key }}</div>
-                  <label><span>Column Label</span><input [ngModel]="tableColumnLabelValue(col.key)" (ngModelChange)="updateTableColumnLabel(col.key, $event)"></label>
+                  <label><span>Heading</span><input [ngModel]="tableColumnLabelValue(col.key)" (ngModelChange)="updateTableColumnLabel(col.key, $event)" [disabled]="!first && headingShared(col.key)" placeholder="No heading" [attr.data-testid]="'heading-' + col.key"></label>
                   <label><span>Width %</span><input type="number" min="1" max="90" step="0.5" [ngModel]="tableColumnWidthValue(col.key)" (ngModelChange)="updateTableColumnWidth(col.key, $event)"></label>
                   <label><span>Header Align</span><select [ngModel]="tableColumnHeaderAlignValue(col.key)" (ngModelChange)="updateTableColumnHeaderAlign(col.key, $event)"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
                   <label><span>Body Horizontal Align</span><select [ngModel]="tableColumnBodyAlignValue(col.key)" (ngModelChange)="updateTableColumnBodyAlign(col.key, $event)"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
                   <label class="check-card compact" *ngIf="tableColumnBodyAlignValue(col.key) === 'center'"><input type="checkbox" [ngModel]="tableColumnBodyVerticalCenterValue(col.key)" (ngModelChange)="updateTableColumnBodyVerticalCenter(col.key, $event)"><span>Body Vertical Center</span></label>
+                  <label class="share-heading" *ngIf="!first"><input type="checkbox" [ngModel]="headingShared(col.key)" (ngModelChange)="shareHeading(col.key, $event)" [attr.data-testid]="'share-' + col.key"><span>Same heading as the column before</span></label>
                 </div>
               </div>
               <div class="width-total" [class.warn]="tableArrangementWidthTotal() !== 100">Visible Width Total: {{ tableArrangementWidthTotal() }}%</div>
@@ -347,6 +348,7 @@ const DEFAULT_REPORT_SETTINGS: SimpleReportSettings = {
     .field-chip-row code { border:1px solid var(--border); border-radius:999px; padding:4px 8px; background:var(--rs-field); color:var(--text); font-size:11px; font-weight:900; }
     .wide-field textarea { min-height:132px; font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace; line-height:1.45; }
     .column-config-list { display:grid; gap:10px; }
+    .share-heading { grid-column:2 / -1; justify-self:start; display:flex; align-items:center; gap:8px; font-size:12px; font-weight:700; cursor:pointer; } .share-heading input { width:16px; height:16px; margin:0; }
     .column-config-row { display:grid; grid-template-columns:minmax(110px,.65fr) minmax(170px,1.1fr) minmax(85px,.45fr) minmax(115px,.65fr) minmax(150px,.8fr) minmax(150px,.8fr); gap:10px; align-items:end; border:1px solid var(--border); border-radius:14px; padding:10px; background:color-mix(in srgb,var(--rs-surface) 78%,var(--rs-surface-soft)); }
     .column-key { min-height:42px; display:flex; align-items:center; padding:0 10px; border:1px solid var(--border); border-radius:12px; color:var(--text); font-weight:950; background:var(--rs-field); word-break:break-word; }
     .width-total { justify-self:start; border:1px solid rgba(16,185,129,.45); color:#34d399; border-radius:999px; padding:7px 11px; font-weight:950; font-size:12px; }
@@ -847,6 +849,7 @@ export class ReportSettingsComponent implements OnInit {
       patientBarcodeHeightMm: await num('report.simple.patientBarcodeHeightMm', c.patientBarcodeHeightMm),
       patientBarcodeTextEnabled: await bool('report.simple.patientBarcodeTextEnabled', c.patientBarcodeTextEnabled),
       tableColumnArrangement: await get('report.simple.tableColumnArrangement', c.tableColumnArrangement),
+      tableHeadingJoin: await get('report.simple.tableHeadingJoin', c.tableHeadingJoin),
       tableFlagsEnabled: await bool('report.simple.tableFlagsEnabled', c.tableFlagsEnabled),
       tableShowFlagColumn: await bool('report.simple.tableShowFlagColumn', c.tableShowFlagColumn),
       resultSpan: (await get('report.simple.resultSpan', c.resultSpan)) as ReportResultSpan,
@@ -1044,9 +1047,13 @@ export class ReportSettingsComponent implements OnInit {
     return out.map(key => ({ key }));
   }
   trackColumnKey(_: number, item: { key: ReportTableColumnKey }){ return item.key; }
-  tableColumnLabelValue(key: ReportTableColumnKey): string { const meta = this.tableColumnMeta[key]; return String((this.settings() as any)[meta.labelKey] || meta.fallbackLabel); }
+  tableColumnLabelValue(key: ReportTableColumnKey): string { const meta = this.tableColumnMeta[key], label = String((this.settings() as any)[meta.labelKey] || meta.fallbackLabel); return label.trim().toLowerCase() === '__blank__' ? '' : label; }
   tableColumnWidthValue(key: ReportTableColumnKey): number { const meta = this.tableColumnMeta[key]; return this.percentValue((this.settings() as any)[meta.widthKey], meta.fallbackWidth); }
-  updateTableColumnLabel(key: ReportTableColumnKey, value: string){ const meta = this.tableColumnMeta[key]; this.updateField(meta.labelKey as any, String(value || meta.fallbackLabel) as any); }
+  updateTableColumnLabel(key: ReportTableColumnKey, value: string){ const meta = this.tableColumnMeta[key]; this.updateField(meta.labelKey as any, (String(value || '').trim() ? value : '__blank__') as any); }
+  /** Columns whose heading is the one of the column before them. */
+  private sharedHeadings(): string[] { return String(this.settings().tableHeadingJoin || '').split(',').filter(Boolean); }
+  headingShared(key: ReportTableColumnKey): boolean { return this.sharedHeadings().includes(key); }
+  shareHeading(key: ReportTableColumnKey, on: boolean) { this.updateField('tableHeadingJoin', [...this.sharedHeadings().filter(k => k !== key), ...(on ? [key] : [])].join(',')); }
   updateTableColumnWidth(key: ReportTableColumnKey, value: any){ const meta = this.tableColumnMeta[key]; this.updateField(meta.widthKey as any, this.percentValue(value, meta.fallbackWidth) as any); }
   tableColumnHeaderAlignValue(key: ReportTableColumnKey): ReportAlignment { const meta = this.tableColumnMeta[key]; return this.normalizeAlignment((this.settings() as any)[meta.headerAlignKey]); }
   updateTableColumnHeaderAlign(key: ReportTableColumnKey, value: any){ const meta = this.tableColumnMeta[key]; this.updateField(meta.headerAlignKey as any, this.normalizeAlignment(value) as any); }
